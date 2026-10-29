@@ -212,6 +212,16 @@ impl OscCommand {
 const FADER_MAX_POS: f32 = 1023.0;
 const RME_OFF_DB: f32 = -64.9;
 
+/// The value sent when a fader is truly silent. TotalMix keeps faders
+/// below the -65 dB display floor as real values down to -300 dB, so the
+/// offsets inside a relative fader group survive being pulled down and
+/// back up; -300 dB is the only point that means off. oscmix writes the
+/// same sentinel (-3000 in its 1/10 dB registers). TuxMix's linear model
+/// cannot hold that hidden range today (0.0 is already off), but the OSC
+/// dialect still has to emit TotalMix's sentinel. See
+/// `docs/reference/fader-values-and-groups.md`.
+const RME_SILENCE_DB: f32 = -300.0;
+
 fn fader_pos_to_db(pos: f32) -> f32 {
     let p = pos.clamp(0.0, 1.0) * FADER_MAX_POS;
     let db = if p >= 649.0 {
@@ -248,9 +258,9 @@ fn db_to_linear(db: f32) -> f32 {
 
 fn linear_to_db(v: f32) -> f32 {
     if v <= 0.0 {
-        -300.0
+        RME_SILENCE_DB
     } else {
-        (20.0 * v.log10()).clamp(-300.0, 6.0)
+        (20.0 * v.log10()).clamp(RME_SILENCE_DB, 6.0)
     }
 }
 
@@ -986,6 +996,20 @@ mod tests {
         assert!(OscCommand::parse_rme("/mix/out/0/0/fader", &[OscType::Float(-6.0)]).is_empty());
         assert!(OscCommand::parse_rme("/mix/in/x/0/fader", &[OscType::Float(-6.0)]).is_empty());
         assert!(OscCommand::parse_rme("/input/-1/mute", &[OscType::Float(1.0)]).is_empty());
+    }
+
+    #[test]
+    fn rme_outbound_silence_is_the_minus_300_db_sentinel() {
+        let packets = OscOutbound::Volume(ChannelId::Input(0), 0, 0.0).into_rme_packets(6);
+        assert_eq!(float_arg(&packets[0]), RME_SILENCE_DB);
+        assert_eq!(RME_SILENCE_DB, -300.0);
+
+        let packets = OscOutbound::OutputVolume(1, 0.0).into_rme_packets(6);
+        assert_eq!(float_arg(&packets[0]), RME_SILENCE_DB);
+
+        // The display floor is where a fader goes off, not the sentinel:
+        // anything below -64.9 dB is still silence on the way in.
+        assert_eq!(db_to_linear(-65.0), 0.0);
     }
 
     #[test]
