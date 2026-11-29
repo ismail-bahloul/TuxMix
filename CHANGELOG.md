@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+- The USB backend no longer cycles the two high bits of `wIndex` in mixer
+  writes. They are the two lowest bits of the unit's 18-bit gain, not a
+  transaction counter (issue #20), so the same fader setting could land up
+  to 3/4 of a step apart depending on the write's turn: about 0.4 dB around
+  -60 dB, several dB near the bottom of the fader. Measured on a Babyface
+  Pro FS through the AS1/2 loopback. They are now always 0.
+
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only
   by dragging, from where it is. A plain click used to throw it to the

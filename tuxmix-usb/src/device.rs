@@ -18,7 +18,7 @@ use std::time::Duration;
 use rusb::UsbContext;
 
 use crate::map::{Output, Source};
-use crate::protocol::{self, FlagCounter, VendorRequest};
+use crate::protocol::{self, VendorRequest};
 
 mod hwmeters;
 mod iso;
@@ -119,7 +119,6 @@ pub enum Error {
 /// A connected Babyface Pro FS.
 pub struct BabyfaceUsb {
     handle: rusb::DeviceHandle<rusb::GlobalContext>,
-    flag: FlagCounter,
     streams: Option<(IntrStream, IntrStream)>,
     /// Active sample rate in Hz (the audio alt-setting follows it).
     sample_rate: u32,
@@ -169,7 +168,6 @@ impl BabyfaceUsb {
         }
         Ok(Self {
             handle,
-            flag: FlagCounter::default(),
             streams: None,
             sample_rate: 48_000,
             dsp_claimed: false,
@@ -204,7 +202,7 @@ impl BabyfaceUsb {
 
     /// Set the volume of a source into an output (raw 16-bit scale).
     pub fn set_volume(&mut self, out: Output, src: Source, volume: u16) -> Result<(), Error> {
-        let reqs = protocol::set_crosspoint_volume(out, src, volume, &mut self.flag);
+        let reqs = protocol::set_crosspoint_volume(out, src, volume);
         self.send_all(&reqs)
     }
 
@@ -217,7 +215,7 @@ impl BabyfaceUsb {
         left: u16,
         right: u16,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_crosspoint_pair(out, src, left, right, &mut self.flag);
+        let reqs = protocol::set_crosspoint_pair(out, src, left, right);
         self.send_all(&reqs)
     }
 
@@ -231,19 +229,19 @@ impl BabyfaceUsb {
         right: u16,
         width: i8,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_stereo_crosspoint(out, src, left, right, width, &mut self.flag);
+        let reqs = protocol::set_stereo_crosspoint(out, src, left, right, width);
         self.send_all(&reqs)
     }
 
     /// The AN1/2 low-map mirror of [`Self::set_pair`].
     pub fn set_low_map_pair(&mut self, src: Source, left: u16, right: u16) -> Result<(), Error> {
-        let reqs = protocol::set_low_map_pair(src, left, right, &mut self.flag);
+        let reqs = protocol::set_low_map_pair(src, left, right);
         self.send_all(&reqs)
     }
 
     /// Write the AN1/2 low-map mirror of a crosspoint.
     pub fn set_low_map_volume(&mut self, src: Source, volume: u16) -> Result<(), Error> {
-        let reqs = protocol::set_low_map_volume(src, volume, &mut self.flag);
+        let reqs = protocol::set_low_map_volume(src, volume);
         self.send_all(&reqs)
     }
 
@@ -262,7 +260,6 @@ impl BabyfaceUsb {
             balance,
             fixed_volume,
             fixed_is_left,
-            &mut self.flag,
         );
         self.send_all(&reqs)
     }
@@ -274,7 +271,7 @@ impl BabyfaceUsb {
         volume_16: u16,
         volume_8: u8,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_output_master(out, volume_16, volume_8, &mut self.flag);
+        let reqs = protocol::set_output_master(out, volume_16, volume_8);
         self.send_all(&reqs)
     }
 
@@ -302,7 +299,7 @@ impl BabyfaceUsb {
         volume_8: u8,
     ) -> Result<(), Error> {
         let reqs =
-            protocol::set_output_master_channel(out, side, volume_16, volume_8, &mut self.flag);
+            protocol::set_output_master_channel(out, side, volume_16, volume_8);
         self.send_all(&reqs)
     }
 
