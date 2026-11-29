@@ -461,6 +461,8 @@ impl BabyfaceUsb {
         // the stream (48V stays physically off).
         let init = protocol::streaming_init(false);
         self.send_all(&init)?;
+        // The init sets the 48 kHz family; put the session's own.
+        self.send_rate_family()?;
 
         // The stream trigger (cap_audio.pcap frames 5807/5809): the
         // `0x10 0x0000 0x8000` + `0x1D` pair right before the URBs.
@@ -496,6 +498,8 @@ impl BabyfaceUsb {
 
         let init = protocol::streaming_init(false);
         self.send_all(&init)?;
+        // The init sets the 48 kHz family; put the session's own.
+        self.send_rate_family()?;
 
         let start = protocol::session_start();
         self.send(&start[0])?;
@@ -510,7 +514,7 @@ impl BabyfaceUsb {
     /// Drop the current streams and recreate them sized for a URB of
     /// `urb` bytes (the rate's frame layout). Used by
     /// [`set_sample_rate`][Self::set_sample_rate] — a mid-session rate
-    /// change is SET_INTERFACE only, no re-init (ratetest.c).
+    /// change needs no re-init (ratetest.c), only the family write.
     /// `playback`/`capture` wire real audio rings into the streams
     /// (None = silence OUT / discard IN, the meter-only mode).
     fn start_streams(
@@ -578,6 +582,7 @@ impl BabyfaceUsb {
         // claimed, so SET_INTERFACE would fail).
         self.sample_rate = rate;
         if self.streams.is_some() {
+            self.send_rate_family()?;
             self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
             self.start_streams(ra.frame_bytes * 256, ra.frame_bytes, playback, capture)?;
         }
@@ -622,6 +627,16 @@ impl BabyfaceUsb {
         let word = protocol::settings_word(self.clock_optical, self.eq_record, self.spdif_out);
         let reqs = protocol::set_pitch(pitch_percent, word);
         self.send_all(&reqs)
+    }
+
+    /// The rate family of `sample_rate`, then the settings word, as RME's
+    /// driver sends them on a rate change. The alt-setting alone does not
+    /// set the clock.
+    fn send_rate_family(&mut self) -> Result<(), Error> {
+        let family =
+            protocol::rate_family(self.sample_rate).ok_or(Error::UnsupportedRate(self.sample_rate))?;
+        self.send(&family)?;
+        self.send_settings_word()
     }
 
     /// Composes and sends the settings keepalive word from all 3

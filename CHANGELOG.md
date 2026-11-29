@@ -17,6 +17,14 @@
   Internal, the optical output to ADAT and EQ for Record to on. The
   settings word sent after the pitch was a fixed `0x0001`; it is now the
   current one, as the kernel driver sends (issue #20).
+- The USB backend now runs at the sample rate it is asked for. It only set
+  the alt-setting, which picks the speed (x1, x2, x4) but not the clock,
+  and the session init leaves the 48 kHz family: 32, 44.1, 64, 88.2, 128
+  and 176.4 kHz ran at 48, 96 or 192 kHz instead. It now writes the rate
+  family and the settings word too, like RME's driver and the kernel
+  driver, and 64/88.2 kHz use alt 2 and 128 kHz alt 3 (issue #20).
+  Measured on a Babyface Pro FS with the new `ratecheck` example: all nine
+  rates within 0.1 %.
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only

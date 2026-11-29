@@ -325,11 +325,13 @@ pub fn set_pitch(pitch_percent: f32, settings: u16) -> Vec<VendorRequest> {
 
 // ── Sample rate ────────────────────────────────────────────────
 //
-// A rate change is PURELY `SET_INTERFACE(5, alt)` — no vendor writes
-// (validated 2026-08-22 on Linux, ratetest.c, and the cap_rates2
-// sweep). The alt is a BANDWIDTH CLASS, not a 1:1 rate code, and the
-// per-frame byte count drops as the rate rises (fewer active channels:
-// 14 ch ≤ 64k, 10 ch at 88.2-128k, 8 ch at 176.4/192k).
+// A rate change is `SET_INTERFACE(5, alt)` for the speed (x1, x2, x4)
+// plus the rate family written to `0x10 ... 0x0030` (32, 44.1 or 48 kHz),
+// then the settings word: what RME's driver sends on every rate change,
+// and what the kernel driver's `bf_clock_write()` measured at all nine
+// rates (issue #20, point 2). The firmware derives its clock from the
+// family; the alt alone does not set it. The per-frame byte count drops as
+// the speed rises (14 ch at x1, 10 ch at x2, 8 ch at x4).
 
 /// The alt-setting + frame layout for a sample rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,25 +348,42 @@ pub struct RateAlt {
 ///
 /// | alt | rates (kHz) | frame | URB (256 fr) |
 /// |---|---|---|---|
-/// | 1 | 32/44.1/48/64/88.2 | 56 B (14 ch) | 14336 B |
-/// | 2 | 96/128 | 40 B (10 ch) | 10240 B |
-/// | 3 | 176.4/192 | 32 B (8 ch) | 8192 B |
+/// | 1 | 32/44.1/48 | 56 B (14 ch) | 14336 B |
+/// | 2 | 64/88.2/96 | 40 B (10 ch) | 10240 B |
+/// | 3 | 128/176.4/192 | 32 B (8 ch) | 8192 B |
+///
+/// Corrected 2026-11-29 (issue #20, point 2): 64 and 88.2 kHz were on alt
+/// 1 and 128 kHz on alt 2. RME's driver and the kernel driver use the
+/// table above.
 pub fn rate_to_alt(rate: u32) -> Option<RateAlt> {
     match rate {
-        32000 | 44100 | 48000 | 64000 | 88200 => Some(RateAlt {
+        32000 | 44100 | 48000 => Some(RateAlt {
             alt: 1,
             frame_bytes: 56,
         }),
-        96000 | 128000 => Some(RateAlt {
+        64000 | 88200 | 96000 => Some(RateAlt {
             alt: 2,
             frame_bytes: 40,
         }),
-        176400 | 192000 => Some(RateAlt {
+        128000 | 176400 | 192000 => Some(RateAlt {
             alt: 3,
             frame_bytes: 32,
         }),
         _ => None,
     }
+}
+
+/// The rate family write, `0x10 (family << 4) 0x0030`: family 0 for the
+/// 32 kHz rates (32/64/128), 1 for 44.1 (44.1/88.2/176.4), 2 for 48
+/// (48/96/192). Follow it with the settings word.
+pub fn rate_family(rate: u32) -> Option<VendorRequest> {
+    let ra = rate_to_alt(rate)?;
+    let family = match rate >> (ra.alt - 1) {
+        32000 => 0,
+        44100 => 1,
+        _ => 2,
+    };
+    Some(VendorRequest::new(0x10, family << 4, 0x0030))
 }
 
 /// URB size for a rate: 256 frames per URB (the Windows driver's
@@ -1050,38 +1069,36 @@ mod tests {
 
     #[test]
     fn rate_to_alt_matches_captured_classes() {
-        // cap_rates2 sweep: alt 1 = 32/44.1/48/64/88.2k, alt 2 = 96/128k,
-        // alt 3 = 176.4/192k. Frame bytes shrink with the class (14/10/8
-        // channels).
-        for r in [32000, 44100, 48000, 64000, 88200] {
-            assert_eq!(
-                rate_to_alt(r),
-                Some(RateAlt {
-                    alt: 1,
-                    frame_bytes: 56
-                })
-            );
-        }
-        for r in [96000, 128000] {
-            assert_eq!(
-                rate_to_alt(r),
-                Some(RateAlt {
-                    alt: 2,
-                    frame_bytes: 40
-                })
-            );
-        }
-        for r in [176400, 192000] {
-            assert_eq!(
-                rate_to_alt(r),
-                Some(RateAlt {
-                    alt: 3,
-                    frame_bytes: 32
-                })
-            );
+        // RME's driver and the kernel driver: alt 1 = 32/44.1/48k, alt 2 =
+        // 64/88.2/96k, alt 3 = 128/176.4/192k. Frame bytes shrink with the
+        // class (14/10/8 channels).
+        for (rates, alt, frame_bytes) in [
+            ([32000, 44100, 48000], 1, 56),
+            ([64000, 88200, 96000], 2, 40),
+            ([128000, 176400, 192000], 3, 32),
+        ] {
+            for r in rates {
+                assert_eq!(rate_to_alt(r), Some(RateAlt { alt, frame_bytes }), "{r}");
+            }
         }
         assert_eq!(rate_to_alt(0), None);
         assert_eq!(rate_to_alt(48001), None);
+    }
+
+    #[test]
+    fn rate_family_matches_rme_writes() {
+        // Issue #20: 0x10 0x0000/0x0010/0x0020 0x0030 for the 32, 44.1
+        // and 48 kHz families, at every speed.
+        for (rates, family) in [
+            ([32000, 64000, 128000], 0x0000),
+            ([44100, 88200, 176400], 0x0010),
+            ([48000, 96000, 192000], 0x0020),
+        ] {
+            for r in rates {
+                assert_eq!(rate_family(r), Some(VendorRequest::new(0x10, family, 0x0030)), "{r}");
+            }
+        }
+        assert_eq!(rate_family(12345), None);
     }
 
     #[test]
