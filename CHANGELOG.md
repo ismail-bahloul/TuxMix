@@ -12,6 +12,15 @@
   sends; it only listens unless given `--request`.
   No mixer backend uses it yet, and it has not been run against any of
   these units.
+- Experimental: the Fireface UCX II in class-compliant mode, over its MIDI
+  port (`--backend cc`, also tried last when nothing else opens). It
+  drives the mixer matrix, solo, input mute, gain, 48V and phase, output
+  volume and mute, and shows the unit's meters; it reads the channel
+  settings back from the unit, but not the crosspoints, which start off.
+  EQ, dynamics, reverb, echo, reference levels, Hi-Z and the clock are not
+  driven. Written from oscmix's description of the unit and never run
+  against one: owners, please report what you see. The no-device screen
+  points UCX II owners at it.
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only

@@ -39,6 +39,10 @@ use ratatui::{
 use std::io::{self, Stdout};
 use std::time::{Duration, Instant};
 #[cfg(feature = "alsa")]
+use tuxmix_core::cc_device::FirefaceCc;
+#[cfg(feature = "alsa")]
+use tuxmix_core::cc_sysex::AlsaMidi;
+#[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::channel::{ChannelType, EqBandType};
 use tuxmix_core::pw_meter::Tap;
@@ -51,6 +55,10 @@ enum DeviceHandle {
     /// The proprietary USB backend (the TotalMix protocol) — the path
     /// that actually works with the device in proprietary mode on Linux.
     Usb(BabyfaceProUsb),
+    /// A Fireface UCX II in class-compliant mode, over its MIDI port.
+    /// Experimental: never run against a unit.
+    #[cfg(feature = "alsa")]
+    Cc(FirefaceCc<AlsaMidi>),
 }
 macro_rules! delegate {
     ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
@@ -58,12 +66,16 @@ macro_rules! delegate {
         DeviceHandle::Usb(d) => d.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method($($arg),*),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method($($arg),*),
     } };
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
         DeviceHandle::Usb(d) => d.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method(),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method(),
     } };
 }
 impl RmeDevice for DeviceHandle {
@@ -290,8 +302,8 @@ impl DeviceHandle {
         #[cfg_attr(not(feature = "alsa"), allow(unused_mut))]
         let mut hint = None;
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
-        let want_alsa = !matches!(backend, Some("usb"));
-        let want_usb = !matches!(backend, Some("alsa"));
+        let want_alsa = matches!(backend, None | Some("alsa"));
+        let want_usb = matches!(backend, None | Some("usb"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -331,6 +343,22 @@ impl DeviceHandle {
                 }
                 Err(e) if backend == Some("usb") => {
                     log::warn!("--backend usb requested but USB open failed: {e:?}");
+                }
+                Err(_) => {}
+            }
+        }
+        // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
+        // after the Babyface Pro paths so it never changes what they open.
+        #[cfg(feature = "alsa")]
+        if backend.is_none() || backend == Some("cc") {
+            match FirefaceCc::open_unit() {
+                Ok(d) => {
+                    log::info!("Device backend: MIDI SysEx (class-compliant, experimental)");
+                    return Ok(DeviceHandle::Cc(d));
+                }
+                Err(e) if backend == Some("cc") => {
+                    log::warn!("--backend cc requested but the MIDI open failed: {e:?}");
+                    return Err(None);
                 }
                 Err(_) => {}
             }
@@ -376,6 +404,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     fn playback_meters(&self) -> Vec<f32> {
@@ -386,6 +416,8 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(_) => vec![0.0; n],
             DeviceHandle::Usb(_) => vec![0.0; n],
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     /// Per-channel availability for the input strips: the ALSA backend
@@ -399,6 +431,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(_) => idx < 4,
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => idx < d.inputs().len() && d.meters_available(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => idx < d.inputs().len(),
         }
     }
     /// Whether `playback_meters()` is real — true only for Mock; see
@@ -406,6 +440,10 @@ impl DeviceHandle {
     /// runs in meter-only/silence mode, and only one process can hold the
     /// device's single streaming session at a time).
     fn has_playback_meters(&self) -> bool {
+        #[cfg(feature = "alsa")]
+        if matches!(self, DeviceHandle::Cc(_)) {
+            return true;
+        }
         matches!(self, DeviceHandle::Mock(_))
     }
     /// Output meters, computed host-side like TotalMix from levels the
@@ -681,7 +719,8 @@ Usage: tuxmix-tui [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb     force a backend (default: auto)
+  --backend alsa|usb|cc  force a backend (default: auto; cc: a Fireface
+                         UCX II in class-compliant mode, experimental)
   -h, --help             show this help
   -V, --version          show the version
 ";
@@ -707,9 +746,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--backend")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| match v.as_str() {
-            "alsa" | "usb" => Some(v.as_str()),
+            "alsa" | "usb" | "cc" => Some(v.as_str()),
             other => {
-                eprintln!("Unknown --backend value {other:?} (use alsa|usb), auto-detecting");
+                eprintln!("Unknown --backend value {other:?} (use alsa|usb|cc), auto-detecting");
                 None
             }
         });
