@@ -924,24 +924,27 @@ impl BabyfacePro {
                 continue;
             }
             if name == "Instrument Ref Level" {
-                // A single shared switch (see `set_sensitivity`'s own
-                // doc comment) — read once, mirrored to every
-                // Instrument channel below. The real control has 3
+                // One value per input, IN3 then IN4 (babyface-pro-linux
+                // #71, issue #20 point 6); a driver with a single shared
+                // value reports it for both. The real control has 3
                 // states (+4dBu/-10dBV/Boost) but this trait's
                 // `Sensitivity` enum only has 2 — Boost (item 2) maps
                 // to the closer of the two rather than being lost
                 // entirely: it shares -10dBV's state bits, only the
-                // one-shot commit differs (see `babyface-pro-linux`'s
-                // own "Instrument Ref Level" control).
-                if let Ok(item) = selem.get_enum_item(mono) {
-                    let sens = match item {
-                        0 => Some(Sensitivity::Plus4dBu),
-                        _ => Some(Sensitivity::Minus10dBV), // 1 = -10dBV, 2 = Boost
-                    };
-                    for c in self.inputs.iter_mut() {
-                        if c.channel_type == ChannelType::Instrument {
-                            c.sensitivity = sens;
-                        }
+                // one-shot commit differs.
+                let sens = |item: u32| match item {
+                    0 => Some(Sensitivity::Plus4dBu),
+                    _ => Some(Sensitivity::Minus10dBV), // 1 = -10dBV, 2 = Boost
+                };
+                let in3 = selem.get_enum_item(SelemChannelId::FrontLeft).ok();
+                let in4 = selem.get_enum_item(SelemChannelId::FrontRight).ok().or(in3);
+                let instruments = self
+                    .inputs
+                    .iter_mut()
+                    .filter(|c| c.channel_type == ChannelType::Instrument);
+                for (c, item) in instruments.zip([in3, in4]) {
+                    if let Some(item) = item {
+                        c.sensitivity = sens(item);
                     }
                 }
                 continue;
@@ -2268,13 +2271,8 @@ impl RmeDevice for BabyfacePro {
                 idx
             )));
         }
-        // A single shared switch for the Instrument pair, not
-        // per-channel — the protocol has no independent bits for IN3
-        // vs IN4 (see `babyface-pro-linux`'s own "Instrument Ref
-        // Level" control, added 2026-09-06 specifically to close this
-        // gap the comment below used to describe as possibly a
-        // genuinely-missing driver feature — it wasn't, just not built
-        // yet at the time). Only 2 of that control's 3 states map to
+        // `babyface-pro-linux`'s "Instrument Ref Level" control, one
+        // value per input since its #71 (one shared value before). Only 2 of that control's 3 states map to
         // this trait's 2-state `Sensitivity` enum; "Boost" isn't
         // reachable here (see `RmeDevice::set_ref_level`'s own 3-state
         // `REF_*` codes for that, used by the USB backend).
@@ -2317,10 +2315,26 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem("Instrument Ref Level", 0)
             .ok_or_else(|| Error::InvalidChannel("No Ref Level control".into()))?;
+        // One value per input (IN3, IN4) since babyface-pro-linux #71. An
+        // older driver has a single value for the pair: write it and
+        // mirror it to both Instrument channels.
+        if selem.get_enum_item(SelemChannelId::FrontRight).is_ok() {
+            let side = self
+                .inputs
+                .iter()
+                .take(idx)
+                .filter(|c| c.channel_type == ChannelType::Instrument)
+                .count();
+            let channel = if side == 0 {
+                SelemChannelId::FrontLeft
+            } else {
+                SelemChannelId::FrontRight
+            };
+            selem.set_enum_item(channel, item)?;
+            self.inputs[idx].sensitivity = Some(sensitivity);
+            return Ok(());
+        }
         selem.set_enum_item(SelemChannelId::mono(), item)?;
-        // Mirror across every Instrument channel — there's only one
-        // real switch, so both must agree (matches `usb.rs`'s own
-        // `set_ref_level` fix, same day).
         for c in self.inputs.iter_mut() {
             if c.channel_type == ChannelType::Instrument {
                 c.sensitivity = Some(sensitivity);

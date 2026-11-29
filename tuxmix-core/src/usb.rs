@@ -221,24 +221,28 @@ fn should_reapply_clock_source(clock_source: &str, clock_sources: &[String]) -> 
     !clock_source.is_empty() && clock_sources.iter().any(|s| s == clock_source)
 }
 
-/// The ref-level (Instr 3/4) contribution to the shared preamp byte
-/// (bits 2-3, `cap_reflevel2.pcap`) + the matching `0x21` commit value,
-/// for a given `REF_*` code (0 = unset, defaults to +4dBu) — a pure
-/// function so this composition is testable without a real USB handle.
-/// +4dBu = `PREAMP_BASE` set, -10dBV/Boost = clear; Boost is
-/// distinguished only by the commit (0x0003 vs 0x0000), not a
-/// persisted bit. Callers OR the bits with `preamp_bits()` (the
-/// CURRENT 48V/PAD state) rather than sending a fixed full byte — the
-/// bug this replaces (see `set_ref_level`'s own doc comment) sent a
-/// captured byte that happened to have both mics' 48V bits baked in,
-/// forcing 48V on as a side effect of changing the ref level.
-fn ref_level_contribution(code: u16) -> (u16, u16) {
-    use tuxmix_usb::protocol::PREAMP_BASE;
-    match code {
-        REF_MINUS_10DBV => (0x0000, 0x0000),
-        REF_BOOST => (0x0000, 0x0003),
-        _ => (PREAMP_BASE, 0x0000), // +4dBu, and the 0/unset default
+/// The ref-level contribution of the instrument inputs to the preamp byte,
+/// and the matching `0x21` commit value, for the `REF_*` codes of IN3 and
+/// IN4 (0 = unset, defaults to +4dBu) — a pure function so this
+/// composition is testable without a real USB handle.
+///
+/// Each input has its own bits (issue #20, point 6; the kernel driver's
+/// `Instrument Ref Level` does the same): +4dBu is bit 2 for IN3 and bit 3
+/// for IN4, clear for -10dBV and Boost; Boost is bit 0 (IN3) and bit 1
+/// (IN4) of the commit, not a persisted bit. Callers OR the bits with
+/// `preamp_bits()` (the CURRENT 48V/PAD state) rather than sending a fixed
+/// full byte, which once forced 48V on as a side effect.
+fn ref_level_contribution(in3: u16, in4: u16) -> (u16, u16) {
+    let mut bits = 0;
+    let mut commit = 0;
+    for (i, code) in [in3, in4].into_iter().enumerate() {
+        match code {
+            REF_MINUS_10DBV => {}
+            REF_BOOST => commit |= 1 << i,
+            _ => bits |= 0x0004 << i, // +4dBu, and the 0/unset default
+        }
     }
+    (bits, commit)
 }
 
 /// The protocol source for a core playback channel index (12 channels,
@@ -523,23 +527,20 @@ impl BabyfaceProUsb {
         state
     }
 
-    /// The ref-level (Instr 3/4) contribution to the shared preamp byte
-    /// (bits 2-3, `cap_reflevel2.pcap`): +4dBu = 0x000F set (also
-    /// `PREAMP_BASE`, the default/unset fallback), -10dBV/Boost =
-    /// clear. There is only ONE shared switch for the Instrument pair
-    /// (no separate bits for AN3 vs AN4 in the protocol), so this reads
-    /// whichever Instrument channel has a `ref_level` set — mirrored
-    /// across both by `set_ref_level` below, so they can't disagree.
-    fn ref_level_code(&self) -> u16 {
-        self.inputs
+    /// The `REF_*` codes of IN3 and IN4, the two Instrument channels in
+    /// order (0 = unset).
+    fn ref_level_codes(&self) -> (u16, u16) {
+        let mut it = self
+            .inputs
             .iter()
-            .find(|c| c.channel_type == ChannelType::Instrument)
-            .map(|c| c.ref_level)
-            .unwrap_or(0)
+            .filter(|c| c.channel_type == ChannelType::Instrument)
+            .map(|c| c.ref_level);
+        (it.next().unwrap_or(0), it.next().unwrap_or(0))
     }
 
     fn ref_level_bits(&self) -> u16 {
-        ref_level_contribution(self.ref_level_code()).0
+        let (in3, in4) = self.ref_level_codes();
+        ref_level_contribution(in3, in4).0
     }
 
     /// Boost's distinguishing `0x21` commit value (0x0003) is NOT a
@@ -550,7 +551,8 @@ impl BabyfaceProUsb {
     /// degrade Boost back to plain -10dBV. Same fix as the sibling
     /// kernel driver's `bf_preamp_state_write` (`babyface-pro-linux`).
     fn ref_level_commit(&self) -> u16 {
-        ref_level_contribution(self.ref_level_code()).1
+        let (in3, in4) = self.ref_level_codes();
+        ref_level_contribution(in3, in4).1
     }
 
     /// The stereo source behind `channel`, with its index in
@@ -1386,16 +1388,8 @@ impl RmeDevice for BabyfaceProUsb {
                 "Input {idx} has no ref-level switch"
             )));
         }
-        // There is only ONE shared switch for the Instrument pair (no
-        // separate bits for AN3 vs AN4 in the protocol) — mirror to
-        // every Instrument channel, not just `idx`, so a reader
-        // checking either one sees the same value rather than a stale
-        // one from before this call.
-        for c in self.inputs.iter_mut() {
-            if c.channel_type == ChannelType::Instrument {
-                c.ref_level = raw;
-            }
-        }
+        // Each instrument input has its own bits (issue #20, point 6).
+        self.inputs[idx].ref_level = raw;
         // Composed from the CURRENT 48V/PAD state (`preamp_bits()`),
         // not the fixed captured bytes (cap_reflevel2.pcap: +4dBu =
         // 0x0F, -10dBV/Boost = 0x03) this used to send verbatim —
@@ -1964,15 +1958,43 @@ mod tests {
     #[test]
     fn ref_level_contribution_never_bakes_in_an_unrelated_48v_bit() {
         use tuxmix_usb::protocol::PREAMP_BASE;
-        // +4dBu (code 0, unset, and REF_PLUS_4DBU) sets PREAMP_BASE,
-        // never anything from bits 0-1 (48V) or 4-5 (PAD) - those are
-        // ORed in separately by the caller from the CURRENT state.
-        assert_eq!(ref_level_contribution(0), (PREAMP_BASE, 0x0000));
-        assert_eq!(ref_level_contribution(REF_PLUS_4DBU), (PREAMP_BASE, 0x0000));
-        assert_eq!(ref_level_contribution(REF_MINUS_10DBV), (0x0000, 0x0000));
-        // Boost shares -10dBV's bits; only the commit differs, and it's
-        // exactly 0x0003 - not folded into the state bits themselves.
-        assert_eq!(ref_level_contribution(REF_BOOST), (0x0000, 0x0003));
+        // +4dBu (code 0, unset, and REF_PLUS_4DBU) on both sets
+        // PREAMP_BASE, never anything from bits 0-1 (48V) or 4-5 (PAD) -
+        // those are ORed in separately by the caller from the CURRENT state.
+        assert_eq!(ref_level_contribution(0, 0), (PREAMP_BASE, 0x0000));
+        assert_eq!(
+            ref_level_contribution(REF_PLUS_4DBU, REF_PLUS_4DBU),
+            (PREAMP_BASE, 0x0000)
+        );
+        assert_eq!(
+            ref_level_contribution(REF_MINUS_10DBV, REF_MINUS_10DBV),
+            (0x0000, 0x0000)
+        );
+        // Boost shares -10dBV's bits; only the commit differs.
+        assert_eq!(ref_level_contribution(REF_BOOST, REF_BOOST), (0x0000, 0x0003));
+    }
+
+    #[test]
+    fn each_instrument_input_has_its_own_ref_level_bits() {
+        // Issue #20, point 6: bit 2 / commit bit 0 are IN3, bit 3 / commit
+        // bit 1 are IN4 (TotalMix FX with the pair split: IN3 alone at
+        // -10dBV writes 0x0008, IN3 alone at Boost commits 0x0001).
+        assert_eq!(
+            ref_level_contribution(REF_MINUS_10DBV, REF_PLUS_4DBU),
+            (0x0008, 0x0000)
+        );
+        assert_eq!(
+            ref_level_contribution(REF_PLUS_4DBU, REF_MINUS_10DBV),
+            (0x0004, 0x0000)
+        );
+        assert_eq!(
+            ref_level_contribution(REF_BOOST, REF_PLUS_4DBU),
+            (0x0008, 0x0001)
+        );
+        assert_eq!(
+            ref_level_contribution(REF_MINUS_10DBV, REF_BOOST),
+            (0x0000, 0x0002)
+        );
     }
 
     #[test]

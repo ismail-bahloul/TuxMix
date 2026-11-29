@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+- IN3 and IN4 each take their own reference level, as in TotalMix FX with
+  the pair split (issue #20). The unit has a +4dBu bit and a Boost bit
+  for each input; the USB backend used to set both inputs together. The
+  ALSA backend does the same once the kernel driver's `Instrument Ref
+  Level` has one value per input (babyface-pro-linux #71, next driver
+  release); with an older driver the two inputs still share one setting. Checked on a Babyface Pro FS:
+  setting IN3 to +4dBu leaves IN4 at -10dBV.
+
 ### Fixed
 - The USB backend no longer cycles the two high bits of `wIndex` in mixer
   writes. They are the two lowest bits of the unit's 18-bit gain, not a
