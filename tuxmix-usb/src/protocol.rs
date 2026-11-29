@@ -332,7 +332,12 @@ pub fn set_preamp_state(state: u16) -> Vec<VendorRequest> {
     ]
 }
 
-/// Pitch/varispeed write: the 4-bank 0x1B quad + the clock keepalive.
+/// Pitch/varispeed write: the 4-bank 0x1B quad, then the settings word.
+///
+/// `settings` is the current [`settings_word`]. RME's driver and the kernel
+/// driver's `bf_pitch_write()` follow the quad with it; a fixed `0x0001`
+/// here would reset the clock to Internal, the optical output to ADAT and
+/// EQ for Record to on (issue #20, point 7).
 /// Hardware-verified 2026-08-23 (pitchformula.c): the DERIVED quad
 /// (bank1 = round(DDS16×0.72562), bank2 = round(DDS16×2/3), bank3 =
 /// 0x7CFF frac 0, all fraction bytes 0) produces the identical IN rate
@@ -340,7 +345,7 @@ pub fn set_preamp_state(state: u16) -> Vec<VendorRequest> {
 /// no bank3 lookup is needed.
 ///
 /// `pitch_percent` = +4.0 → DDS_24 = round(50000×256/(1+4/100)).
-pub fn set_pitch(pitch_percent: f32) -> Vec<VendorRequest> {
+pub fn set_pitch(pitch_percent: f32, settings: u16) -> Vec<VendorRequest> {
     let dds24 = (50000.0 * 256.0 / (1.0 + pitch_percent / 100.0)).round() as u32;
     let dds16 = (dds24 >> 8) as u16;
     let frac = (dds24 & 0xFF) as u16;
@@ -351,7 +356,7 @@ pub fn set_pitch(pitch_percent: f32) -> Vec<VendorRequest> {
         VendorRequest::new(0x1B, b1, 0x0001),             // bank 1
         VendorRequest::new(0x1B, b2, 0x0002),             // bank 2
         VendorRequest::new(0x1B, 0x7CFF, 0x0003),         // bank 3 (0% value)
-        VendorRequest::new(0x10, 0x0001, 0x05CF),         // clock keepalive
+        settings_keepalive(settings),
     ]
 }
 
@@ -423,8 +428,9 @@ pub fn set_panel_gain(mic: usize, value: u8) -> Vec<VendorRequest> {
 /// The `0x10 wIdx=0x05CF` host settings-state word (FULLY DECODED
 /// 2026-08-22, cap_clk/cap_opt/cap_eqr): bit 0 = clock Internal,
 /// bit 2 = clock Optical, bit 6 = EQ for Record turned OFF (clear = on,
-/// the default), bit 10 = Optical Out SPDIF (0 = ADAT). The ~3 s keepalive
-/// doubles as this command word.
+/// the default), bit 10 = Optical Out SPDIF (0 = ADAT). Despite the
+/// request's name it is no keepalive: RME's driver writes it when a setting
+/// changes, never at intervals (issue #20, point 7).
 ///
 /// `eq_record` is the setting as the user sees it: `true` = the EQ also acts
 /// on the recorded signal. Bit 6 is the opposite, set when the box is
@@ -1049,14 +1055,17 @@ mod tests {
     fn pitch_quad_matches_hardware_formula() {
         // 0%: DDS_24 = 12800000 = 0xC35000 → bank0 0xC350/frac 0x00, then
         // bank1 = round(50000×0.72562) = 0x8DB9, bank2 = round(50000×2/3)
-        // = 0x8235, bank3 = the 0% value 0x7CFF, + clock keepalive.
-        let reqs = set_pitch(0.0);
+        // = 0x8235, bank3 = the 0% value 0x7CFF, + the settings word.
+        let reqs = set_pitch(0.0, 0x0001);
         assert_eq!(reqs.len(), 5);
         assert_eq!(reqs[0], VendorRequest::new(0x1B, 0xC350, 0x0000));
         assert_eq!(reqs[1], VendorRequest::new(0x1B, 0x8DB9, 0x0001));
         assert_eq!(reqs[2], VendorRequest::new(0x1B, 0x8235, 0x0002));
         assert_eq!(reqs[3], VendorRequest::new(0x1B, 0x7CFF, 0x0003));
         assert_eq!(reqs[4], VendorRequest::new(0x10, 0x0001, 0x05CF));
+        // The settings word is the caller's, not a fixed Internal/ADAT one.
+        let reqs = set_pitch(0.0, 0x0444);
+        assert_eq!(reqs[4], VendorRequest::new(0x10, 0x0444, 0x05CF));
 
         // +4%: DDS_24 = round(12800000/1.04) — the f32 arithmetic in the
         // formula lands on 0xBBCCED (frac 0xED; the double answer is
@@ -1064,7 +1073,7 @@ mod tests {
         // verified by rate measurement, pitchformula.c). bank1 0x8845 /
         // bank2 0x7D33 match the captured verbatim quad from cap_fus2.pcap
         // exactly.
-        let reqs = set_pitch(4.0);
+        let reqs = set_pitch(4.0, 0x0001);
         assert_eq!(reqs[0].b_request, 0x1B);
         assert_eq!(reqs[0].w_value, 0xBBCC);
         assert_eq!(reqs[0].w_index & 0xFF00, 0xED00); // bank 0, frac don't-care
@@ -1073,8 +1082,8 @@ mod tests {
         assert_eq!(reqs[3], VendorRequest::new(0x1B, 0x7CFF, 0x0003));
 
         // Clamped to ±5%.
-        let hi = set_pitch(12.0);
-        let lo = set_pitch(-12.0);
+        let hi = set_pitch(12.0, 0x0001);
+        let lo = set_pitch(-12.0, 0x0001);
         assert_ne!(hi[0], lo[0]);
     }
 

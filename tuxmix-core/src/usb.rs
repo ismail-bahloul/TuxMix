@@ -1183,8 +1183,7 @@ impl RmeDevice for BabyfaceProUsb {
 
     fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
         self.settings.pitch_percent = pitch_percent.clamp(-5.0, 5.0);
-        let reqs = tuxmix_usb::protocol::set_pitch(pitch_percent.clamp(-5.0, 5.0));
-        self.dev.send_all(&reqs)?;
+        self.dev.set_pitch(pitch_percent.clamp(-5.0, 5.0))?;
         Ok(())
     }
 
