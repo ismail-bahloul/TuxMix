@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- `tuxmix_core::cc_sysex`: the DSP of the Fireface UCX, UCX II, 802, UFX,
+  UFX II, UFX III and UFX+ in class-compliant mode, over their MIDI port
+  (the protocol oscmix uses): register writes guarded like the vendor
+  protocol's, register and level messages decoded, and the unit's DSP port
+  found from its USB ID. Only the UCX II's register dump request is known.
+  `cargo run -p tuxmix-core --example cc-probe` lists what such a unit
+  sends; it only listens unless given `--request`.
+  No mixer backend uses it yet, and it has not been run against any of
+  these units.
+
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only
   by dragging, from where it is. A plain click used to throw it to the

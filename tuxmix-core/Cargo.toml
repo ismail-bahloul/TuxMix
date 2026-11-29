@@ -32,4 +32,8 @@ name = "panel-watch"
 required-features = ["alsa"]
 
 [[example]]
+name = "cc-probe"
+required-features = ["alsa"]
+
+[[example]]
 name = "ucx-probe"
