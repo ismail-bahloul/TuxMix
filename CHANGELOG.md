@@ -13,6 +13,10 @@
   instrument inputs' Boost off. The `0x21` write that follows them carries
   the Boost (issue #20); it was always `0x0000`, which clears it. The
   kernel driver already did this.
+- A pitch change on the USB backend no longer resets the clock source to
+  Internal, the optical output to ADAT and EQ for Record to on. The
+  settings word sent after the pitch was a fixed `0x0001`; it is now the
+  current one, as the kernel driver sends (issue #20).
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only

@@ -590,9 +590,9 @@ impl BabyfaceUsb {
     }
 
     /// Set the sample clock source: `optical = true` syncs to the
-    /// optical input, `false` = internal. The ~3 s keepalive doubles as
-    /// this settings word (bit 2, PROTOCOL.md — verified cap_clk: the
-    /// `0x17` readback byte 2 goes 0x40 → 0x80 no-lock).
+    /// optical input, `false` = internal. Bit 2 of the settings word
+    /// (PROTOCOL.md — verified cap_clk: the `0x17` readback byte 2 goes
+    /// 0x40 → 0x80 no-lock).
     pub fn set_clock_optical(&mut self, optical: bool) -> Result<(), Error> {
         self.clock_optical = optical;
         self.send_settings_word()
@@ -614,6 +614,14 @@ impl BabyfaceUsb {
     pub fn set_optical_out_spdif(&mut self, spdif: bool) -> Result<(), Error> {
         self.spdif_out = spdif;
         self.send_settings_word()
+    }
+
+    /// Pitch/varispeed in percent, followed by the current settings word so
+    /// the clock source, optical format and EQ for Record stay as set.
+    pub fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        let word = protocol::settings_word(self.clock_optical, self.eq_record, self.spdif_out);
+        let reqs = protocol::set_pitch(pitch_percent, word);
+        self.send_all(&reqs)
     }
 
     /// Composes and sends the settings keepalive word from all 3
