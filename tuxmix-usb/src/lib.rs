@@ -31,7 +31,7 @@ pub use audio::{BabyfaceAudio, CAPTURE_CHANNELS, PLAYBACK_CHANNELS, S24_LE_BYTES
 pub mod device;
 
 pub use map::{Input, Output, Playback, Source};
-pub use protocol::{FlagCounter, VendorRequest};
+pub use protocol::VendorRequest;
 
 #[cfg(feature = "driver")]
 pub use device::{BabyfaceUsb, Error as DeviceError, HwMeters, PID, VID};

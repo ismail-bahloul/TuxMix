@@ -12,7 +12,7 @@ reverse-engineered from USB captures of TotalMix FX (see
   (`0x03E0 + 2·out` / `0x0004 + 2·out`), preamp gains, source and output
   indices. Unit-tested against the captured addresses.
 - `protocol` — vendor-request encoding (`bReq 0x12`/`0x1A`/`0x17`/`0x21`
-  families, transaction counters, keepalive). Unit-tested against the
+  families, keepalive). Unit-tested against the
   captured write sequences.
 - `driver` (feature) — libusb device driver (planned; opens the device,
   sends the requests, reads the isochronous audio for VU metering).

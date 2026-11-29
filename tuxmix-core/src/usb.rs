@@ -1229,7 +1229,11 @@ impl RmeDevice for BabyfaceProUsb {
         self.settings.an12 = on;
         // Compose with the stereo-link state: 0x1400 = linked + copy,
         // but a SPLIT pair must stay split (0x1000 alone, no 0x0400).
-        let reqs = tuxmix_usb::protocol::set_input_link(self.input_link, on);
+        let reqs = tuxmix_usb::protocol::set_input_link(
+            self.input_link,
+            on,
+            self.ref_level_commit(),
+        );
         self.dev.send_all(&reqs)?;
         Ok(())
     }
@@ -1237,7 +1241,11 @@ impl RmeDevice for BabyfaceProUsb {
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
         self.input_link = linked;
         self.settings.input_link = linked;
-        let reqs = tuxmix_usb::protocol::set_input_link(linked, self.settings.an12);
+        let reqs = tuxmix_usb::protocol::set_input_link(
+            linked,
+            self.settings.an12,
+            self.ref_level_commit(),
+        );
         self.dev.send_all(&reqs)?;
         Ok(())
     }

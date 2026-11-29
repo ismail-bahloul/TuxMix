@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- The USB backend no longer cycles the two high bits of `wIndex` in mixer
+  writes. They are the two lowest bits of the unit's 18-bit gain, not a
+  transaction counter (issue #20), so the same fader setting could land up
+  to 3/4 of a step apart depending on the write's turn: about 0.4 dB around
+  -60 dB, several dB near the bottom of the fader. Measured on a Babyface
+  Pro FS through the AS1/2 loopback. They are now always 0.
+- The USB backend's AN1/2 link and AN 1>2 writes no longer turn the
+  instrument inputs' Boost off. The `0x21` write that follows them carries
+  the Boost (issue #20); it was always `0x0000`, which clears it. The
+  kernel driver already did this.
 - A pitch change on the USB backend no longer resets the clock source to
   Internal, the optical output to ADAT and EQ for Record to on. The
   settings word sent after the pitch was a fixed `0x0001`; it is now the
