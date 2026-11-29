@@ -191,6 +191,11 @@ pub fn unsupported_hint_in(root: &Path) -> Option<String> {
             " `TUXMIX_MOCK_MODEL={id} tuxmix --mock` shows its layout."
         ));
     }
+    if u.profile == Some(crate::cc_device::PROFILE_ID) {
+        hint.push_str(
+            " In class-compliant mode, `--backend cc` drives its mixer over MIDI:              experimental, never checked on a unit.",
+        );
+    }
     hint.push_str(" If you own one and can help, see CONTRIBUTING.md.");
     Some(hint)
 }
@@ -220,6 +225,17 @@ mod tests {
         // An interface entry: no idVendor, must be skipped.
         std::fs::create_dir_all(root.join("1-2:1.0")).unwrap();
         root
+    }
+
+    #[test]
+    fn a_ucx2_is_pointed_at_the_experimental_backend() {
+        let root = fake_bus("cc-ucx2", &[("1-2", "2a39", "3f82", "Fireface UCX II (1)")]);
+        let hint = unsupported_hint_in(&root).unwrap();
+        assert!(hint.contains("--backend cc"), "{hint}");
+        std::fs::remove_dir_all(&root).unwrap();
+        let root = fake_bus("cc-ucx", &[("1-2", "2a39", "3fc9", "Fireface UCX (1)")]);
+        assert!(!unsupported_hint_in(&root).unwrap().contains("--backend cc"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
