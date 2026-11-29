@@ -131,6 +131,18 @@ attach to an issue:
 cargo run -p tuxmix-core --example ucx-probe
 ```
 
+In class-compliant mode the same units take the same words as MIDI SysEx
+on their last MIDI port, with `snd-usb-audio` playing the audio; oscmix
+drives them that way. `tuxmix-core/src/cc_sysex.rs` is that transport. If
+you own one of them in class-compliant mode, the probe finds it from its
+USB ID and prints what it sends. Without `--request` it only listens;
+with it, it asks for a round of levels (and on a UCX II a register dump),
+which change no setting:
+
+```sh
+cargo run -p tuxmix-core --example cc-probe -- --request
+```
+
 What only an owner can provide, in an issue:
 
 - `lsusb -v -d <vendor>:<product>` for the unit, in each mode it has.
