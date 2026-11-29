@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- The USB backend's AN1/2 link and AN 1>2 writes no longer turn the
+  instrument inputs' Boost off. The `0x21` write that follows them carries
+  the Boost (issue #20); it was always `0x0000`, which clears it. The
+  kernel driver already did this.
+
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only
   by dragging, from where it is. A plain click used to throw it to the

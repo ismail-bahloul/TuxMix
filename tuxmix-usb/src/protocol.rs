@@ -325,10 +325,11 @@ pub fn set_gain(mic: usize, value: u8) -> Vec<VendorRequest> {
 /// not clobber the four gains (they have no readback, so we can't
 /// restore them) — the state byte is composed from ALL inputs by the
 /// caller. The gains are written individually via [`set_gain`].
-pub fn set_preamp_state(state: u16) -> Vec<VendorRequest> {
+/// `commit` is the current `0x21` value, as for [`set_input_link`].
+pub fn set_preamp_state(state: u16, commit: u16) -> Vec<VendorRequest> {
     vec![
         VendorRequest::new(0x17, state, PREAMP_REGISTER),
-        VendorRequest::new(0x21, 0x0000, 0x0000),
+        VendorRequest::new(0x21, commit, 0x0000),
     ]
 }
 
@@ -466,14 +467,19 @@ pub fn set_loopback(channel: u16, on: bool) -> VendorRequest {
 /// linked (default — TotalMix's state; the pair moves together),
 /// + 0x1000 = the AN 1>2 copy mode (only composed with linked, the
 /// cap shows 0x1400 = linked + copy). Followed by the 0x21 commit.
-pub fn set_input_link(linked: bool, an12: bool) -> Vec<VendorRequest> {
+///
+/// `commit` is the current `0x21` value, the Boost of the instrument
+/// inputs (0x0003 at Boost, else 0x0000, see [`set_ref_level`]): a
+/// `0x0000` here while Instr 3/4 is at Boost would turn Boost off (issue
+/// #20, point 5). The kernel driver's `bf_preamp_commit()` does the same.
+pub fn set_input_link(linked: bool, an12: bool, commit: u16) -> Vec<VendorRequest> {
     let mut v = if linked { 0x0400 } else { 0x0000 };
     if an12 {
         v |= 0x1000;
     }
     vec![
         VendorRequest::new(0x17, v, 0x1000),
-        VendorRequest::new(0x21, 0x0000, 0x0000),
+        VendorRequest::new(0x21, commit, 0x0000),
     ]
 }
 
@@ -1198,14 +1204,14 @@ mod tests {
         // cap_ctrl2/cap_an2.pcap: the 0x1000 register + 0x21 commit.
         // 0x0000 = split, 0x0400 = linked, +0x1000 = AN 1>2 copy.
         assert_eq!(
-            set_input_link(true, true),
+            set_input_link(true, true, 0),
             vec![
                 VendorRequest::new(0x17, 0x1400, 0x1000),
                 VendorRequest::new(0x21, 0x0000, 0x0000),
             ]
         );
         assert_eq!(
-            set_input_link(true, false),
+            set_input_link(true, false, 0),
             vec![
                 VendorRequest::new(0x17, 0x0400, 0x1000),
                 VendorRequest::new(0x21, 0x0000, 0x0000),
@@ -1213,18 +1219,23 @@ mod tests {
         );
         // Split must stay split even with the AN1>2 flag off/on.
         assert_eq!(
-            set_input_link(false, false),
+            set_input_link(false, false, 0),
             vec![
                 VendorRequest::new(0x17, 0x0000, 0x1000),
                 VendorRequest::new(0x21, 0x0000, 0x0000),
             ]
         );
         assert_eq!(
-            set_input_link(false, true),
+            set_input_link(false, true, 0),
             vec![
                 VendorRequest::new(0x17, 0x1000, 0x1000),
                 VendorRequest::new(0x21, 0x0000, 0x0000),
             ]
+        );
+        // Instr 3/4 at Boost: the commit carries it instead of clearing it.
+        assert_eq!(
+            set_input_link(true, false, 0x0003)[1],
+            VendorRequest::new(0x21, 0x0003, 0x0000)
         );
     }
 
