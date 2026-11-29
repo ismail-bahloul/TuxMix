@@ -12,21 +12,20 @@
 //! ```
 
 use tuxmix_usb::map::{Input, Output, Playback, Source};
-use tuxmix_usb::protocol::{self, FlagCounter, VendorRequest};
+use tuxmix_usb::protocol::{self, VendorRequest};
 
 fn main() {
-    let mut flag = FlagCounter::default();
 
     println!("== Basic mix setup for the Babyface Pro FS ==\n");
 
     println!("1) AN1 fader at 0x0317 (~= -40 dB) into AN1/2 + PH3/4:");
     for req in
-        protocol::set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317, &mut flag)
+        protocol::set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317)
     {
         print_req(&req);
     }
     for req in
-        protocol::set_crosspoint_volume(Output::Ph34, Source::Input(Input::An1), 0x0317, &mut flag)
+        protocol::set_crosspoint_volume(Output::Ph34, Source::Input(Input::An1), 0x0317)
     {
         print_req(&req);
     }
@@ -36,16 +35,15 @@ fn main() {
         Output::An12,
         Source::Playback(Playback(1)),
         0x139E,
-        &mut flag,
     ) {
         print_req(&req);
     }
-    for req in protocol::set_low_map_volume(Source::Playback(Playback(1)), 0x139E, &mut flag) {
+    for req in protocol::set_low_map_volume(Source::Playback(Playback(1)), 0x139E) {
         print_req(&req);
     }
 
     println!("\n3) AN1/2 output master at 0x2000 / 8-bit 0xF3:");
-    for req in protocol::set_output_master(Output::An12, 0x2000, 0xF3, &mut flag) {
+    for req in protocol::set_output_master(Output::An12, 0x2000, 0xF3) {
         print_req(&req);
     }
 

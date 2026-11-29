@@ -11,7 +11,7 @@
 //! bmRequestType = 0x40  (write: OUT, vendor, device)
 //! bRequest      = register / command code
 //! wValue        = value to write
-//! wIndex        = sub-address / channel  (high bits: transaction counter)
+//! wIndex        = sub-address / channel  (0x12: high bits = the gain's low bits)
 //! wLength       = 0
 //! ```
 //!
@@ -48,30 +48,14 @@ impl VendorRequest {
     }
 }
 
-/// Transaction counter embedded in the high bits of `wIndex`.
-///
-/// TotalMix cycles the two high bits of `wIndex` on every fader write
-/// (0xC000 → 0x4000 → 0x8000 → 0x0000). The device likely uses it only
-/// for ordering/idempotency, but we reproduce it for fidelity.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FlagCounter(u8);
-
-impl FlagCounter {
-    /// The current flag bits (0xC000/0x4000/0x8000/0x0000).
-    pub fn current(&self) -> u16 {
-        match self.0 {
-            0 => 0xC000,
-            1 => 0x4000,
-            2 => 0x8000,
-            _ => 0x0000,
-        }
-    }
-
-    /// Advance to the next flag value.
-    pub fn advance(&mut self) {
-        self.0 = (self.0 + 1) & 0x03;
-    }
-}
+// The two high bits of `wIndex` in a `0x12` write are the two lowest bits
+// of an 18-bit gain, `wValue` holding the rest (`gain >> 2`), as in
+// `snd_bbfpro_vol_update` (sound/usb/mixer_quirks.c), which drives the same
+// unit in class-compliant mode. They were taken for a transaction counter
+// and cycled, which moved a level by up to 3/4 of a `wValue` step: measured
+// on a Pro FS through the AS1/2 loopback (issue #20), `wValue` 0x0010 reads
+// +0.13, +0.26 and +0.39 dB with them at 1, 2 and 3. Every write here
+// carries a 16-bit level and leaves them at 0.
 
 /// Preamp state register (`bReq = 0x17`, `wIndex = 0x003F`).
 ///
@@ -99,39 +83,31 @@ pub const PREAMP_PAD_BIT: u16 = 0x0010; // Mic 1 PAD (0x10 << mic for 2-4)
 
 /// 16-bit fader volume for a crosspoint (both L and R, centered/mono).
 ///
-/// Returns the pair of requests TotalMix sends for a fader move. The
-/// `flag` is the transaction counter used for these two writes.
+/// Returns the pair of requests TotalMix sends for a fader move.
 pub fn set_crosspoint_volume(
     out: Output,
     src: Source,
     volume: u16,
-    flag: &mut FlagCounter,
 ) -> [VendorRequest; 2] {
-    let f = flag.current();
-    flag.advance();
     [
-        VendorRequest::new(0x12, volume, (map::crosspoint_l(out, src) as u16) | f),
-        VendorRequest::new(0x12, volume, (map::crosspoint_r(out, src) as u16) | f),
+        VendorRequest::new(0x12, volume, map::crosspoint_l(out, src) as u16),
+        VendorRequest::new(0x12, volume, map::crosspoint_r(out, src) as u16),
     ]
 }
 
 /// The two crosspoint registers of `src` into `out` with their own levels:
 /// a mono input panned off centre sends a different level to each side of
 /// the pair (TotalMix FX writes both: centred at 0 dB 0x16a0 / 0x16a0, R22
-/// 0x1266 / 0x1a2e).  Like [`set_crosspoint_volume`], one flag value for
-/// both.
+/// 0x1266 / 0x1a2e).  Like [`set_crosspoint_volume`].
 pub fn set_crosspoint_pair(
     out: Output,
     src: Source,
     left: u16,
     right: u16,
-    flag: &mut FlagCounter,
 ) -> [VendorRequest; 2] {
-    let f = flag.current();
-    flag.advance();
     [
-        VendorRequest::new(0x12, left, (map::crosspoint_l(out, src) as u16) | f),
-        VendorRequest::new(0x12, right, (map::crosspoint_r(out, src) as u16) | f),
+        VendorRequest::new(0x12, left, map::crosspoint_l(out, src) as u16),
+        VendorRequest::new(0x12, right, map::crosspoint_r(out, src) as u16),
     ]
 }
 
@@ -140,23 +116,18 @@ pub fn set_low_map_pair(
     src: Source,
     left: u16,
     right: u16,
-    flag: &mut FlagCounter,
 ) -> [VendorRequest; 2] {
-    let f = flag.current();
-    flag.advance();
     [
-        VendorRequest::new(0x12, left, (map::low_map_l(src) as u16) | f),
-        VendorRequest::new(0x12, right, (map::low_map_r(src) as u16) | f),
+        VendorRequest::new(0x12, left, map::low_map_l(src) as u16),
+        VendorRequest::new(0x12, right, map::low_map_r(src) as u16),
     ]
 }
 
 /// Low-map mirror of [`set_crosspoint_volume`] (AN1/2 submix shadow).
-pub fn set_low_map_volume(src: Source, volume: u16, flag: &mut FlagCounter) -> [VendorRequest; 2] {
-    let f = flag.current();
-    flag.advance();
+pub fn set_low_map_volume(src: Source, volume: u16) -> [VendorRequest; 2] {
     [
-        VendorRequest::new(0x12, volume, (map::low_map_l(src) as u16) | f),
-        VendorRequest::new(0x12, volume, (map::low_map_r(src) as u16) | f),
+        VendorRequest::new(0x12, volume, map::low_map_l(src) as u16),
+        VendorRequest::new(0x12, volume, map::low_map_r(src) as u16),
     ]
 }
 
@@ -172,10 +143,7 @@ pub fn set_crosspoint_balance(
     balance: f32,
     fixed_volume: u16,
     fixed_is_left: bool,
-    flag: &mut FlagCounter,
 ) -> Vec<VendorRequest> {
-    let f = flag.current();
-    flag.advance();
     let vary_reg = if fixed_is_left {
         map::crosspoint_r(out, src)
     } else {
@@ -188,7 +156,7 @@ pub fn set_crosspoint_balance(
     // -21 dB, 0x139E about -1.5 dB on that curve) -- this formula was never
     // a placeholder waiting on that curve, it IS the confirmed pan law.
     let varied = balance_side(fixed_volume, balance);
-    vec![VendorRequest::new(0x12, varied, (vary_reg as u16) | f)]
+    vec![VendorRequest::new(0x12, varied, vary_reg as u16)]
 }
 
 /// The level of the side a balance attenuates, see
@@ -202,17 +170,14 @@ pub fn set_output_master(
     out: Output,
     volume_16: u16,
     volume_8: u8,
-    flag: &mut FlagCounter,
 ) -> Vec<VendorRequest> {
-    let f = flag.current();
-    flag.advance();
     vec![
         // 8-bit companion registers (bReq 0x1A, no flag bits observed).
         VendorRequest::new(0x1A, volume_8 as u16, map::master_8_l(out) as u16),
         VendorRequest::new(0x1A, volume_8 as u16, map::master_8_r(out) as u16),
         // 16-bit master registers.
-        VendorRequest::new(0x12, volume_16, (map::master_16_l(out) as u16) | f),
-        VendorRequest::new(0x12, volume_16, (map::master_16_r(out) as u16) | f),
+        VendorRequest::new(0x12, volume_16, map::master_16_l(out) as u16),
+        VendorRequest::new(0x12, volume_16, map::master_16_r(out) as u16),
     ]
 }
 
@@ -254,10 +219,7 @@ pub fn set_output_master_channel(
     side: usize,
     volume_16: u16,
     volume_8: u8,
-    flag: &mut FlagCounter,
 ) -> Vec<VendorRequest> {
-    let f = flag.current();
-    flag.advance();
     let (addr_8, addr_16) = if side == 0 {
         (map::master_8_l(out), map::master_16_l(out))
     } else {
@@ -265,7 +227,7 @@ pub fn set_output_master_channel(
     };
     vec![
         VendorRequest::new(0x1A, volume_8 as u16, addr_8 as u16),
-        VendorRequest::new(0x12, volume_16, (addr_16 as u16) | f),
+        VendorRequest::new(0x12, volume_16, addr_16 as u16),
     ]
 }
 
@@ -596,10 +558,7 @@ pub fn set_stereo_crosspoint(
     left: u16,
     right: u16,
     width: i8,
-    flag: &mut FlagCounter,
 ) -> [VendorRequest; 4] {
-    let f = flag.current();
-    flag.advance();
     let w = i32::from(width.clamp(-100, 100));
     // `crosspoint_l`/`_r` are the source's own channel into that side; the
     // other channel sits `index_r - index_l` away on the same side.
@@ -607,10 +566,10 @@ pub fn set_stereo_crosspoint(
     let own_r = map::crosspoint_r(out, src);
     let apart = src.index_r() - src.index_l();
     [
-        VendorRequest::new(0x12, width_part(left, w), own_l as u16 | f),
-        VendorRequest::new(0x12, width_part(right, -w), (own_r - apart) as u16 | f),
-        VendorRequest::new(0x12, width_part(left, -w), (own_l + apart) as u16 | f),
-        VendorRequest::new(0x12, width_part(right, w), own_r as u16 | f),
+        VendorRequest::new(0x12, width_part(left, w), own_l as u16),
+        VendorRequest::new(0x12, width_part(right, -w), (own_r - apart) as u16),
+        VendorRequest::new(0x12, width_part(left, -w), (own_l + apart) as u16),
+        VendorRequest::new(0x12, width_part(right, w), own_r as u16),
     ]
 }
 
@@ -991,20 +950,16 @@ mod tests {
 
     #[test]
     fn fader_writes_match_captured_values() {
-        // cap_sweep.pcap: AN1 fader into AN1/2 at 0x0317 (≈ -40 dB) with
-        // the transaction flag cycling.
-        let mut flag = FlagCounter::default();
-        let reqs =
-            set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317, &mut flag);
+        // cap_sweep.pcap: AN1 fader into AN1/2 at 0x0317 (≈ -40 dB).
+        let reqs = set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317);
         assert_eq!(reqs[0].b_request, 0x12);
         assert_eq!(reqs[0].w_value, 0x0317);
-        assert_eq!(reqs[0].w_index, 0xC000); // AN1/2 = pair 0 | flag 0xC000
-        assert_eq!(reqs[1].w_index, 0xC01A);
+        assert_eq!(reqs[0].w_index, 0x0000); // AN1/2 = pair 0
+        assert_eq!(reqs[1].w_index, 0x001A);
 
-        // Next write cycles the flag to 0x4000.
-        let reqs =
-            set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317, &mut flag);
-        assert_eq!(reqs[0].w_index, 0x4000);
+        // The gain's low bits stay 0: the same level is the same write.
+        let again = set_crosspoint_volume(Output::An12, Source::Input(Input::An1), 0x0317);
+        assert_eq!(again, reqs);
     }
 
     #[test]
@@ -1318,27 +1273,23 @@ mod tests {
         let pb6 = Source::Playback(Playback(6));
         // -6 dB at width 0.5 into AN1/2, as usbmon showed the kernel driver
         // writing PB6 (75 % and 25 % of 0x100a). PB6 is sources 22 and 23.
-        let mut flag = FlagCounter::default();
-        let f = flag.current();
-        let reqs = set_stereo_crosspoint(Output::An12, pb6, 0x100A, 0x100A, 50, &mut flag);
+        let reqs = set_stereo_crosspoint(Output::An12, pb6, 0x100A, 0x100A, 50);
         assert_eq!(
             reqs,
             [
-                VendorRequest::new(0x12, 0x0C08, 0x0016 | f), // PB11 -> left
-                VendorRequest::new(0x12, 0x0403, 0x0030 | f), // PB11 -> right
-                VendorRequest::new(0x12, 0x0403, 0x0017 | f), // PB12 -> left
-                VendorRequest::new(0x12, 0x0C08, 0x0031 | f), // PB12 -> right
+                VendorRequest::new(0x12, 0x0C08, 0x0016), // PB11 -> left
+                VendorRequest::new(0x12, 0x0403, 0x0030), // PB11 -> right
+                VendorRequest::new(0x12, 0x0403, 0x0017), // PB12 -> left
+                VendorRequest::new(0x12, 0x0C08, 0x0031), // PB12 -> right
             ]
         );
-        // One transaction flag for the four, then the next one.
-        assert_ne!(flag.current(), f);
         // Plain stereo is the plain pair, with the cross terms cleared.
-        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x1000, 100, &mut flag);
+        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x1000, 100);
         assert_eq!(reqs.map(|r| r.w_value), [0x2000, 0, 0, 0x1000]);
         // -1.00 swaps the sides, 0 is mono.
-        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x1000, -100, &mut flag);
+        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x1000, -100);
         assert_eq!(reqs.map(|r| r.w_value), [0, 0x1000, 0x2000, 0]);
-        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x2000, 0, &mut flag);
+        let reqs = set_stereo_crosspoint(Output::Ph34, pb6, 0x2000, 0x2000, 0);
         assert_eq!(reqs.map(|r| r.w_value), [0x1000; 4]);
     }
 
@@ -1358,11 +1309,10 @@ mod tests {
         sources.extend(
             [Input::As12, Input::Adat34, Input::Adat56, Input::Adat78].map(Source::Input),
         );
-        let mut flag = FlagCounter::default();
         let mut seen = std::collections::HashSet::new();
         for out in outs {
             for &src in &sources {
-                for r in set_stereo_crosspoint(out, src, 1, 1, 0, &mut flag) {
+                for r in set_stereo_crosspoint(out, src, 1, 1, 0) {
                     let reg = r.w_index & 0x3FFF;
                     assert!(reg % 0x1A >= 4, "{out:?} {src:?} wrote {reg:#x}");
                     assert!(seen.insert(reg), "{reg:#x} written for two sources");
