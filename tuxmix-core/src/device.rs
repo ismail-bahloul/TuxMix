@@ -213,6 +213,13 @@ pub trait RmeDevice {
         true
     }
 
+    /// The controls that no longer reach the unit, by name, for the UI to
+    /// report. Empty unless the backend can tell: the ALSA backend lists
+    /// the class-compliant crosspoints a kernel bug has stranded.
+    fn stuck_controls(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Number of physical stereo output pairs on this device.
     fn output_pair_count(&self) -> usize;
 

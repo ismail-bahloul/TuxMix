@@ -34,6 +34,18 @@
   driver, and 64/88.2 kHz use alt 2 and 128 kHz alt 3 (issue #20).
   Measured on a Babyface Pro FS with the new `ratecheck` example: all nine
   rates within 0.1 %.
+- In Class Compliant mode, levels are read and written on the kernel's
+  scale: 0 dB is 32768, half of the controls' range, and the top (65536)
+  is +6 dB. TuxMix took the top for 0 dB, so every level showed 6 dB low
+  and its 0 dB was really +6 dB (issue #104). Faders now reach +6 dB in
+  this mode as in the proprietary one. TuxMix also writes only even
+  values: the kernel stores bit 0 of a level over bit 9 of the control's
+  register, so an odd value sends every later write on that crosspoint
+  to another register until the module is reloaded. Checked on a
+  Babyface Pro FS in CC mode (raw values read back after each write).
+- In Class Compliant mode, the GUI warns when routing levels no longer
+  reach the unit because of that kernel bug (they read back odd), and
+  says how to clear them; the TUI says it on exit.
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only

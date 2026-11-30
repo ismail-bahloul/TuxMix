@@ -296,14 +296,55 @@ fn eq_slope_from_enum(v: u32) -> u8 {
 /// volume+pan fader is a UI convenience over that pair, so this
 /// decodes raw front-left/front-right volumes into the same
 /// convention: the louder side sets volume, and how far the quieter
-/// side is attenuated sets pan. `max` is the ALSA control's own
-/// reported full-scale (`get_playback_volume_range().1`) — the real
-/// hardware ranges differ per control (crosspoints top out at 0x2d41,
-/// master volume at 0x4000), so this must never be hardcoded.
+/// side is attenuated sets pan. `unity` is the raw value of 0 dB on the
+/// control, see [`cc_unity`].
 /// `encode_volume_pan` is the exact inverse, so round-tripping through
 /// both is lossless (mod integer rounding).
-fn decode_volume_pan(l_raw: i64, r_raw: i64, max: f32) -> (f32, i8) {
-    pan_join(l_raw as f32 / max, r_raw as f32 / max)
+fn decode_volume_pan(l_raw: i64, r_raw: i64, unity: f32) -> (f32, i8) {
+    pan_join(l_raw as f32 / unity, r_raw as f32 / unity)
+}
+
+/// The raw value of 0 dB on a class-compliant level control.  The kernel's
+/// CC controls are linear over 0..=65536 with the top at +6 dB
+/// (`SND_BBFPRO_MIXER_VAL_MAX 65536 // +6dB` in `sound/usb/mixer_quirks.c`),
+/// so 0 dB is half the range: 32768, which is the `0x2000` TotalMix FX
+/// writes for 0 dB once the 18-bit value's two low bits are added
+/// (`PROTOCOL.md`).  Reading the top as 0 dB showed every level 6 dB low
+/// and wrote 0 dB as +6 dB (issue #104).
+fn cc_unity(selem: &Selem) -> f32 {
+    selem.get_playback_volume_range().1 as f32 / 2.0
+}
+
+/// A class-compliant level control's value as the model's linear volume.
+fn cc_volume(selem: &Selem, raw: i64) -> f32 {
+    raw as f32 / cc_unity(selem)
+}
+
+/// The raw value of a class-compliant level control that holds the
+/// model's linear `level` (2.0 = +6 dB, the top of the control).
+fn cc_raw(selem: &Selem, level: f32) -> i64 {
+    cc_even((level.max(0.0) * cc_unity(selem)).round() as i64)
+        .min(selem.get_playback_volume_range().1)
+}
+
+/// `raw` with its lowest bit cleared.  The kernel keeps a CC level in the
+/// control's `private_value` as `index | value << 9`, but masks the index
+/// with `0x3ff` (`SND_BBFPRO_MIXER_IDX_MASK` / `_VAL_SHIFT`): bit 0 of the
+/// value is also bit 9 of the index.  An odd value written to a crosspoint
+/// (index below 512) moves the control to register index + 512 for every
+/// later write, and it reads back as `value | 1`, until the module is
+/// reloaded.  An even value leaves the index alone; the step is still
+/// below 0.001 dB at 0 dB.
+fn cc_even(raw: i64) -> i64 {
+    raw & !1
+}
+
+/// Whether `name` is a class-compliant crosspoint (`PCM-AN1-AN1`), as
+/// opposed to a preamp control (`Mic-AN1 Gain`) or an output master.
+fn is_cc_crosspoint(name: &str) -> bool {
+    ["Mic-", "Line-", "PCM-"].iter().any(|p| name.starts_with(p))
+        && !name.contains(' ')
+        && name.matches('-').count() == 2
 }
 
 /// The inverse of [`pan_split`]: the volume is the power sum of the two
@@ -395,9 +436,11 @@ fn tlv_matches(selem: &Selem, ch: SelemChannelId, volume: f32) -> bool {
     }
 }
 
-fn encode_volume_pan(volume: f32, pan: i8, max: f32) -> (i64, i64) {
-    let (l, r) = pan_split(volume.clamp(0.0, 1.0), pan);
-    ((l * max) as i64, (r * max) as i64)
+fn encode_volume_pan(volume: f32, pan: i8, unity: f32) -> (i64, i64) {
+    let (l, r) = pan_split(volume.clamp(0.0, 2.0), pan);
+    let top = (2.0 * unity).round() as i64;
+    let raw = |v: f32| cc_even((v * unity).round() as i64).min(top);
+    (raw(l), raw(r))
 }
 
 // ── Following the driver ───────────────────────────────────────
@@ -625,8 +668,7 @@ impl BabyfacePro {
                 ) else {
                     return Ok(());
                 };
-                let max = sl.get_playback_volume_range().1 as f32;
-                let (l, r) = encode_volume_pan(volume.clamp(0.0, 1.0), pan, max);
+                let (l, r) = encode_volume_pan(volume, pan, cc_unity(&sl));
                 sl.set_playback_volume(mono, l)?;
                 sr.set_playback_volume(mono, r)?;
             } else {
@@ -638,9 +680,8 @@ impl BabyfacePro {
                 let Some(selem) = self.mixer.find_selem(&format!("{src_name}-{dest}"), 0) else {
                     return Ok(());
                 };
-                let max = selem.get_playback_volume_range().1 as f32;
-                let level = volume.clamp(0.0, 1.0) * balance_gain(pan, ch);
-                selem.set_playback_volume(mono, (level * max) as i64)?;
+                let level = volume.clamp(0.0, 2.0) * balance_gain(pan, ch);
+                selem.set_playback_volume(mono, cc_raw(&selem, level))?;
             }
             return Ok(());
         }
@@ -841,16 +882,14 @@ impl BabyfacePro {
                 let sr = self
                     .mixer
                     .find_selem(&format!("{src_name}-{}", cc_dest_name(output, true)?), 0)?;
-                let max = sl.get_playback_volume_range().1 as f32;
                 let l = sl.get_playback_volume(mono).ok()?;
                 let r = sr.get_playback_volume(mono).ok()?;
-                Some(decode_volume_pan(l, r, max))
+                Some(decode_volume_pan(l, r, cc_unity(&sl)))
             } else {
                 let selem = self
                     .mixer
                     .find_selem(&format!("{src_name}-{}", cc_dest_name(output, right)?), 0)?;
-                let max = selem.get_playback_volume_range().1 as f32;
-                Some((selem.get_playback_volume(mono).ok()? as f32 / max, 0))
+                Some((cc_volume(&selem, selem.get_playback_volume(mono).ok()?), 0))
             }
         } else {
             let selem = self.crosspoint_selem(src, output)?;
@@ -1181,11 +1220,10 @@ impl BabyfacePro {
                     let Some(selem) = self.mixer.find_selem(&format!("Main-Out {dest}"), 0) else {
                         continue;
                     };
-                    let max = selem.get_playback_volume_range().1 as f32;
                     let Ok(v) = selem.get_playback_volume(mono) else {
                         continue;
                     };
-                    (v as f32 / max, None)
+                    (cc_volume(&selem, v), None)
                 } else {
                     let Some(selem) = self
                         .mixer
@@ -1512,6 +1550,28 @@ impl RmeDevice for BabyfacePro {
             && AlsaMixer::card_devnum(self.mixer.card_name()) == self.card_devnum
     }
 
+    /// The class-compliant crosspoints an odd value has moved to another
+    /// register (see [`cc_even`]): they read back odd, and nothing written
+    /// to them reaches the unit until the module is reloaded. The output
+    /// masters read back odd too but keep their register, so they are not
+    /// listed.
+    fn stuck_controls(&self) -> Vec<String> {
+        if self.grammar != ControlGrammar::ClassCompliant {
+            return Vec::new();
+        }
+        self.mixer
+            .iter_selems()
+            .into_iter()
+            .filter(|(name, selem)| {
+                is_cc_crosspoint(name)
+                    && selem
+                        .get_playback_volume(SelemChannelId::mono())
+                        .is_ok_and(|v| v % 2 != 0)
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     fn open() -> Result<Self, Error> {
         info!("Searching for RME Babyface Pro...");
         let profile = &PROFILE;
@@ -1657,7 +1717,8 @@ impl RmeDevice for BabyfacePro {
     }
 
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
-        let vol_clamped = volume.clamp(0.0, 1.0);
+        // Both grammars reach +6 dB, the model's 2.0.
+        let vol_clamped = volume.clamp(0.0, 2.0);
 
         // Output channels: one 2-channel "<pair label> Playback Volume"
         // ALSA element per pair (`PAIR_LABELS`), front-left/front-right
@@ -1679,21 +1740,18 @@ impl RmeDevice for BabyfacePro {
             if self.grammar == ControlGrammar::ClassCompliant {
                 if let Some(dest) = cc_dest_name(idx / 2, idx % 2 == 1) {
                     if let Some(selem) = self.mixer.find_selem(&format!("Main-Out {dest}"), 0) {
-                        let max = selem.get_playback_volume_range().1 as f32;
                         selem.set_playback_volume(
                             SelemChannelId::mono(),
-                            (vol_clamped * max) as i64,
+                            cc_raw(&selem, vol_clamped),
                         )?;
                     }
                 }
                 out.volume = vol_clamped;
             } else {
-                // The model's +6 dB headroom is real on this driver.
-                let vol = volume.clamp(0.0, 2.0);
                 if let Some(selem) = self.mixer.find_selem(label, (idx / 2) as u32) {
-                    set_tlv_volume(&selem, ch, vol)?;
+                    set_tlv_volume(&selem, ch, vol_clamped)?;
                 }
-                out.volume = vol;
+                out.volume = vol_clamped;
             }
             return Ok(());
         }
@@ -1723,12 +1781,7 @@ impl RmeDevice for BabyfacePro {
             ChannelId::Playback(idx) => self.playbacks[idx].pans[output],
             ChannelId::Output(_) => 0,
         };
-        // The driver's crosspoints reach +6 dB, the model's 2.0.
-        let vol = if self.grammar == ControlGrammar::ClassCompliant {
-            vol_clamped
-        } else {
-            volume.clamp(0.0, 2.0)
-        };
+        let vol = vol_clamped;
         self.write_crosspoint(src, ch, is_mono, output, vol, pan)?;
 
         match channel {
@@ -1868,7 +1921,6 @@ impl RmeDevice for BabyfacePro {
                     let Some(selem) = self.mixer.find_selem(&format!("Main-Out {dest}"), 0) else {
                         continue;
                     };
-                    let max = selem.get_playback_volume_range().1 as f32;
                     let level = if mute {
                         0.0
                     } else {
@@ -1877,7 +1929,7 @@ impl RmeDevice for BabyfacePro {
                             .map(|o| o.volume)
                             .unwrap_or(0.0)
                     };
-                    selem.set_playback_volume(SelemChannelId::mono(), (level * max) as i64)?;
+                    selem.set_playback_volume(SelemChannelId::mono(), cc_raw(&selem, level))?;
                 }
             } else if let Some(selem) = self.mixer.find_selem(label, pair_idx as u32) {
                 let unmuted = (!mute) as i32;
@@ -3030,7 +3082,8 @@ mod tests {
         assert_eq!(settle_unset_eq_band(set), set);
     }
 
-    const TEST_MAX: f32 = 65536.0;
+    /// 0 dB on the kernel's class-compliant controls (see `cc_unity`).
+    const TEST_UNITY: f32 = 32768.0;
 
     #[test]
     fn dim_toggles_on_an_odd_number_of_presses_only() {
@@ -3101,41 +3154,41 @@ mod tests {
 
     #[test]
     fn decode_center_pan_from_equal_raw_volumes() {
-        // Two sides at half scale are a centred source at -3 dB below
-        // full scale on the constant-power law: 0.5 * sqrt(2).
-        let (volume, pan) = decode_volume_pan(32768, 32768, TEST_MAX);
+        // Two sides at half of unity are a centred source 3 dB above
+        // that half on the constant-power law: 0.5 * sqrt(2).
+        let (volume, pan) = decode_volume_pan(16384, 16384, TEST_UNITY);
         assert!((volume - 0.5 * std::f32::consts::SQRT_2).abs() < 1e-4);
         assert_eq!(pan, 0);
     }
 
     #[test]
     fn decode_hard_left_from_silent_right() {
-        let (volume, pan) = decode_volume_pan(65536, 0, TEST_MAX);
+        let (volume, pan) = decode_volume_pan(32768, 0, TEST_UNITY);
         assert!((volume - 1.0).abs() < 1e-4);
         assert_eq!(pan, -100);
     }
 
     #[test]
     fn decode_hard_right_from_silent_left() {
-        let (volume, pan) = decode_volume_pan(0, 65536, TEST_MAX);
+        let (volume, pan) = decode_volume_pan(0, 32768, TEST_UNITY);
         assert!((volume - 1.0).abs() < 1e-4);
         assert_eq!(pan, 100);
     }
 
     #[test]
     fn decode_silence_defaults_to_center_pan() {
-        let (volume, pan) = decode_volume_pan(0, 0, TEST_MAX);
+        let (volume, pan) = decode_volume_pan(0, 0, TEST_UNITY);
         assert_eq!(volume, 0.0);
         assert_eq!(pan, 0);
     }
 
     #[test]
     fn encode_then_decode_round_trips_for_a_range_of_volume_pan_pairs() {
-        for vol_pct in [0, 10, 25, 50, 75, 100] {
+        for vol_pct in [0, 10, 25, 50, 75, 100, 150, 200] {
             for pan in [-100, -50, -25, 0, 25, 50, 100] {
                 let volume = vol_pct as f32 / 100.0;
-                let (l, r) = encode_volume_pan(volume, pan, TEST_MAX);
-                let (decoded_vol, decoded_pan) = decode_volume_pan(l, r, TEST_MAX);
+                let (l, r) = encode_volume_pan(volume, pan, TEST_UNITY);
+                let (decoded_vol, decoded_pan) = decode_volume_pan(l, r, TEST_UNITY);
                 assert!(
                     (decoded_vol - volume).abs() < 0.01,
                     "volume {} pan {}: decoded volume {}",
@@ -3177,9 +3230,40 @@ mod tests {
         assert!(AlsaMixer::resolve_card("TuxMix No Such Card").is_none());
     }
 
+    /// Issue #104: on the class-compliant controls 0 dB is 32768, half the
+    /// range, and the top (65536) is +6 dB. -6 dB used to write 32845 and
+    /// 0 dB the top. Every value written is even (see `cc_even`).
+    #[test]
+    fn cc_levels_put_zero_db_at_half_scale() {
+        let raw = |db: f32| encode_volume_pan(10f32.powf(db / 20.0), -100, TEST_UNITY).0;
+        assert_eq!(raw(0.0), 32768);
+        assert_eq!(raw(-6.0), 16422);
+        assert_eq!(raw(6.0), 65380);
+        // The model's top, 2.0, is the control's top, and nothing goes past.
+        assert_eq!(encode_volume_pan(2.0, -100, TEST_UNITY), (65536, 0));
+        assert_eq!(encode_volume_pan(3.0, -100, TEST_UNITY), (65536, 0));
+        for pct in 0..=200 {
+            let (l, r) = encode_volume_pan(pct as f32 / 100.0, 30, TEST_UNITY);
+            assert_eq!((l % 2, r % 2), (0, 0), "odd raw at {pct} %");
+        }
+        // What alsamixer's 50 % reads as.
+        let (volume, _) = decode_volume_pan(32785, 0, TEST_UNITY);
+        assert!((20.0 * volume.log10()).abs() < 0.01);
+    }
+
+    #[test]
+    fn only_cc_crosspoints_are_checked_for_a_stranded_register() {
+        for name in ["PCM-AN1-AN1", "Mic-AN2-PH4", "Line-ADAT3-ADAT8"] {
+            assert!(is_cc_crosspoint(name), "{name}");
+        }
+        for name in ["Main-Out AN1", "Mic-AN1 Gain", "Mic-AN1 48V", "Line-IN3 Sens."] {
+            assert!(!is_cc_crosspoint(name), "{name}");
+        }
+    }
+
     #[test]
     fn encode_center_pan_gives_equal_left_and_right() {
-        let (l, r) = encode_volume_pan(0.75, 0, TEST_MAX);
+        let (l, r) = encode_volume_pan(0.75, 0, TEST_UNITY);
         assert_eq!(l, r);
     }
 
@@ -3616,23 +3700,24 @@ mod tests {
         dev.set_volume(ChannelId::Input(4), 1, orig).unwrap();
 
         // A mono source's pan is two separate controls in this grammar.
+        // AN2, not AN1: a mic on AN1 with 48V would reach the outputs.
         let (ov, op) = (
-            dev.volume(ChannelId::Input(0), 0).unwrap(),
-            dev.pan(ChannelId::Input(0), 0).unwrap(),
+            dev.volume(ChannelId::Input(1), 0).unwrap(),
+            dev.pan(ChannelId::Input(1), 0).unwrap(),
         );
-        dev.set_volume(ChannelId::Input(0), 0, 0.8).unwrap();
-        dev.set_pan(ChannelId::Input(0), 0, -50).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, 0.8).unwrap();
+        dev.set_pan(ChannelId::Input(1), 0, -50).unwrap();
         assert!(
             (BabyfacePro::open()
                 .unwrap()
-                .pan(ChannelId::Input(0), 0)
+                .pan(ChannelId::Input(1), 0)
                 .unwrap()
                 + 50)
                 .abs()
                 <= 2
         );
-        dev.set_volume(ChannelId::Input(0), 0, ov).unwrap();
-        dev.set_pan(ChannelId::Input(0), 0, op).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, ov).unwrap();
+        dev.set_pan(ChannelId::Input(1), 0, op).unwrap();
 
         // Sensitivity is per-channel here (the proprietary control is a
         // single shared switch) and its enum items are in the opposite
@@ -3652,6 +3737,51 @@ mod tests {
         );
         drop(f);
         dev.set_sensitivity(2, orig_s).unwrap();
+    }
+
+    /// Issue #104 on the card: the class-compliant controls hold 0 dB at
+    /// 32768 and +6 dB at the top, and TuxMix writes only even values.
+    /// Writes the PB1 -> ADAT3 crosspoint (silent unless an optical device
+    /// listens), reads the raw ALSA value back, and puts it back. A control
+    /// an odd value already reached (see `cc_even`) reads back odd: reload
+    /// the module before running this.
+    #[test]
+    #[ignore = "requires the real Babyface Pro FS attached AND switched to \
+                Class Compliant mode (snd-usb-audio, USB 2a39:3fb0); run \
+                manually with --ignored"]
+    fn live_hardware_cc_zero_db_is_half_scale() {
+        const XP: &str = "PCM-AN1-ADAT3";
+        let mut dev = BabyfacePro::open().expect("CC-mode card");
+        assert_eq!(dev.grammar, ControlGrammar::ClassCompliant);
+        let raw = || {
+            BabyfacePro::open()
+                .unwrap()
+                .mixer
+                .find_selem(XP, 0)
+                .expect("PB1 -> ADAT3 crosspoint")
+                .get_playback_volume(SelemChannelId::mono())
+                .unwrap()
+        };
+        let orig = raw();
+        assert_eq!(orig % 2, 0, "{XP} already took an odd value: reload the module");
+        let cases = [(1.0, 32768), (10f32.powf(-6.0 / 20.0), 16422), (2.0, 65536)];
+        let got: Vec<_> = cases
+            .iter()
+            .map(|&(level, _)| {
+                dev.set_volume(ChannelId::Playback(0), 3, level).unwrap();
+                (raw(), BabyfacePro::open().unwrap().volume(ChannelId::Playback(0), 3).ok())
+            })
+            .collect();
+        dev.mixer
+            .find_selem(XP, 0)
+            .unwrap()
+            .set_playback_volume(SelemChannelId::mono(), orig)
+            .unwrap();
+        assert_eq!(raw(), orig, "crosspoint put back");
+        for ((level, want), (have, read)) in cases.iter().zip(got) {
+            assert_eq!(have, *want, "raw for level {level}");
+            assert!((read.unwrap() - level).abs() < 1e-3, "read back {read:?} for {level}");
+        }
     }
 
     #[test]
