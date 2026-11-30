@@ -12,6 +12,24 @@ here rather than re-derived. It is the reference for scoping any
 future real CC-mode support (see `BabyfacePro::open`'s
 `UnsupportedDeviceMode` guard, which currently rejects this mode).
 
+## Levels (checked 2026-11-30, issue #104)
+
+- Crosspoints and `Main-Out` are linear over `0..=65536`, and 65536 is
+  +6 dB (`SND_BBFPRO_MIXER_VAL_MAX` in `sound/usb/mixer_quirks.c`), so
+  **0 dB is 32768**, half the range.
+- **Kernel bug, since commit `e9606148a671` (2024):** the driver stores
+  a control as `index | value << 9` but masks the index with `0x3ff`.
+  An odd value written to a crosspoint moves it to register index + 512
+  for every later write, and it reads back as `value | 1`, until the
+  module is reloaded. `alsactl restore` repeats it at every boot when
+  an odd value was saved. TuxMix writes only even values and warns
+  about the crosspoints that read back odd. To clear them, make their
+  values even in `/var/lib/alsa/asound.state` and replug the unit.
+- The `Main-Out` controls have bit 9 of their index set (992 and up),
+  so they always read back odd and read 1 before anything wrote them.
+  The driver never reads the unit, so until a master is written, its
+  value says nothing about the unit's real level.
+
 314 simple controls. Grammar: `<Type>-<Name>-<Output>` crosspoints
 (`Line-IN3-AN1`), `<Type>-<Name> <Fn>` per-channel (`Mic-AN1 48V`,
 `Mic-AN1 Gain`, `Line-IN3 Sens.`), `Main-Out <Out>` masters.

@@ -247,6 +247,9 @@ impl RmeDevice for DeviceHandle {
     fn is_connected(&self) -> bool {
         delegate!(self, is_connected)
     }
+    fn stuck_controls(&self) -> Vec<String> {
+        delegate!(self, stuck_controls)
+    }
     fn output_pair_count(&self) -> usize {
         delegate!(self, output_pair_count)
     }
@@ -1614,6 +1617,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
             loaded_json = Some(json);
         }
     }
+    let stuck = device.stuck_controls();
     let n_inputs = device.inputs().len();
     let n_playbacks = device.playbacks().len();
     let n_outputs = device.outputs().len();
@@ -1660,7 +1664,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         tray_active: false,
         keep_in_tray: true,
         window_hidden: false,
-        notice: None,
+        notice: stuck_notice(&stuck),
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
         initial_zoom_pending: false,
@@ -2642,6 +2646,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                         // A new session: the driver's Host FX Switch is
                         // off until told again.
                         state.fx_dirty = state.host_fx.active().then(Instant::now);
+                        if let Some(n) = stuck_notice(&state.device.stuck_controls()) {
+                            state.notice = Some(n);
+                        }
                         if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
                             if let Err(e) = state.device.restore_auto_scene(&scene) {
                                 fail(state, "apply_scene", &e);
@@ -3907,6 +3914,25 @@ fn fail(state: &mut TuxMix, what: &str, error: &dyn std::fmt::Display) {
     let text = format!("Could not apply {what}: {error}");
     log::warn!("{text}");
     state.notice = Some((text, Instant::now()));
+}
+
+/// The notice for controls the card no longer takes (see
+/// `RmeDevice::stuck_controls`), logged with their names.
+fn stuck_notice(stuck: &[String]) -> Option<(String, Instant)> {
+    if stuck.is_empty() {
+        return None;
+    }
+    log::warn!(
+        "crosspoints that no longer reach the unit (an odd level was written, \
+         kernel bug): {}",
+        stuck.join(", ")
+    );
+    let text = format!(
+        "{} routing levels no longer reach the unit (kernel bug). Make their \
+         values even in /var/lib/alsa/asound.state, then replug the unit.",
+        stuck.len()
+    );
+    Some((text, Instant::now()))
 }
 
 /// Hides the window in the tray by closing it: the process, and with it the

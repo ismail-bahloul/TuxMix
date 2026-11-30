@@ -339,6 +339,14 @@ fn cc_even(raw: i64) -> i64 {
     raw & !1
 }
 
+/// Whether `name` is a class-compliant crosspoint (`PCM-AN1-AN1`), as
+/// opposed to a preamp control (`Mic-AN1 Gain`) or an output master.
+fn is_cc_crosspoint(name: &str) -> bool {
+    ["Mic-", "Line-", "PCM-"].iter().any(|p| name.starts_with(p))
+        && !name.contains(' ')
+        && name.matches('-').count() == 2
+}
+
 /// The inverse of [`pan_split`]: the volume is the power sum of the two
 /// sides and the pan is their angle.
 /// The share of a stereo strip's level each side keeps at balance `pan`
@@ -1540,6 +1548,28 @@ impl RmeDevice for BabyfacePro {
     fn is_connected(&self) -> bool {
         AlsaMixer::resolve_card(PROFILE.card_substring).is_some()
             && AlsaMixer::card_devnum(self.mixer.card_name()) == self.card_devnum
+    }
+
+    /// The class-compliant crosspoints an odd value has moved to another
+    /// register (see [`cc_even`]): they read back odd, and nothing written
+    /// to them reaches the unit until the module is reloaded. The output
+    /// masters read back odd too but keep their register, so they are not
+    /// listed.
+    fn stuck_controls(&self) -> Vec<String> {
+        if self.grammar != ControlGrammar::ClassCompliant {
+            return Vec::new();
+        }
+        self.mixer
+            .iter_selems()
+            .into_iter()
+            .filter(|(name, selem)| {
+                is_cc_crosspoint(name)
+                    && selem
+                        .get_playback_volume(SelemChannelId::mono())
+                        .is_ok_and(|v| v % 2 != 0)
+            })
+            .map(|(name, _)| name)
+            .collect()
     }
 
     fn open() -> Result<Self, Error> {
@@ -3222,6 +3252,16 @@ mod tests {
     }
 
     #[test]
+    fn only_cc_crosspoints_are_checked_for_a_stranded_register() {
+        for name in ["PCM-AN1-AN1", "Mic-AN2-PH4", "Line-ADAT3-ADAT8"] {
+            assert!(is_cc_crosspoint(name), "{name}");
+        }
+        for name in ["Main-Out AN1", "Mic-AN1 Gain", "Mic-AN1 48V", "Line-IN3 Sens."] {
+            assert!(!is_cc_crosspoint(name), "{name}");
+        }
+    }
+
+    #[test]
     fn encode_center_pan_gives_equal_left_and_right() {
         let (l, r) = encode_volume_pan(0.75, 0, TEST_UNITY);
         assert_eq!(l, r);
@@ -3660,23 +3700,24 @@ mod tests {
         dev.set_volume(ChannelId::Input(4), 1, orig).unwrap();
 
         // A mono source's pan is two separate controls in this grammar.
+        // AN2, not AN1: a mic on AN1 with 48V would reach the outputs.
         let (ov, op) = (
-            dev.volume(ChannelId::Input(0), 0).unwrap(),
-            dev.pan(ChannelId::Input(0), 0).unwrap(),
+            dev.volume(ChannelId::Input(1), 0).unwrap(),
+            dev.pan(ChannelId::Input(1), 0).unwrap(),
         );
-        dev.set_volume(ChannelId::Input(0), 0, 0.8).unwrap();
-        dev.set_pan(ChannelId::Input(0), 0, -50).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, 0.8).unwrap();
+        dev.set_pan(ChannelId::Input(1), 0, -50).unwrap();
         assert!(
             (BabyfacePro::open()
                 .unwrap()
-                .pan(ChannelId::Input(0), 0)
+                .pan(ChannelId::Input(1), 0)
                 .unwrap()
                 + 50)
                 .abs()
                 <= 2
         );
-        dev.set_volume(ChannelId::Input(0), 0, ov).unwrap();
-        dev.set_pan(ChannelId::Input(0), 0, op).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, ov).unwrap();
+        dev.set_pan(ChannelId::Input(1), 0, op).unwrap();
 
         // Sensitivity is per-channel here (the proprietary control is a
         // single shared switch) and its enum items are in the opposite

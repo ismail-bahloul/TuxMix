@@ -43,6 +43,9 @@
   register, so an odd value sends every later write on that crosspoint
   to another register until the module is reloaded. Checked on a
   Babyface Pro FS in CC mode (raw values read back after each write).
+- In Class Compliant mode, the GUI warns when routing levels no longer
+  reach the unit because of that kernel bug (they read back odd), and
+  says how to clear them; the TUI says it on exit.
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only

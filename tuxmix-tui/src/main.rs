@@ -76,6 +76,9 @@ impl RmeDevice for DeviceHandle {
     fn is_connected(&self) -> bool {
         delegate!(self, is_connected)
     }
+    fn stuck_controls(&self) -> Vec<String> {
+        delegate!(self, stuck_controls)
+    }
     fn output_pair_count(&self) -> usize {
         delegate!(self, output_pair_count)
     }
@@ -740,6 +743,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let res = run(&mut terminal, &mut device, loaded_json);
     disable_raw_mode()?;
     terminal.backend_mut().execute(LeaveAlternateScreen)?;
+    // Said once the screen is back, where it stays readable: the TUI has
+    // no notice line (see `RmeDevice::stuck_controls`).
+    let stuck = device.stuck_controls();
+    if !stuck.is_empty() {
+        eprintln!(
+            "{} routing levels no longer reach the unit (kernel bug: an odd level \
+             was written): {}.\nMake their values even in /var/lib/alsa/asound.state, \
+             then replug the unit.",
+            stuck.len(),
+            stuck.join(", ")
+        );
+    }
     terminal.show_cursor()?;
     if let Err(e) = res {
         eprintln!("Error: {}", e);
