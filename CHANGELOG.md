@@ -12,6 +12,10 @@
   capture): the new words give the predicted response within 0.5 dB RMS.
   The alpha follows the kernel driver, whose notes record the comparison
   with TotalMix FX; the unit applies either formula as computed.
+- Class-compliant mode: the GUI no longer shows the CUE button on output
+  strips, and the TUI no longer lists `c:cue`. CUE and the optical output
+  format need RME's protocol, so their messages and keys (`c`, `w`) are
+  now dropped in this mode, like the EQ and trim ones.
 
 ## 0.3.11 (2026-11-30)
 

@@ -29,6 +29,16 @@ future real CC-mode support (see `BabyfacePro::open`'s
   so they always read back odd and read 1 before anything wrote them.
   The driver never reads the unit, so until a master is written, its
   value says nothing about the unit's real level.
+- **Upgrading to a fixed kernel:** a state saved by `alsactl` on an
+  affected kernel holds 1 for every `Main-Out` nobody wrote. The old
+  driver skipped that restore, because the control already read 1. A
+  driver with the fix (value shifted by 10, checked on a unit with a
+  patched 7.3.6 module, 2026-11-30) sends it, and those outputs come up
+  at 1/65536, about -96 dB. Set the masters again (32768 is 0 dB) and
+  let `alsactl` store the new values.
+- **CUE and the optical output format** are RME-protocol controls with
+  nothing behind them here: TuxMix hides them in this mode, like EQ,
+  trim and the other DSP controls.
 
 314 simple controls. Grammar: `<Type>-<Name>-<Output>` crosspoints
 (`Line-IN3-AN1`), `<Type>-<Name> <Fn>` per-channel (`Mic-AN1 48V`,

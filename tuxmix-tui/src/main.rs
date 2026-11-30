@@ -1170,7 +1170,9 @@ fn run(
                         }
                         KeyCode::Char('w') => {
                             let on = dev.settings().optical_out_spdif;
-                            let _ = dev.set_optical_out_format(!on);
+                            if dev.protocol_features() {
+                                let _ = dev.set_optical_out_format(!on);
+                            }
                         }
                         // EQ editor — analog inputs (AN1-4) only, mirrors
                         // tuxmix-gui's EQ flyout. See `render_eq`/
@@ -1213,7 +1215,9 @@ fn run(
                                     };
                                     if let Some(oc) = dev.outputs().get(ch) {
                                         let new_state = !oc.cue;
-                                        let _ = dev.set_cue(pair, new_state);
+                                        if dev.protocol_features() {
+                                            let _ = dev.set_cue(pair, new_state);
+                                        }
                                     }
                                 }
                             }
@@ -1609,7 +1613,7 @@ fn ui(
                 if proto {
                     "m:mute l:loop c:cue t:stereo"
                 } else {
-                    "m:mute c:cue t:stereo"
+                    "m:mute t:stereo"
                 },
             ),
         };
