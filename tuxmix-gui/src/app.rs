@@ -2524,6 +2524,8 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::An12Changed(_)
             | Message::InputLinkChanged(_)
             | Message::EqForRecordChanged(_)
+            | Message::OpticalOutFormatChanged(_)
+            | Message::CueChanged(..)
             | Message::DimToggle
             | Message::MonoToggle
             | Message::DimLevelChanged(_)
@@ -5446,7 +5448,9 @@ fn strip_params<'a>(
                 stereo_linked: state.device.output_linked(i / 2),
                 mute: ch.mute,
                 solo: ch.solo,
-                has_cue: true,
+                // CUE is RME's own protocol (`set_cue`); a
+                // class-compliant card has no such control.
+                has_cue: state.device.protocol_features(),
                 cue: ch.cue,
                 default_vol: 1.0,
                 ..base
@@ -7819,6 +7823,13 @@ mod tests {
             !state.device.inputs()[0].eq.as_ref().unwrap().enabled,
             "the EQ must not engage behind a hidden button"
         );
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(0), true));
+        assert!(!state.device.outputs()[0].cue, "CUE must not engage");
+        let _ = update(&mut state, Message::OpticalOutFormatChanged(true));
+        assert!(
+            !state.device.settings().optical_out_spdif,
+            "the optical format must not change"
+        );
 
         // A dropped message leaves no scene behind: the guard has to run
         // before the undo capture, or a trim drag in this mode would fill
@@ -7836,6 +7847,18 @@ mod tests {
             state.undo_stack.len(),
             pushed + 1,
             "a real action still pushes a scene"
+        );
+    }
+
+    #[test]
+    fn class_compliant_mode_hides_the_cue_button() {
+        let mut state = new(true, None, None);
+        let out = ChannelId::Output(0);
+        assert!(super::strip_params(&state, out, state.sel_out).has_cue);
+        state.device.set_protocol_features(false);
+        assert!(
+            !super::strip_params(&state, out, state.sel_out).has_cue,
+            "a class-compliant card has no CUE"
         );
     }
 
