@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+- `tuxmix-usb`: the band EQ words (`protocol::eq_band_storage`) now use
+  TotalMix FX's alpha, sin(w0 / (2 Q)) instead of sin(w0) / (2 Q), for the
+  bell and both shelves (point 9 of issue #20), and the high shelf's `a1`
+  has the sign of the RBJ cookbook. The old high shelf was far off: asked
+  for +12 dB at 1 kHz, it cut the bottom by 41 dB and raised the top by
+  up to 29 dB. Measured on a Babyface Pro FS (AN1/AN2's own noise, post-EQ
+  capture): the new words give the predicted response within 0.5 dB RMS.
+  The alpha follows the kernel driver, whose notes record the comparison
+  with TotalMix FX; the unit applies either formula as computed.
+
 ## 0.3.11 (2026-11-30)
 
 ### Added
