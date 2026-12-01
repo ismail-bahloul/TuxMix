@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Changed
+- GUI: the volume and FX faders share one rail width, and rails and
+  meters have rounded ends instead of square ones.
 - GUI: each hue has one meaning, the one TotalMix FX gives it: white for
   anything that is on, cyan for mute (it was an azure close to the
   playback blue), amber for solo, red/green/blue for EQ bands 1/2/3. The
