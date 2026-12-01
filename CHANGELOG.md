@@ -41,6 +41,9 @@
   under them 8 px. Idle buttons use one grey everywhere (the strips had a
   steel blue-grey of their own), and the groups' "clear" has the same box
   as "edit" beside it.
+- TUI: a meter whose level is too low to fill a cell shows a green sliver
+  at its foot while any signal arrives (above -90 dBFS), like the GUI's
+  signal LED.
 
 ### Fixed
 - GUI: a collapsed strip's meter now lines up with the strips beside it
