@@ -770,7 +770,7 @@ fn draw_meter_bar(
     // reach.
     frame.fill(
         &Path::new(|b| b.rounded_rectangle(r.position(), r.size(), radius.into())),
-        Color::from_rgb8(0x08, 0x08, 0x0a),
+        theme::METER_WELL,
     );
 
     if !available {
@@ -791,7 +791,7 @@ fn draw_meter_bar(
                         (dash_h / 2.0).into(),
                     )
                 }),
-                Color::from_rgb8(0x3a, 0x3a, 0x3e),
+                theme::METER_NA,
             );
         }
         return;
@@ -841,7 +841,7 @@ fn draw_meter_bar(
             Point::new(r.x, r.y + clip_h),
             Size::new(fill_w, 1.0 * scale),
         ),
-        Color::from_rgb8(0x08, 0x08, 0x0a),
+        theme::METER_WELL,
     );
     // Lit while the channel's clip is held (`clipping`), not while the
     // smoothed level shown here is high: a clip lasts a few milliseconds
@@ -853,7 +853,7 @@ fn draw_meter_bar(
             ..theme::MRED
         }
     } else {
-        Color::from_rgb8(0x3a, 0x16, 0x16)
+        theme::CLIP_OFF
     };
     if clipping {
         let glow = Rectangle::new(
@@ -928,7 +928,6 @@ fn draw_track(
         &groove,
         Stroke::default().with_color(theme::BORDER).with_width(1.0),
     );
-
     // Unity/default reference — a tick crossing the rail, like the 0 dB
     // mark on a real console strip (a dot read as a blob at this scale;
     // a line reads immediately as "mark on a ruler").
@@ -944,38 +943,46 @@ fn draw_track(
             .with_width(1.5),
     );
 
-    // Cap — flat + ridged, like a real fader cap grip, no heavy bevel.
-    let cap_left = cx - cap_w / 2.0;
-    let cap_top = cap_y - half_cap;
+    draw_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, dragging, scale);
+}
 
+/// A fader cap centred on (`cx`, `cy`): flat and ridged like a real
+/// console cap, no heavy bevel. Shared by the strip fader and the FX
+/// fader (`fx_slider`), so every linear control has the same handle.
+pub(crate) fn draw_cap(
+    frame: &mut Frame,
+    cx: f32,
+    cy: f32,
+    size: Size,
+    radius: f32,
+    dragging: bool,
+    scale: f32,
+) {
+    let left = cx - size.width / 2.0;
+    let top = cy - size.height / 2.0;
     let body = Path::new(|b| {
-        b.rounded_rectangle(
-            Point::new(cap_left, cap_top),
-            Size::new(cap_w, cap_h),
-            cap_radius.into(),
-        )
+        b.rounded_rectangle(Point::new(left, top), size, radius.into())
     });
-    let body_color = if dragging {
-        Color::from_rgb8(0xf0, 0xf1, 0xf4)
-    } else {
-        theme::FADER
-    };
-    frame.fill(&body, body_color);
+    frame.fill(
+        &body,
+        if dragging { theme::FADER_DRAG } else { theme::FADER },
+    );
 
     // Ridge lines — grip texture. The middle one doubles as a precise
     // position marker (thin bright line, like the reference line on some
     // analog console fader caps) rather than a fourth separate line drawn
     // on top of it at the same y.
+    let inset = (3.0 * scale).min(size.width / 4.0);
     for i in 1..=3 {
-        let y = cap_top + (cap_h / 4.0) * i as f32;
+        let y = top + (size.height / 4.0) * i as f32;
         let ridge = Path::rectangle(
-            Point::new(cap_left + 3.0 * scale, y - 0.5),
-            Size::new(cap_w - 6.0 * scale, 1.0),
+            Point::new(left + inset, y - 0.5),
+            Size::new(size.width - 2.0 * inset, 1.0),
         );
         let color = if i == 2 {
-            Color::from_rgba8(0xff, 0xff, 0xff, 0.65)
+            theme::CAP_RIDGE_HI
         } else {
-            Color::from_rgba8(0x00, 0x00, 0x00, 0.25)
+            theme::CAP_RIDGE_LO
         };
         frame.fill(&ridge, color);
     }

@@ -3,9 +3,11 @@
 
 pub mod crosspoint;
 pub mod eq_plot;
+pub mod eq_shape;
 pub mod fader;
 pub mod fx_slider;
 pub mod knob;
 pub mod panel_icon;
+pub mod source_icon;
 pub mod splitter;
 pub mod strip;

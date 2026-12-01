@@ -126,29 +126,27 @@ pub(crate) fn pair_bus_label(left: &str, right: &str) -> String {
 }
 
 pub fn type_tag(t: ChannelType) -> (&'static str, iced::Color) {
-    // The muted type family: quiet enough to live in a graphite UI
-    // without fighting the white "engaged" states for attention, but
-    // still separable hues for scanning a long strip row. Mic, line and
-    // instrument keep their console associations (blue, neutral, amber);
-    // the digital ports share a violet.
-    match t {
-        ChannelType::Mic => ("MIC", iced::Color::from_rgb8(0x7f, 0xb3, 0xd5)),
-        ChannelType::Instrument => ("INST", iced::Color::from_rgb8(0xd9, 0xa8, 0x5c)),
-        ChannelType::Line => ("LINE", iced::Color::from_rgb8(0x9d, 0xa3, 0xac)),
-        ChannelType::SPDIF => ("SPDIF", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
-        ChannelType::ADAT => ("ADAT", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
-        ChannelType::AES => ("AES", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
-        ChannelType::MADI => ("MADI", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
-    }
+    // One neutral for every type (`theme::TAG`): the hues are taken by
+    // states (mute, solo, signal, clip).
+    let label = match t {
+        ChannelType::Mic => "MIC",
+        ChannelType::Instrument => "INST",
+        ChannelType::Line => "LINE",
+        ChannelType::SPDIF => "SPDIF",
+        ChannelType::ADAT => "ADAT",
+        ChannelType::AES => "AES",
+        ChannelType::MADI => "MADI",
+    };
+    (label, crate::theme::TAG)
 }
 
 /// Tag colors for the bus rows (not real `ChannelType`s, so not part of
-/// `type_tag`) — kept distinct from the input-type palette above so PB/OUT
-/// don't just blend into the secondary-text gray everything else uses.
-pub const PB_TAG: iced::Color = iced::Color::from_rgb8(0x5f, 0xb3, 0xa8);
-pub const OUT_TAG: iced::Color = iced::Color::from_rgb8(0x7f, 0xbf, 0x8a);
-/// Tag of an input strip whose meter shows a looped-back output.
-pub const LOOP_TAG: iced::Color = iced::Color::from_rgb8(0xe0, 0x7a, 0x5f);
+/// `type_tag`): the same neutral as every type tag.
+pub const PB_TAG: iced::Color = crate::theme::TAG;
+pub const OUT_TAG: iced::Color = crate::theme::TAG;
+/// Tag of an input strip whose meter shows a looped-back output: a
+/// warning that the meter is not the input's level, so it keeps a hue.
+pub const LOOP_TAG: iced::Color = crate::theme::TAG_LOOP;
 
 /// Does input strip `i` meter an output bus instead of its input? With
 /// loopback on an output pair, the matching capture pair carries that
@@ -4584,7 +4582,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             };
         let mut output_knobs = row![
             knob_cell(
-                "Pitch",
+                "pitch",
                 knob(Knob {
                     tint: None,
                     value: settings.pitch_percent,
@@ -4604,7 +4602,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         // in the settings panel of each stereo strip instead.
         if state.device.has_width() {
             output_knobs = output_knobs.push(knob_cell(
-                "Width",
+                "width",
                 knob(Knob {
                     tint: None,
                     value: settings.width,
@@ -4628,7 +4626,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                     tint: None,
                     value: settings.dim_level_db,
                     range: (-65.0, 0.0),
-                    label: format!("{:.0} dB", settings.dim_level_db),
+                    label: format!("{:.0}\ndB", settings.dim_level_db),
                     arc_from_center: false,
                     interactive: true,
                     log_scale: false,
@@ -5152,7 +5150,7 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
                 row![
                     mark,
                     text("TuxMix")
-                        .color(theme::ACCENT)
+                        .color(theme::TEXT_PRIMARY)
                         .size(theme::TEXT_XL * scale),
                 ]
                 .spacing(theme::SPACE_SM * scale)
@@ -5161,7 +5159,7 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
             }
         }
         None => text("TuxMix")
-            .color(theme::ACCENT)
+            .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_XL * scale)
             .into(),
     };
@@ -5673,16 +5671,17 @@ fn strip_with_panel<'a>(
     strip: Element<'a, Message>,
     panel: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    // No gap: the panel is joined to its strip (`theme::flyout_panel`).
     row![strip, panel]
-        .spacing(theme::SPACE_MD)
+        .spacing(0)
         .height(Length::Shrink)
         .into()
 }
 
-/// The card a strip's settings / trim / EQ panel sits in: the strip's own
-/// card style, so the panel reads as the strip opened up rather than as
-/// loose controls on the page. These used to take the top bar's flat fill
-/// (no border, a shade off the page), and only the controls showed.
+/// The card a strip's settings / trim / EQ panel sits in: joined to the
+/// strip and a step darker (`theme::flyout_panel`), so the panel reads as
+/// the strip opened up rather than as loose controls on the page or as
+/// one more strip.
 fn flyout_card<'a>(
     content: impl Into<Element<'a, Message>>,
     width: f32,
@@ -5693,7 +5692,7 @@ fn flyout_card<'a>(
         .width(Length::Fixed(width))
         // As tall as the strip beside it, like the EQ panel.
         .height(Length::Fill)
-        .style(theme::panel)
+        .style(theme::flyout_panel)
         .clip(true)
         .into()
 }
@@ -5739,7 +5738,7 @@ fn settings_popover(
         _ => "Stereo: one strip for the pair. Off: the two channels as separate strips",
     };
     col = col.push(hint(
-        button(text("STEREO").size(theme::TEXT_SM * scale))
+        button(text("stereo").size(theme::TEXT_SM * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
             .style(theme::toggle_button(p.stereo_linked, theme::ACCENT))
@@ -5758,21 +5757,21 @@ fn settings_popover(
                 ChannelId::Output(o) => {
                     let pair = output_pair_of(state, o);
                     (
-                        "Return FX",
+                        "return FX",
                         state.device.fx_return(pair),
                         Box::new(move |v| Message::FxReturnChanged(pair, v)),
                         Message::FxReturnChanged(pair, tuxmix_core::device::FX_LEVEL_OFF_DB),
                     )
                 }
                 _ => (
-                    "Send FX",
+                    "send FX",
                     state.device.fx_send_of(cid),
                     Box::new(move |v| Message::FxSendChanged(cid, v)),
                     Message::FxSendChanged(cid, tuxmix_core::device::FX_LEVEL_OFF_DB),
                 ),
             };
-        // TotalMix's layout: the caption on two lines ("Send / FX") left of an
-        // orange knob. Small enough that "Return" and the knob fit the
+        // TotalMix's layout: the caption on two lines ("Send / FX") left of a
+        // knob. Small enough that "Return" and the knob fit the
         // panel's width (a wider label pushed the knob past the edge, where
         // the panel clips it).
         let caption = label.replacen(' ', "\n", 1);
@@ -5783,13 +5782,13 @@ fn settings_popover(
                     .color(theme::TEXT_SEC)
                     .wrapping(iced::widget::text::Wrapping::None),
                 container(knob(Knob {
-                    tint: Some(theme::FX_COLOR),
+                    tint: None,
                     value: db,
                     range: (-65.0, 0.0),
                     label: if db <= tuxmix_core::device::FX_LEVEL_OFF_DB {
-                        "-\u{221e}".to_string()
+                        "-\u{221e}\ndB".to_string()
                     } else {
-                        format!("{db:.0}")
+                        format!("{db:.0}\ndB")
                     },
                     arc_from_center: false,
                     interactive: true,
@@ -5815,7 +5814,7 @@ fn settings_popover(
     {
         col = col.push(
             row![
-                text("Width")
+                text("width")
                     .size(theme::TEXT_MICRO * scale)
                     .color(theme::TEXT_SEC)
                     .wrapping(iced::widget::text::Wrapping::None),
@@ -5851,7 +5850,7 @@ fn settings_popover(
         let gain_max = p.gain_max;
         col = col.push(
             row![
-                text("Gain")
+                text("gain")
                     .size(theme::TEXT_SM * scale)
                     .color(theme::TEXT_SEC),
                 container(knob(Knob {
@@ -5860,7 +5859,7 @@ fn settings_popover(
                     range: (0.0, gain_max as f32),
                     // Gain is tracked in dB (0-65 Mic / 0-18 Instr),
                     // 1 dB steps, like TotalMix.
-                    label: p.gain.to_string(),
+                    label: format!("{}\ndB", p.gain),
                     arc_from_center: false,
                     interactive: true,
                     log_scale: false,
@@ -5893,7 +5892,7 @@ fn settings_popover(
         }
         if p.has_pad {
             tg_row = tg_row.push(
-                button(text("PAD").size(theme::TEXT_SM * scale))
+                button(text("pad").size(theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
                     .style(theme::toggle_button(p.pad, theme::ACCENT))
@@ -5955,14 +5954,14 @@ fn trim_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Eleme
     let trim = state.device.inputs()[idx].trim;
 
     let col = column![
-        text("Trim")
+        text("trim")
             .size(theme::TEXT_SM * scale)
             .color(theme::TEXT_SEC),
         container(knob(Knob {
             tint: None,
             value: trim,
             range: (-65.0, 6.0),
-            label: format!("{trim:+.1}"),
+            label: format!("{trim:+.1}\ndB"),
             arc_from_center: false,
             interactive: true,
             log_scale: false,
@@ -6031,6 +6030,18 @@ fn eq_band_tint(band_type: EqBandType, band: usize) -> Color {
 /// stretch the row; its controls scroll when the window is too short to
 /// show them all. The frequency knobs are log-scaled, matching the plot's
 /// axis.
+/// A frequency as the EQ knobs print it, TotalMix-style: "50", "1.00k",
+/// "10.0k" (three significant digits, no unit, which the row names).
+fn eq_knob_hz(hz: f32) -> String {
+    if hz >= 10_000.0 {
+        format!("{:.1}k", hz / 1_000.0)
+    } else if hz >= 1_000.0 {
+        format!("{:.2}k", hz / 1_000.0)
+    } else {
+        format!("{hz:.0}")
+    }
+}
+
 fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
     let ChannelId::Input(idx) = cid else {
         return container(iced::widget::Space::new()).into();
@@ -6039,8 +6050,8 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         return container(iced::widget::Space::new()).into();
     };
     let modifiers = state.modifiers;
-    // Wide enough for the "low cut" switch, so every row shares one label
-    // column and the band columns line up down the panel.
+    // One label column for every row, so the band columns line up down
+    // the panel.
     let label_w = 46.0 * scale;
     let gap = theme::SPACE_TIGHT;
     // The EQ matrix has to fit inside one strip's height. Smaller knobs
@@ -6050,15 +6061,18 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
 
     let mut col = column![].spacing(gap);
 
-    // The on/off button sits in the corner of the plot, like a plugin's
-    // power button, instead of on a row of its own beside the word
-    // "enabled" or "bypassed": the plot already says BYPASS when it is off,
-    // and the button is lit when it is on.
+    // The on/off switch sits in the corner of the plot, like a plugin's
+    // power switch, instead of on a row of its own beside the word
+    // "enabled" or "bypassed": the plot already says BYPASS when it is off.
+    // A slide switch, as in TotalMix: a setting, not an action.
     let eq_toggle = container(hint(
-        button(text("EQ").size(theme::TEXT_XS * scale))
-            .padding([1.0 * scale, theme::SPACE_SM * scale])
-            .style(theme::toggle_button(eq.enabled, theme::ACCENT))
-            .on_press(Message::EqEnabled(idx, !eq.enabled)),
+        iced::widget::toggler(eq.enabled)
+            .label("EQ")
+            .size(theme::SWITCH_H * scale)
+            .text_size(theme::TEXT_XS * scale)
+            .spacing(theme::SPACE_SM * scale)
+            .style(theme::switch)
+            .on_toggle(move |on| Message::EqEnabled(idx, on)),
         if eq.enabled {
             "EQ on (click to bypass)"
         } else {
@@ -6097,7 +6111,8 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         .menu_style(theme::menu)
         .padding([1.0 * scale, theme::SPACE_SM * scale])
         .text_size(theme::TEXT_XS * scale)
-        .width(Length::Fixed(170.0 * scale)),
+        // Leaves the EQ switch in the other corner its room.
+        .width(Length::Fixed(145.0 * scale)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -6108,7 +6123,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         left: (eq_plot::MARGIN_LEFT + 2.0) * scale,
         ..iced::Padding::ZERO
     });
-    col = col.push(stack![plot, eq_toggle, presets]);
+    col = col.push(stack![plot, presets, eq_toggle]);
 
     let label = |content: &'static str| {
         container(
@@ -6119,49 +6134,53 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         .width(Length::Fixed(label_w))
     };
 
+    // The band numbers in their colors over the columns, as TotalMix heads
+    // its EQ, so the type buttons below carry only the response shape.
+    let mut band_row = row![label("band")]
+        .spacing(gap)
+        .align_y(iced::Alignment::Center);
+    for band in 0..3 {
+        band_row = band_row.push(
+            container(
+                text(format!("{}", band + 1))
+                    .size(theme::TEXT_XS * scale)
+                    .color(theme::EQ_BAND[band]),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+        );
+    }
+    col = col.push(band_row);
+
     let mut type_row = row![label("type")]
         .spacing(gap)
         .align_y(iced::Alignment::Center);
     for band in 0..3 {
         let b = eq.bands[band];
-        let (short, full, next_type) = match b.band_type {
-            EqBandType::Off => ("Off", "Off (click for Bell)", EqBandType::Bell),
-            EqBandType::Bell => ("Bell", "Bell (click for Low Shelf)", EqBandType::LowShelf),
-            EqBandType::LowShelf => (
-                "Low",
-                "Low Shelf (click for High Shelf)",
-                EqBandType::HighShelf,
-            ),
-            EqBandType::HighShelf => ("High", "High Shelf (click for Off)", EqBandType::Off),
+        let (full, next_type) = match b.band_type {
+            EqBandType::Off => ("Off (click for Bell)", EqBandType::Bell),
+            EqBandType::Bell => ("Bell (click for Low Shelf)", EqBandType::LowShelf),
+            EqBandType::LowShelf => ("Low Shelf (click for High Shelf)", EqBandType::HighShelf),
+            EqBandType::HighShelf => ("High Shelf (click for Off)", EqBandType::Off),
         };
-        let number_color = if b.band_type == EqBandType::Off {
-            theme::EQ_BAND[band]
-        } else {
-            theme::ON_ACTIVE
-        };
+        let on = b.band_type != EqBandType::Off;
+        // The response shape (bump, shelf, flat line) instead of a word,
+        // as TotalMix draws its type buttons; outlined in the band color
+        // while the band is on.
+        let shape = iced::widget::canvas(crate::widgets::eq_shape::EqShape {
+            band_type: b.band_type,
+            color: if on { theme::EQ_BAND[band] } else { theme::TEXT_SEC },
+            scale,
+        })
+        .width(Length::Fixed(crate::widgets::eq_shape::SHAPE_W * scale))
+        .height(Length::Fixed(crate::widgets::eq_shape::SHAPE_H * scale));
         type_row = type_row.push(
             container(hint(
-                button(
-                    // Centered, like the knobs under it.
-                    container(
-                        row![
-                            text(format!("{}", band + 1))
-                                .size(theme::TEXT_XS * scale)
-                                .color(number_color),
-                            text(short).size(theme::TEXT_XS * scale),
-                        ]
-                        .spacing(theme::SPACE_TIGHT)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .center_x(Length::Fill),
-                )
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
-                .width(Length::Fill)
-                .style(theme::toggle_button(
-                    b.band_type != EqBandType::Off,
-                    theme::EQ_BAND[band],
-                ))
-                .on_press(Message::EqBandType(idx, band, next_type)),
+                button(container(shape).center_x(Length::Fill))
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+                    .width(Length::Fill)
+                    .style(theme::toggle_button(on, theme::EQ_BAND[band]))
+                    .on_press(Message::EqBandType(idx, band, next_type)),
                 full,
                 scale,
             ))
@@ -6213,7 +6232,8 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     tint: Some(eq_band_tint(b.band_type, band)),
                     value: b.freq_hz as f32,
                     range: (20.0, 20_000.0),
-                    label: format!("{}Hz", b.freq_hz),
+                    // "1.00k", as TotalMix prints it: the row says Hz.
+                    label: eq_knob_hz(b.freq_hz as f32),
                     arc_from_center: false,
                     interactive: true,
                     log_scale: true,
@@ -6318,7 +6338,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             value: (eq.low_cut_freq_hz as f32).max(20.0),
             range: (20.0, 20_000.0),
             label: if low_cut_on {
-                format!("{}Hz", eq.low_cut_freq_hz)
+                format!("{}\nHz", eq_knob_hz(eq.low_cut_freq_hz as f32))
             } else {
                 "off".to_string()
             },
@@ -6338,25 +6358,20 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
     .center_x(Length::FillPortion(1));
 
     let low_cut_switch = container(hint(
-        button(
-            text("low cut")
-                .size(theme::TEXT_XS * scale)
-                .wrapping(iced::advanced::text::Wrapping::None)
-                .width(Length::Fill)
-                .center(),
-        )
-        .padding([theme::SPACE_TIGHT * scale, 0.0])
-        .width(Length::Fill)
-        .style(theme::toggle_button(low_cut_on, theme::ACCENT))
-        .on_press(Message::EqLowCutEnabled(idx, !low_cut_on)),
+        iced::widget::toggler(low_cut_on)
+            .label("low cut")
+            .size(theme::SWITCH_H * scale)
+            .text_size(theme::TEXT_XS * scale)
+            .spacing(theme::SPACE_SM * scale)
+            .style(theme::switch)
+            .on_toggle(move |on| Message::EqLowCutEnabled(idx, on)),
         if low_cut_on {
             "Low cut on (click to switch off)"
         } else {
             "Low cut off (click to switch on)"
         },
         scale,
-    ))
-    .width(Length::Fixed(label_w));
+    ));
     col = col.push(
         row![low_cut_switch, slope_col, freq_col]
             .spacing(gap)
@@ -6373,7 +6388,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
     .padding(theme::SPACE_MD * scale)
     .width(Length::Fixed(width))
     .height(Length::Fill)
-    .style(theme::panel)
+    .style(theme::flyout_panel)
     .clip(true)
     .into()
 }
@@ -6669,7 +6684,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     strip_widget,
                     settings_popover(state, cid, panel_w, state.ui_scale),
                 ));
-                item_width += panel_w + theme::SPACE_MD;
+                item_width += panel_w;
             } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Eq)) {
                 // Unlike Settings, sized to fit the three-column band
                 // matrix rather than matching the (much narrower) strip
@@ -6680,7 +6695,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     strip_widget,
                     eq_popover(state, cid, panel_w, state.ui_scale),
                 ));
-                item_width += panel_w + theme::SPACE_MD;
+                item_width += panel_w;
             } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Trim)) {
                 // One knob — reuses the Route flyout's own fixed width
                 // rather than a third bespoke constant; Settings' "match
@@ -6691,7 +6706,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     strip_widget,
                     trim_popover(state, cid, panel_w, state.ui_scale),
                 ));
-                item_width += panel_w + theme::SPACE_MD;
+                item_width += panel_w;
             } else {
                 input_strips = input_strips.push(strip_widget);
             }
@@ -6748,7 +6763,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     strip_widget,
                     settings_popover(state, cid, panel_w, state.ui_scale),
                 ));
-                item_width += panel_w + theme::SPACE_MD;
+                item_width += panel_w;
             } else {
                 pb_strips = pb_strips.push(strip_widget);
             }
@@ -6814,7 +6829,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
             {
                 let panel_w = strip::full_width(cid) * state.ui_scale;
                 let panel = settings_popover(state, cid, panel_w, state.ui_scale);
-                item_width += panel_w + theme::SPACE_MD;
+                item_width += panel_w;
                 if is_main {
                     main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
                 } else {
@@ -6969,7 +6984,7 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
                 .width(Length::Fill)
                 .center_x(Length::Fill),
         )
-        .padding([theme::SPACE_SM * scale, 0.0])
+        .padding([theme::SPACE_TIGHT * scale, 0.0])
         .width(Length::Fill)
     };
     // A card as tall as the Main strip beside it, like TotalMix's Control
@@ -7149,9 +7164,10 @@ fn quick_block<'a>(
         Some((panel, panel_w)) => iced::widget::stack![
             row![
                 strip_widget,
-                iced::widget::Space::new().width(panel_w + gap)
+                iced::widget::Space::new().width(panel_w)
             ],
-            row![iced::widget::Space::new().width(strip_w + gap), panel].height(Length::Fill),
+            // Joined to the strip, no gap (`theme::flyout_panel`).
+            row![iced::widget::Space::new().width(strip_w), panel].height(Length::Fill),
         ]
         .into(),
         None => strip_widget,

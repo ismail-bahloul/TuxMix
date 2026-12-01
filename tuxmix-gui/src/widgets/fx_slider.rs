@@ -18,8 +18,10 @@ use crate::theme;
 
 const DB_MIN: f32 = -65.0;
 const RAIL_W: f32 = 4.0;
-const CAP_W: f32 = 12.0;
-const CAP_H: f32 = 16.0;
+/// The strip fader's cap (`fader::draw_cap`), scaled down to this thinner
+/// rail: same shape, same ridges.
+const CAP_W: f32 = 14.0;
+const CAP_H: f32 = 11.0;
 
 struct FxSlider<Message> {
     db: f32,
@@ -105,7 +107,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        cursor: mouse::Cursor,
+        _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let s = self.scale;
@@ -121,35 +123,27 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
             Size::new(rail_w, (bounds.height - cap_h).max(0.0)),
         );
         frame.fill(&rail, theme::BG_DEEP);
+        frame.stroke(
+            &rail,
+            Stroke::default().with_width(1.0).with_color(theme::BORDER),
+        );
         if t > 0.0 {
             let top = cap_y + cap_h / 2.0;
             let fill = Path::rectangle(
                 Point::new(x - rail_w / 2.0, top),
                 Size::new(rail_w, (bounds.height - cap_h / 2.0 - top).max(0.0)),
             );
-            frame.fill(&fill, theme::FX_COLOR);
+            frame.fill(&fill, theme::value_fill(theme::FADER));
         }
 
-        let hot = state.grab.is_some() || cursor.is_over(bounds);
-        let cap = Path::rounded_rectangle(
-            Point::new(x - cap_w / 2.0, cap_y),
+        super::fader::draw_cap(
+            &mut frame,
+            x,
+            cap_y + cap_h / 2.0,
             Size::new(cap_w, cap_h),
-            (3.0 * s).into(),
-        );
-        frame.fill(&cap, theme::SURFACE_HI);
-        frame.stroke(
-            &cap,
-            Stroke::default()
-                .with_width(1.0)
-                .with_color(if hot { theme::FADER } else { theme::TEXT_SEC }),
-        );
-        let mid = Path::line(
-            Point::new(x - 3.0 * s, cap_y + cap_h / 2.0),
-            Point::new(x + 3.0 * s, cap_y + cap_h / 2.0),
-        );
-        frame.stroke(
-            &mid,
-            Stroke::default().with_width(1.0).with_color(theme::FADER),
+            3.0 * s,
+            state.grab.is_some(),
+            s,
         );
         vec![frame.into_geometry()]
     }

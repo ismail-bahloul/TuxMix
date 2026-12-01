@@ -54,7 +54,7 @@ pub struct Knob<Message> {
     /// Printed centered inside the knob face — the reference design has no
     /// separate value readout below it, the knob doubles as the readout.
     pub label: String,
-    /// Draws a filled orange arc from the 12-o'clock (center-of-range)
+    /// Draws a filled arc from the 12-o'clock (center-of-range)
     /// position round to the current value, like the real TotalMix pan
     /// knob (confirmed in a live screenshot: e.g. "L57" shows a gold arc
     /// swept from top toward the left). Only meaningful for knobs whose
@@ -368,11 +368,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     frame.stroke(
                         &arc(angle_of(lo).0, angle_of(hi).0),
                         Stroke::default()
-                            .with_color(self.tint.unwrap_or(if self.arc_from_center {
-                                theme::ACCENT
-                            } else {
-                                theme::TEXT_SEC
-                            }))
+                            // One color for every untinted knob, whichever
+                            // end the arc starts from: the fader silver,
+                            // quieter than the white of a lit button.
+                            .with_color(self.tint.unwrap_or(theme::FADER))
                             .with_width(ring_w)
                             .with_line_cap(canvas::LineCap::Round),
                     );
@@ -398,16 +397,39 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             );
 
             // Value label, centered in the face — the knob doubles as its own
-            // readout instead of a separate text element below it.
+            // readout instead of a separate text element below it. A label
+            // "value\nunit" prints the unit small on a second line, as
+            // TotalMix does ("37" over "ms"), instead of "1000Hz" filling
+            // the whole face.
+            let (value_text, unit) = match self.label.split_once('\n') {
+                Some((v, u)) => (v, Some(u)),
+                None => (self.label.as_str(), None),
+            };
+            let value_y = if unit.is_some() {
+                center.y - radius * 0.12
+            } else {
+                center.y
+            };
             frame.fill_text(canvas::Text {
-                content: self.label.clone(),
-                position: center,
+                content: value_text.to_string(),
+                position: iced::Point::new(center.x, value_y),
                 color: Color { a: dim, ..theme::TEXT_PRIMARY },
                 size: (theme::TEXT_MICRO * self.scale).into(),
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 ..canvas::Text::default()
             });
+            if let Some(unit) = unit {
+                frame.fill_text(canvas::Text {
+                    content: unit.to_string(),
+                    position: iced::Point::new(center.x, center.y + radius * 0.38),
+                    color: Color { a: dim * 0.8, ..theme::TEXT_SEC },
+                    size: (theme::TEXT_MICRO * 0.85 * self.scale).into(),
+                    align_x: text::Alignment::Center,
+                    align_y: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
 
         });
         vec![geometry]

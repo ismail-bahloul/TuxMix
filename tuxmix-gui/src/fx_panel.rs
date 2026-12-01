@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, column, pick_list, row, text};
+use iced::widget::{column, pick_list, row, text};
 use iced::{Element, Length};
 use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType};
 use tuxmix_core::RmeDevice;
@@ -243,20 +243,15 @@ where
     T: Clone + PartialEq + std::fmt::Display + 'a,
 {
     row![
-        button(
-            row![
-                text("●")
-                    .size(theme::TEXT_XS * scale)
-                    .color(if on { theme::FX_COLOR } else { theme::TEXT_SEC }),
-                text(name).size(theme::TEXT_XS * scale),
-            ]
+        // A slide switch like the EQ's, as in TotalMix.
+        iced::widget::toggler(on)
+            .label(name)
+            .size(theme::SWITCH_H * scale)
+            .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
-            .align_y(iced::Alignment::Center)
-        )
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .width(Length::Fixed(64.0 * scale))
-            .style(theme::toggle_button(on, theme::ACCENT))
-            .on_press(Message::HostFx(toggle)),
+            .style(theme::switch)
+            .on_toggle(move |_| Message::HostFx(toggle)),
         pick_list(kinds, Some(kind), move |k| Message::HostFx(pick(k)))
             .style(theme::pick_list)
             .menu_style(theme::menu)
@@ -327,10 +322,10 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     ));
     col = col.push(effect_body(
         vec![
-            fx_knob(state, "pre delay", r.pre_delay_ms, (0.0, 999.0), format!("{:.0}", r.pre_delay_ms), false, false, FxEdit::PreDelay, FxEdit::PreDelay(d.0.pre_delay_ms), scale),
+            fx_knob(state, "pre delay", r.pre_delay_ms, (0.0, 999.0), format!("{:.0}\nms", r.pre_delay_ms), false, false, FxEdit::PreDelay, FxEdit::PreDelay(d.0.pre_delay_ms), scale),
             fx_knob(state, "room scale", r.room_scale, (0.5, 3.0), format!("{:.2}", r.room_scale), false, false, FxEdit::RoomScale, FxEdit::RoomScale(d.0.room_scale), scale),
-            fx_knob(state, "low cut", r.low_cut_hz, (20.0, 500.0), hz(r.low_cut_hz), true, false, FxEdit::ReverbLowCut, FxEdit::ReverbLowCut(d.0.low_cut_hz), scale),
-            fx_knob(state, "high cut", r.high_cut_hz, (5_000.0, 20_000.0), hz(r.high_cut_hz), true, false, FxEdit::ReverbHighCut, FxEdit::ReverbHighCut(d.0.high_cut_hz), scale),
+            fx_knob(state, "low cut", r.low_cut_hz, (20.0, 500.0), format!("{}\nHz", hz(r.low_cut_hz)), true, false, FxEdit::ReverbLowCut, FxEdit::ReverbLowCut(d.0.low_cut_hz), scale),
+            fx_knob(state, "high cut", r.high_cut_hz, (5_000.0, 20_000.0), format!("{}\nHz", hz(r.high_cut_hz)), true, false, FxEdit::ReverbHighCut, FxEdit::ReverbHighCut(d.0.high_cut_hz), scale),
             fx_knob(state, "smooth", r.smooth, (0.0, 1.0), format!("{:.0}%", r.smooth * 100.0), false, false, FxEdit::Smooth, FxEdit::Smooth(d.0.smooth), scale),
             fx_knob(state, "width", r.width, (-1.0, 1.0), format!("{:+.2}", r.width), false, true, FxEdit::ReverbWidth, FxEdit::ReverbWidth(d.0.width), scale),
         ],
@@ -353,7 +348,7 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let cut = x.high_cut_hz.unwrap_or(ECHO_CUT_OFF);
     col = col.push(effect_body(
         vec![
-            fx_knob(state, "delay", x.delay_s, (0.01, 2.0), format!("{:.2}", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.1.delay_s), scale),
+            fx_knob(state, "delay", x.delay_s, (0.01, 2.0), format!("{:.2}\ns", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.1.delay_s), scale),
             fx_knob(state, "bpm", x.bpm(), (30.0, 300.0), format!("{:.0}", x.bpm()), false, false, FxEdit::Bpm, FxEdit::Delay(d.1.delay_s), scale),
             fx_knob(state, "feedback", x.feedback, (0.0, 0.99), format!("{:.0}%", x.feedback * 100.0), false, false, FxEdit::Feedback, FxEdit::Feedback(d.1.feedback), scale),
             fx_knob(
@@ -361,7 +356,7 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 "high cut",
                 cut,
                 (1_000.0, ECHO_CUT_OFF),
-                x.high_cut_hz.map_or("off".into(), hz),
+                x.high_cut_hz.map_or("off".into(), |v| format!("{}\nHz", hz(v))),
                 true,
                 false,
                 FxEdit::EchoHighCut,

@@ -657,7 +657,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     .width(Length::Fill);
     if state.device.protocol_features() {
         r = r.push(hint(
-            cell("DIM")
+            cell("dim")
                 .style(theme::toggle_button(
                     state.device.settings().dim,
                     theme::ACCENT,
@@ -819,12 +819,11 @@ fn segment_track<'a>(
         .into()
 }
 
-/// Numbered slots (Snapshots, Mixer Layouts) as a two-column grid of
-/// equal cells, like the slot buttons on a hardware console, instead of a
+/// Numbered slots (Snapshots, Mixer Layouts) as a two-column grid, not a
 /// list of full-width rows: eight rows of "Mix n" were the tallest thing
-/// in the column for the least information. The selected slot is a switch
-/// position, not an "on" state, so it takes `segment_button`'s graphite
-/// thumb, same as every other position in this column.
+/// in the column for the least information. Each slot is drawn as
+/// TotalMix draws it, an LED then the name with no box (`slot_led`,
+/// `slot_button`).
 fn slot_grid<'a>(
     count: u8,
     prefix: &'a str,
@@ -877,11 +876,22 @@ fn slot_grid<'a>(
             } else {
                 "Empty: select it, then store".to_string()
             };
+            // TotalMix's slot: a small LED before the name, lit for the
+            // slot in use, half-lit for one that holds something, dark when
+            // empty; no box around the name, only a fill under the cursor.
+            let led = container(iced::widget::Space::new())
+                .width(Length::Fixed(theme::SLOT_LED_W * scale))
+                .height(Length::Fixed(theme::SLOT_LED_H * scale))
+                .style(theme::slot_led(is_active, is_stored));
             line = line.push(iced::widget::tooltip(
-                button(container(label).center_x(Length::Fill))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
+                button(
+                    row![led, label]
+                        .spacing(theme::SPACE_SM * scale)
+                        .align_y(iced::Alignment::Center),
+                )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                     .width(Length::Fill)
-                    .style(theme::segment_button(is_active))
+                    .style(theme::slot_button(is_active))
                     .on_press(on_press(n)),
                 container(text(tip).size(theme::TEXT_XS * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
