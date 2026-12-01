@@ -661,7 +661,7 @@ fn meter_column(x: f32, height: f32, scale: f32) -> (Rectangle, Rectangle) {
     (meter, ruler)
 }
 
-const METER_RADIUS: f32 = 2.0;
+const METER_RADIUS: f32 = 3.0;
 const CLIP_H: f32 = 6.0;
 /// The signal LED at the meter's foot, at scale 1.
 const SIGNAL_H: f32 = 3.0;
@@ -760,7 +760,9 @@ fn draw_meter_bar(
 ) {
     let l = level.clamp(0.0, 1.0);
     let fill_w = r.width;
-    let radius = METER_RADIUS * scale;
+    // Never more than half the bar's width: a linked pair's bars are
+    // half as wide, and a larger radius would bulge past their sides.
+    let radius = (METER_RADIUS * scale).min(fill_w / 2.0);
     let clip_h = CLIP_H * scale;
 
     // Background/fill are measured against the *full* `r`, exactly like
@@ -820,7 +822,10 @@ fn draw_meter_bar(
         let top = r.y + r.height - r.height * vol_to_t(l);
         let mut lower_db = FLOOR_DB;
         for (upper_db, color) in METER_ZONES {
-            let zone_bottom = r.y + r.height - r.height * db_to_t(lower_db);
+            // Stops at the signal LED's hairline, so the fill's square
+            // corners never show around the LED's rounded ones.
+            let zone_bottom = (r.y + r.height - r.height * db_to_t(lower_db))
+                .min(r.y + r.height - (SIGNAL_H + 1.0) * scale);
             let zone_top = (r.y + r.height - r.height * db_to_t(upper_db)).max(top);
             if zone_top < zone_bottom {
                 frame.fill(
@@ -852,7 +857,14 @@ fn draw_meter_bar(
             b.rounded_rectangle(
                 Point::new(r.x, foot),
                 Size::new(fill_w, signal_h),
-                radius.into(),
+                // Square on top, the well's own corners at the bottom,
+                // so the meter keeps its rounded foot.
+                iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: radius.min(signal_h),
+                    bottom_left: radius.min(signal_h),
+                },
             )
         }),
         if level > SIGNAL_LEVEL {
@@ -911,7 +923,9 @@ fn draw_meter_bar(
     );
 }
 
-const RAIL_W: f32 = 3.5;
+/// Rail width, shared with the FX fader (`fx_slider`) so every linear
+/// control has the same groove.
+pub(crate) const RAIL_W: f32 = 3.5;
 const CAP_W: f32 = 20.0;
 const CAP_H: f32 = 15.0;
 const CAP_RADIUS: f32 = 3.0;
@@ -952,10 +966,13 @@ fn draw_track(
     let cap_y = safe_clamp(raw_y, r.y + half_cap, r.y + r.height - half_cap);
 
     // Groove — a dark slot with a faint lit edge, as TotalMix draws its rail.
-    let groove = Path::rectangle(
-        Point::new(cx - rail_w / 2.0, r.y),
-        Size::new(rail_w, r.height),
-    );
+    let groove = Path::new(|b| {
+        b.rounded_rectangle(
+            Point::new(cx - rail_w / 2.0, r.y),
+            Size::new(rail_w, r.height),
+            (rail_w / 2.0).into(),
+        )
+    });
     frame.fill(&groove, theme::BG_DEEP);
     frame.stroke(
         &groove,

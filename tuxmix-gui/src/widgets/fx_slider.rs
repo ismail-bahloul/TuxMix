@@ -17,7 +17,6 @@ use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use crate::theme;
 
 const DB_MIN: f32 = -65.0;
-const RAIL_W: f32 = 4.0;
 /// The strip fader's cap (`fader::draw_cap`), scaled down to this thinner
 /// rail: same shape, same ridges.
 const CAP_W: f32 = 14.0;
@@ -113,15 +112,18 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
         let s = self.scale;
         let cap_h = CAP_H * s;
         let cap_w = CAP_W * s;
-        let rail_w = RAIL_W * s;
+        let rail_w = super::fader::RAIL_W * s;
         let x = bounds.width / 2.0;
         let t = ((self.db - DB_MIN) / (self.top - DB_MIN)).clamp(0.0, 1.0);
         let cap_y = (1.0 - t) * (bounds.height - cap_h);
 
-        let rail = Path::rectangle(
-            Point::new(x - rail_w / 2.0, cap_h / 2.0),
-            Size::new(rail_w, (bounds.height - cap_h).max(0.0)),
-        );
+        let rail = Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new(x - rail_w / 2.0, cap_h / 2.0),
+                Size::new(rail_w, (bounds.height - cap_h).max(0.0)),
+                (rail_w / 2.0).into(),
+            )
+        });
         frame.fill(&rail, theme::BG_DEEP);
         frame.stroke(
             &rail,
@@ -129,10 +131,13 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
         );
         if t > 0.0 {
             let top = cap_y + cap_h / 2.0;
-            let fill = Path::rectangle(
-                Point::new(x - rail_w / 2.0, top),
-                Size::new(rail_w, (bounds.height - cap_h / 2.0 - top).max(0.0)),
-            );
+            let fill = Path::new(|b| {
+                b.rounded_rectangle(
+                    Point::new(x - rail_w / 2.0, top),
+                    Size::new(rail_w, (bounds.height - cap_h / 2.0 - top).max(0.0)),
+                    (rail_w / 2.0).into(),
+                )
+            });
             frame.fill(&fill, theme::value_fill(theme::FADER));
         }
 
