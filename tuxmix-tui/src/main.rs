@@ -1204,7 +1204,7 @@ fn run(
                             }
                         }
                         // CUE — Output section only, mirrors tuxmix-gui's
-                        // per-output-strip "C" button (exclusively monitor
+                        // per-output-strip "CUE" button (exclusively monitor
                         // this output's own playback feed through AN1/2).
                         KeyCode::Char('c') => {
                             if section == 2 {
@@ -1676,6 +1676,11 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
+/// Level (linear) above which a meter's foot shows a signal sliver even
+/// when no cell fills: -90 dBFS, the GUI's signal LED threshold
+/// (`tuxmix-gui`'s `widgets::fader::SIGNAL_LEVEL`).
+const SIGNAL_LEVEL: f32 = 3.162e-5;
+
 fn render_strips(
     f: &mut Frame,
     title: &str,
@@ -1779,6 +1784,10 @@ fn render_strips(
             };
             if k < meter_fill {
                 buf.set_string(meter_x, y, "\u{2588}", base.fg(color));
+            } else if k == 0 && v.meter > SIGNAL_LEVEL {
+                // The GUI's signal LED: a source too quiet to fill a cell
+                // still shows it is there, as a green sliver at the foot.
+                buf.set_string(meter_x, y, "\u{2581}", base.fg(Color::Green));
             } else {
                 buf.set_string(meter_x, y, "\u{2591}", base.fg(Color::Rgb(0x30, 0x31, 0x36)));
             }
