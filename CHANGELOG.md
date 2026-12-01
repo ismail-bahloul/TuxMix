@@ -46,6 +46,14 @@
   signal LED.
 
 ### Fixed
+- USB backend: splitting a playback pair or joining it again writes
+  nothing to the unit, as TotalMix FX does (babyface-pro-linux #76). It
+  wrote 0 dB for the pair's left channel and silence for its right one
+  into AN1/2, and joining wrote back a level the right channel never had.
+  Checked on a Babyface Pro FS with usbmon: PB1/2 at 0x0800 into AN1/2,
+  split and join now send nothing. A pair whose width is not +1.00 still
+  has its width written out on a split and back on a join (not measured
+  on TotalMix).
 - GUI: a collapsed strip's meter now lines up with the strips beside it
   (same 0 and -60 lines) and its card is as tall as theirs; both were 12 px
   off since the peak readout was added above the full strip's meter. Its
