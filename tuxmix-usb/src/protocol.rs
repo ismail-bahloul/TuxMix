@@ -515,22 +515,6 @@ pub fn set_fx_send(value: u16) -> [VendorRequest; 2] {
     ]
 }
 
-/// The (left, right) levels of a playback strip into the AN1/2 output when
-/// it is split or joined (cap_ctrl3.pcap):
-/// split-mono = 0x2000 (0 dB, own side) / 0x0000 (muted, other side).
-/// Joining gives back `joined` (left, right) back: the strip's own crosspoint
-/// levels, which the caller keeps. It used to write a fixed 0x1000 per
-/// side, 6 dB below what TotalMix FX writes for a joined pair at 0 dB
-/// (issue #20), and it dropped whatever level the user had set.
-/// (The exact "alternating per mono channel" bus mapping needs a
-/// hardware check — this writes the literal captured pattern into out0.)
-pub fn stereo_split_levels(split: bool, joined: (u16, u16)) -> (u16, u16) {
-    if split {
-        (0x2000, 0x0000)
-    } else {
-        joined
-    }
-}
 
 /// Trim (T) write for the AN1/2 pair (cap_trim2.pcap + cap_trim3/4,
 /// 2026-08-24): on a LINKED strip TotalMix writes ALL EIGHT registers —
@@ -1274,14 +1258,6 @@ mod tests {
                 VendorRequest::new(0x12, 0x1000, 0x0153),
             ]
         );
-    }
-
-    #[test]
-    fn stereo_split_levels_restore_the_strip() {
-        // cap_ctrl3.pcap: split-mono = 0x2000/0x0000.
-        assert_eq!(stereo_split_levels(true, (0x16A0, 0x16A0)), (0x2000, 0));
-        // Joining puts the strip's own levels back, not a fixed constant.
-        assert_eq!(stereo_split_levels(false, (0x16A0, 0x0B57)), (0x16A0, 0x0B57));
     }
 
     #[test]

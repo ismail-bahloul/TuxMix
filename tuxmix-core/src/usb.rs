@@ -1350,14 +1350,16 @@ impl RmeDevice for BabyfaceProUsb {
         // The two mono channels of a strip share the split state.
         self.playbacks[pb].split = split;
         self.playbacks[pb ^ 1].split = split;
-        // Joining restores the strip's own AN1/2 levels (left channel of
-        // the pair, then the right one).
-        let level = |c: usize| source_raw(true, self.playbacks[c].volumes[0]);
-        let joined = (level(pb & !1), level(pb | 1));
-        let (l, r) = tuxmix_usb::protocol::stereo_split_levels(split, joined);
+        // No crosspoint to write: TotalMix FX writes none when a pair is
+        // split or joined (usbmon, 2026-12-01, pair at -26.6 dB in AN1/2,
+        // width +1.00). A joined pair and the same pair split hard left
+        // and hard right feed the same cells. This used to write 0x2000
+        // and 0x0000 into AN1/2: the left channel jumped to 0 dB and the
+        // right one went silent (babyface-pro-linux #76).
         let src = playback_source(pb)?;
-        self.put_stereo(Output::An12, src, l, r)?;
-        // A width only applies to a joined pair.
+        // A width only applies to a joined pair (`wire_stereo`), so one
+        // that is not +1.00 is written out on a split and back on a join.
+        // Not measured on TotalMix.
         if let Some(idx) = stereo_index(src).filter(|&i| self.stereo.width[i] != 100) {
             self.rewrite_stereo(src, idx)?;
         }
