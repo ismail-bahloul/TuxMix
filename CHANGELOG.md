@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.12 (2026-12-01)
+
 ### Changed
 - GUI: the volume and FX faders share one rail width, and rails and
   meters have rounded ends instead of square ones.
