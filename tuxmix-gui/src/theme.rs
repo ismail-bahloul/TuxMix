@@ -1068,3 +1068,15 @@ pub fn slot_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> but
         style
     }
 }
+
+/// A column of controls beside a strip (the Control Room's buttons): the
+/// darker `FLYOUT_BG` of an opened panel, with a card's own corners.
+pub fn side_panel(theme: &iced::Theme) -> container::Style {
+    container::Style {
+        border: Border {
+            radius: RADIUS_MD.into(),
+            ..flyout_panel(theme).border
+        },
+        ..flyout_panel(theme)
+    }
+}

@@ -657,6 +657,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     let mute_btn = hint(
         button(centered_label("M", theme::TEXT_SM * scale))
+            .padding(0)
             .width(Length::Fill)
             .height(btn_h)
             .style(theme::joined_toggle_button(p.mute, p.mute_armed, theme::MUTE_COLOR, true))
@@ -670,6 +671,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     );
     let solo_btn = hint(
         button(centered_label("S", theme::TEXT_SM * scale))
+            .padding(0)
             .width(Length::Fill)
             .height(btn_h)
             .style(theme::joined_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
@@ -697,7 +699,12 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     .width(Length::Fill);
     if p.has_cue {
         ms_row = ms_row.push(hint(
-            button(centered_label("C", theme::TEXT_SM * scale))
+            // Spelled out, as TotalMix labels it: "C" alone read as a
+            // channel letter.
+            button(centered_label("CUE", theme::TEXT_SM * scale))
+                // No side padding: the label is centered already, and the
+                // default padding left "CUE" no room in half a strip.
+                .padding(0)
                 .width(Length::Fill)
                 .height(btn_h)
                 .style(theme::joined_toggle_button(p.cue, false, theme::ACCENT, false))
