@@ -29,6 +29,13 @@
   shelf, flat when off) instead of a word.
 - GUI: snapshot and layout slots show an LED before the name (lit for the
   slot in use, dim for a stored one), as in TotalMix, instead of a box.
+- GUI: each mixer section has a bar in its role color down its whole left
+  edge (inputs red, playback blue, outputs green, Control Room white), as
+  in TotalMix, instead of a tick before its title; the Matrix's source
+  groups carry the same color.
+- GUI: a green signal LED at the foot of every meter lights while any
+  signal arrives (above -90 dBFS), so a source too quiet for the -60 dB
+  scale still shows it is there.
 
 ### Fixed
 - GUI: a collapsed strip's meter now lines up with the strips beside it

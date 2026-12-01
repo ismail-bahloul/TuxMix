@@ -5037,6 +5037,55 @@ fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
     .into()
 }
 
+/// How far a mixer section's content sits from its role bar, at scale 1.
+const SECTION_INDENT: f32 = theme::SPACE_LG + 3.0;
+
+/// A mixer section as TotalMix frames it: a bar in the section's role
+/// color down its whole left edge (inputs red, playback blue, outputs
+/// green), the title on top, the strips indented past the bar.
+///
+/// The bar is the section's background, a gradient with a hard edge
+/// `bar` pixels in, rather than a sibling widget: a `Fill`-height bar
+/// beside a row that may scroll sideways would take the scrollable's
+/// unbounded height (see `control_room_buttons`). That needs the
+/// section's on-screen width, `outer_w`, which every caller already
+/// computes to size its rows.
+fn role_section<'a>(
+    label: &'a str,
+    role: iced::Color,
+    outer_w: f32,
+    width: Length,
+    body: Element<'a, Message>,
+    scale: f32,
+) -> Element<'a, Message> {
+    let bar = 3.0 * scale;
+    let edge = (bar / outer_w.max(bar * 2.0)).clamp(0.0, 0.5);
+    let gradient = iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
+        .add_stop(0.0, role)
+        .add_stop(edge, role)
+        .add_stop((edge + 0.0005).min(1.0), iced::Color::TRANSPARENT)
+        .add_stop(1.0, iced::Color::TRANSPARENT);
+    let title = row![
+        text(label)
+            .color(theme::TEXT_PRIMARY)
+            .size(theme::TEXT_MD * scale),
+        iced::widget::rule::horizontal(1),
+    ]
+    .spacing(theme::SPACE_LG)
+    .align_y(iced::Alignment::Center);
+    container(column![title, body].spacing(theme::SPACE_LG))
+        .padding(iced::Padding {
+            left: SECTION_INDENT * scale,
+            ..iced::Padding::ZERO
+        })
+        .width(width)
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(iced::Background::from(gradient)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// A page's vertical scrollbar, for when the stacked sections don't fit
 /// the window height. The Mixer puts a `responsive` between this and
 /// `page_frame`, to size its faders to the height it is given.
@@ -6595,10 +6644,17 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     // window, so a row could overflow under the sidebar without ever
     // switching to its scrolling form).
     let sidebar_w = sidebar_px(state);
-    let available_width = (state.window_width - sidebar_w - 2.0 * theme::SPACE_XL - 4.0).max(0.0);
+    // Each section's strips sit `SECTION_INDENT` past its role bar
+    // (`role_section`); the rows are measured against what is left.
+    let indent = SECTION_INDENT * scale;
+    let available_width =
+        (state.window_width - sidebar_w - 2.0 * theme::SPACE_XL - 4.0 - indent).max(0.0);
     let side_gap = theme::SPACE_XXL * scale;
-    let side_by_side_width =
-        strips_row_width(state, &input_cids) + side_gap + strips_row_width(state, &pb_cids);
+    // Side by side, the second section's indent comes off the row too.
+    let side_by_side_width = strips_row_width(state, &input_cids)
+        + side_gap
+        + indent
+        + strips_row_width(state, &pb_cids);
     // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
     // side, outputs underneath. Always honored once chosen: when the two
     // blocks are wider than the window, the top row scrolls sideways like
@@ -6862,49 +6918,77 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     };
     let sources: Element<'_, Message> = if two_rows {
         let side_by_side = row![
-            column![
-                section_header("HARDWARE INPUTS", scale),
-                submix_hint(),
-                with_flyout(state, input_strips.into(), input_open_x, input_width),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(input_width)),
-            column![
-                section_header("SOFTWARE PLAYBACK", scale),
-                // Keeps the playback strips level with the input strips,
-                // which have the submix hint above them.
-                text(" ").size(theme::TEXT_XS * scale),
-                with_flyout(state, pb_strips.into(), pb_open_x, pb_width),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(pb_width)),
+            role_section(
+                "HARDWARE INPUTS",
+                theme::ROLE_INPUT,
+                input_width + indent,
+                Length::Fixed(input_width + indent),
+                column![
+                    submix_hint(),
+                    with_flyout(state, input_strips.into(), input_open_x, input_width),
+                ]
+                .spacing(theme::SPACE_LG)
+                .into(),
+                scale,
+            ),
+            role_section(
+                "SOFTWARE PLAYBACK",
+                theme::ROLE_PLAYBACK,
+                pb_width + indent,
+                Length::Fixed(pb_width + indent),
+                column![
+                    // Keeps the playback strips level with the input strips,
+                    // which have the submix hint above them.
+                    text(" ").size(theme::TEXT_XS * scale),
+                    with_flyout(state, pb_strips.into(), pb_open_x, pb_width),
+                ]
+                .spacing(theme::SPACE_LG)
+                .into(),
+                scale,
+            ),
         ]
         .spacing(side_gap);
         responsive_row(side_by_side.into(), side_by_side_width, available_width)
     } else {
         column![
-            section_header("HARDWARE INPUTS", scale),
-            submix_hint(),
-            responsive_row(
-                with_flyout(
-                    state,
-                    input_strips.into(),
-                    input_open_x,
-                    input_width.max(available_width),
-                ),
-                input_width,
-                available_width,
+            role_section(
+                "HARDWARE INPUTS",
+                theme::ROLE_INPUT,
+                available_width + indent,
+                Length::Fill,
+                column![
+                    submix_hint(),
+                    responsive_row(
+                        with_flyout(
+                            state,
+                            input_strips.into(),
+                            input_open_x,
+                            input_width.max(available_width),
+                        ),
+                        input_width,
+                        available_width,
+                    ),
+                ]
+                .spacing(theme::SPACE_LG)
+                .into(),
+                scale,
             ),
-            section_header("SOFTWARE PLAYBACK", scale),
-            responsive_row(
-                with_flyout(
-                    state,
-                    pb_strips.into(),
-                    pb_open_x,
-                    pb_width.max(available_width),
+            role_section(
+                "SOFTWARE PLAYBACK",
+                theme::ROLE_PLAYBACK,
+                available_width + indent,
+                Length::Fill,
+                responsive_row(
+                    with_flyout(
+                        state,
+                        pb_strips.into(),
+                        pb_open_x,
+                        pb_width.max(available_width),
+                    ),
+                    pb_width,
+                    available_width,
                 ),
-                pb_width,
-                available_width,
+                scale,
             ),
         ]
         .spacing(theme::SPACE_LG)
@@ -6914,34 +6998,37 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         let buttons_w = CONTROL_ROOM_BUTTONS_W * scale;
         let room_width = main_width + theme::SPACE_MD + buttons_w;
         let gap = theme::SPACE_XXL * scale;
-        let row_width = out_width + gap + room_width;
+        // The Control Room's own indent past its bar comes off the row too.
+        let row_width = out_width + gap + indent + room_width;
         // When the row fits, the outputs take the free width, so the Control
         // Room sits against the mixer's right edge, by the sidebar, as in
         // TotalMix FX. When it scrolls, there is no free width to take.
-        let outputs_width = if row_width <= available_width {
-            Length::Fill
+        let fits = row_width <= available_width;
+        let (outputs_width, outputs_outer) = if fits {
+            (Length::Fill, available_width + indent - gap - indent - room_width)
         } else {
-            Length::Fixed(out_width)
+            (Length::Fixed(out_width + indent), out_width + indent)
         };
         responsive_row(
             row![
-                column![section_header("HARDWARE OUTPUTS", scale), out_strips]
-                    .spacing(theme::SPACE_LG)
-                    .width(outputs_width),
-                column![
-                    section_header("CONTROL ROOM", scale),
-                    row![
-                        main_strips,
-                        control_room_buttons(
-                            state,
-                            buttons_w,
-                            row_width <= available_width,
-                        )
-                    ]
-                        .spacing(theme::SPACE_MD),
-                ]
-                .spacing(theme::SPACE_LG)
-                .width(Length::Fixed(room_width)),
+                role_section(
+                    "HARDWARE OUTPUTS",
+                    theme::ROLE_OUTPUT,
+                    outputs_outer,
+                    outputs_width,
+                    out_strips.into(),
+                    scale,
+                ),
+                role_section(
+                    "CONTROL ROOM",
+                    theme::ACCENT,
+                    room_width + indent,
+                    Length::Fixed(room_width + indent),
+                    row![main_strips, control_room_buttons(state, buttons_w, fits)]
+                        .spacing(theme::SPACE_MD)
+                        .into(),
+                    scale,
+                ),
             ]
             .spacing(gap)
             .into(),
@@ -6949,12 +7036,14 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
             available_width,
         )
     } else {
-        column![
-            section_header("HARDWARE OUTPUTS", scale),
+        role_section(
+            "HARDWARE OUTPUTS",
+            theme::ROLE_OUTPUT,
+            available_width + indent,
+            Length::Fill,
             responsive_row(out_strips.into(), out_width, available_width),
-        ]
-        .spacing(theme::SPACE_LG)
-        .into()
+            scale,
+        )
     };
     let body = column![sources, outputs]
         .spacing(theme::SPACE_LG)
