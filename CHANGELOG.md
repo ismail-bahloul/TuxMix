@@ -37,6 +37,10 @@
 - GUI: output strips label their cue button "CUE", as TotalMix does,
   instead of "C"; M, S and CUE share one size and baseline. The Control
   Room's buttons sit in a darker column, Store set apart by a rule.
+- GUI: knob values are a size larger (10 px instead of 8), the units
+  under them 8 px. Idle buttons use one grey everywhere (the strips had a
+  steel blue-grey of their own), and the groups' "clear" has the same box
+  as "edit" beside it.
 
 ### Fixed
 - GUI: a collapsed strip's meter now lines up with the strips beside it
