@@ -1128,9 +1128,11 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 
     // Edit mode is a switch position, not a lit channel: it says where a
     // click on the cells above will land, so it gets the dim pill. "clear"
-    // is the pair's destructive half and stays flat — as a `plain_button`
-    // it was the lightest-colored box in the whole column, which read as
-    // the most important thing in the panel.
+    // takes the same dark, outlined box at rest as "edit" and the cells
+    // above (a `toggle_button` that never lights), so the pair reads as
+    // one row: as a flat ghost beside a boxed "edit" it looked like a
+    // different kind of control, and as a `plain_button` it was the
+    // lightest box in the column, which read as the panel's main action.
     body = body.push(
         row![
             button(text("edit").size(theme::TEXT_XS * scale).center())
@@ -1141,7 +1143,7 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             button(text("clear").size(theme::TEXT_XS * scale).center())
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::toggle_button(false, theme::ACCENT))
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),

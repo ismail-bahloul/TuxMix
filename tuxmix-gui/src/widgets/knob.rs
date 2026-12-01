@@ -414,7 +414,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 content: value_text.to_string(),
                 position: iced::Point::new(center.x, value_y),
                 color: Color { a: dim, ..theme::TEXT_PRIMARY },
-                size: (theme::TEXT_MICRO * self.scale).into(),
+                // A tier above the ruler's micro text: at 8 px the value
+                // was the hardest thing on a strip to read.
+                size: (theme::TEXT_XS * self.scale).into(),
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 ..canvas::Text::default()
@@ -424,7 +426,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     content: unit.to_string(),
                     position: iced::Point::new(center.x, center.y + radius * 0.38),
                     color: Color { a: dim * 0.8, ..theme::TEXT_SEC },
-                    size: (theme::TEXT_MICRO * 0.85 * self.scale).into(),
+                    size: (theme::TEXT_MICRO * self.scale).into(),
                     align_x: text::Alignment::Center,
                     align_y: alignment::Vertical::Center,
                     ..canvas::Text::default()

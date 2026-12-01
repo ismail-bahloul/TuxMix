@@ -61,9 +61,6 @@ pub const MUTE_COLOR: Color = Color::from_rgb8(0x3c, 0xc4, 0xd4);
 /// handles in the response plot: red/green/blue as in TotalMix. Inside
 /// the EQ they mean band 1/2/3, not clip/signal/playback.
 pub const EQ_BAND: [Color; 3] = [MRED, MGREEN, ROLE_PLAYBACK];
-/// The label of an idle strip button (M, S, T, Ø, gear, EQ): TotalMix's cool
-/// steel grey-blue instead of the neutral grey of the rest of the app.
-pub const STRIP_LABEL: Color = Color::from_rgb8(0x8a, 0xa3, 0xb3);
 pub const SOLO_COLOR: Color = YSIM;
 /// Role colours, after TotalMix's own scheme, for the tick in front of a
 /// section title: hardware inputs red, software playback blue, hardware
@@ -415,10 +412,13 @@ pub fn stacked_toggle_button(
     }
 }
 
+/// An idle button's label: the secondary grey, brightened under the
+/// cursor. The strip's buttons had their own steel blue-grey (from
+/// TotalMix) while the sidebar's were grey; one neutral for both.
 fn strip_label(status: button::Status) -> Color {
     match status {
         button::Status::Hovered | button::Status::Pressed => TEXT_PRIMARY,
-        _ => STRIP_LABEL,
+        _ => TEXT_SEC,
     }
 }
 
@@ -542,7 +542,7 @@ fn plain_toggle(
         } else if active {
             active_color
         } else {
-            TEXT_SEC
+            strip_label(status)
         },
         border: Border {
             color: border_color,
