@@ -110,6 +110,8 @@ pub const CAP_RIDGE_LO: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.25);
 pub const METER_WELL: Color = Color::from_rgb8(0x08, 0x08, 0x0a);
 /// The dashes of a meter with no level data on this backend.
 pub const METER_NA: Color = Color::from_rgb8(0x3a, 0x3a, 0x3e);
+/// The signal LED while it is off: `MGREEN` far down in the well.
+pub const SIGNAL_OFF: Color = Color::from_rgb8(0x12, 0x2e, 0x22);
 /// The clip LED while it is off: `MRED` far down in the well.
 pub const CLIP_OFF: Color = Color::from_rgb8(0x3a, 0x16, 0x16);
 
@@ -1064,5 +1066,17 @@ pub fn slot_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> but
             style.text_color = TEXT_PRIMARY;
         }
         style
+    }
+}
+
+/// A column of controls beside a strip (the Control Room's buttons): the
+/// darker `FLYOUT_BG` of an opened panel, with a card's own corners.
+pub fn side_panel(theme: &iced::Theme) -> container::Style {
+    container::Style {
+        border: Border {
+            radius: RADIUS_MD.into(),
+            ..flyout_panel(theme).border
+        },
+        ..flyout_panel(theme)
     }
 }

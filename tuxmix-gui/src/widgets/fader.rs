@@ -663,6 +663,12 @@ fn meter_column(x: f32, height: f32, scale: f32) -> (Rectangle, Rectangle) {
 
 const METER_RADIUS: f32 = 2.0;
 const CLIP_H: f32 = 6.0;
+/// The signal LED at the meter's foot, at scale 1.
+const SIGNAL_H: f32 = 3.0;
+/// Level (linear) above which the signal LED lights: -90 dBFS, well under
+/// the meter's -60 dB floor, so a quiet source that moves no segment still
+/// shows it is there. Our choice, not a measured TotalMix threshold.
+const SIGNAL_LEVEL: f32 = 3.162e-5;
 
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout
@@ -831,6 +837,33 @@ fn draw_meter_bar(
             lower_db = upper_db;
         }
     }
+
+    // Signal LED: the meter's foot, as TotalMix has it, green while any
+    // signal at all arrives (`SIGNAL_LEVEL`), so a source too quiet for
+    // the -60 dB scale still shows it is there.
+    let signal_h = SIGNAL_H * scale;
+    let foot = r.y + r.height - signal_h;
+    frame.fill(
+        &Path::rectangle(Point::new(r.x, foot - 1.0 * scale), Size::new(fill_w, 1.0 * scale)),
+        theme::METER_WELL,
+    );
+    frame.fill(
+        &Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new(r.x, foot),
+                Size::new(fill_w, signal_h),
+                radius.into(),
+            )
+        }),
+        if level > SIGNAL_LEVEL {
+            Color {
+                a: FILL_ALPHA,
+                ..theme::MGREEN
+            }
+        } else {
+            theme::SIGNAL_OFF
+        },
+    );
 
     // Clip LED: the meter's top segment, as wide as the bar and with the
     // bar's own corners, split from the fill by a hairline of the well's

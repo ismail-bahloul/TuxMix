@@ -311,11 +311,23 @@ fn push_channel_rows<'a>(
 
 /// A row naming the source section below it, in the Mixer's own section
 /// vocabulary, so the playback rows don't run straight on from the inputs.
-fn section_caption(label: &str, scale: f32) -> Element<'static, Message> {
+/// A source group's caption, with a tick in the group's role color: the
+/// mixer's section bars (`app::role_section`), in small.
+fn section_caption(label: &str, role: iced::Color, scale: f32) -> Element<'static, Message> {
     container(
-        text(label.to_uppercase())
-            .size(theme::TEXT_MICRO * scale)
-            .color(theme::TEXT_SEC),
+        row![
+            container(
+                iced::widget::Space::new()
+                    .width(2.0 * scale)
+                    .height(theme::TEXT_MICRO * scale)
+            )
+            .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+            text(label.to_uppercase())
+                .size(theme::TEXT_MICRO * scale)
+                .color(theme::TEXT_SEC),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
     )
     .height(Length::Fixed(CELL_H * scale))
     .align_y(iced::Alignment::End)
@@ -429,7 +441,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     }
 
     let mut sources =
-        column![section_caption("Hardware inputs", scale)].spacing(theme::SPACE_HAIRLINE);
+        column![section_caption("Hardware inputs", theme::ROLE_INPUT, scale)].spacing(theme::SPACE_HAIRLINE);
     sources = push_channel_rows(
         state,
         sources,
@@ -439,7 +451,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         scale,
     );
     sources = sources.push(iced::widget::Space::new().height(PAIR_GAP * scale));
-    sources = sources.push(section_caption("Software playback", scale));
+    sources = sources.push(section_caption("Software playback", theme::ROLE_PLAYBACK, scale));
     sources = push_channel_rows(
         state,
         sources,

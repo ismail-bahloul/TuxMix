@@ -7019,13 +7019,23 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
         Length::Fixed(theme::SPACE_XL * scale)
     };
     let height = if stretch { Length::Fill } else { Length::Shrink };
+    // TotalMix sets these buttons in a darker column than the strips,
+    // groups split by rules: the same `FLYOUT_BG` as a strip's opened
+    // panel, and a rule between monitoring and Store.
     container(
-        column![monitoring, iced::widget::Space::new().height(gap), store].height(height),
+        column![
+            monitoring,
+            iced::widget::Space::new().height(gap),
+            iced::widget::rule::horizontal(1),
+            store,
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .height(height),
     )
     .padding(theme::SPACE_SM * scale)
     .width(Length::Fixed(width))
     .height(height)
-    .style(theme::panel)
+    .style(theme::side_panel)
     .into()
 }
 
