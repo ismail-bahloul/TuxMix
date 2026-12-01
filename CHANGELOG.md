@@ -2,7 +2,40 @@
 
 ## Unreleased
 
+### Changed
+- GUI: each hue has one meaning, the one TotalMix FX gives it: white for
+  anything that is on, cyan for mute (it was an azure close to the
+  playback blue), amber for solo, red/green/blue for EQ bands 1/2/3. The
+  effects' orange is gone: FX faders, the Send FX knob and the reverb/echo
+  switches are white/silver like everything else. Lit buttons no longer
+  glow.
+- GUI: the FX fader takes the strip fader's cap; as in TotalMix it is the
+  only fader that fills its rail. Every knob arc outside the EQ is silver.
+- GUI: type tags (MIC, INST, ADAT, PB, OUT...) are one neutral color and
+  strip cards are no longer tinted per type. LOOP keeps its amber.
+- GUI: a preamp strip shows a mic (lit while 48V is on) or guitar icon and
+  its gain in dB beside the pan knob, as TotalMix does; clicking it opens
+  the settings panel.
+- GUI: knobs print their unit under the value ("35" over "ms"); the EQ
+  prints frequencies as "1.00k".
+- GUI: an opened settings/EQ/trim panel is joined to its strip, a step
+  darker, and the strip's button becomes a tab into it.
+- GUI: EQ, low cut, reverb and echo on/off are slide switches. A lit button
+  is its color as outline and label over a tinted fill, as in TotalMix,
+  instead of a solid block. Panel labels are lowercase (stereo, gain, pad,
+  send FX).
+- GUI: the EQ heads its columns with the band numbers in their colors, and
+  each band's type button shows the response shape (bell, low shelf, high
+  shelf, flat when off) instead of a word.
+- GUI: snapshot and layout slots show an LED before the name (lit for the
+  slot in use, dim for a stored one), as in TotalMix, instead of a box.
+
 ### Fixed
+- GUI: a collapsed strip's meter now lines up with the strips beside it
+  (same 0 and -60 lines) and its card is as tall as theirs; both were 12 px
+  off since the peak readout was added above the full strip's meter. Its
+  vertical name is the size of the other strips' names, and its M/S are one
+  joined pill like the full strip's.
 - `tuxmix-usb`: the band EQ words (`protocol::eq_band_storage`) now use
   TotalMix FX's alpha, sin(w0 / (2 Q)) instead of sin(w0) / (2 Q), for the
   bell and both shelves (point 9 of issue #20), and the high shelf's `a1`

@@ -17,6 +17,7 @@ use crate::theme;
 use crate::widgets::fader::{fader, vu_meter, Fader, MeterFrame};
 use crate::widgets::fx_slider::fx_slider;
 use crate::widgets::knob::{knob, Knob};
+use crate::widgets::source_icon::{self, Source, SourceIcon};
 
 /// Base sizes at `scale == 1.0` (`theme::SCALE_DEFAULT`) — every dimension
 /// in a strip is one of these times `StripParams::scale`, so the window's
@@ -54,16 +55,24 @@ const FX_SLIDER_H: f32 = 56.0;
 /// shorter, and it is too small to grab without catching it by mistake.
 const FX_SLIDER_MIN_H: f32 = 32.0;
 
-/// What a full strip stacks above its fader: the name line, the pan knob
-/// and the M/S row (`full_strip`, at scale 1, hairline spacings aside).
-/// A collapsed strip gives its name and M/S the same band, so its meter
-/// starts where its neighbours' faders do.
-const TOP_BAND_H: f32 = theme::TEXT_MD * 1.3 + crate::widgets::knob::BOX_SIZE + 18.0;
+/// What a full strip stacks above its fader: the name line, the pan knob,
+/// the M/S row and the peak readout (`full_strip`, at scale 1, hairline
+/// spacings aside). A collapsed strip gives its name and M/S the same
+/// band, so its meter starts where its neighbours' faders do. The peak
+/// row was missing here after it was added to the full strip, which put
+/// every collapsed meter 12 px high and its card 12 px short.
+const TOP_BAND_H: f32 =
+    theme::TEXT_MD * 1.3 + crate::widgets::knob::BOX_SIZE + 18.0 + PEAK_ROW_H;
+/// Hairline spacings a full strip has above its fader (header, pan, M/S,
+/// peak row, fader: four gaps); the collapsed top band adds them itself.
+const TOP_BAND_GAPS: f32 = 4.0;
 /// The collapsed strip's band under its meter, sized so the card keeps
 /// the total height it was tuned to (name, M, S, `COLLAPSED_METER_H` and
 /// the expand button, stacked), which matches a full strip's.
-const COLLAPSED_BOTTOM_H: f32 =
-    ROTATED_LABEL_LEN + 3.0 * ICON_BTN_H + COLLAPSED_METER_H - TOP_BAND_H - FADER_H;
+const COLLAPSED_BOTTOM_H: f32 = ROTATED_LABEL_LEN + 3.0 * ICON_BTN_H + COLLAPSED_METER_H
+    + PEAK_ROW_H
+    - TOP_BAND_H
+    - FADER_H;
 /// Collapsed strips are a glance-only readout: name, Mute/Solo (kept
 /// live — see this function's own doc comment), and a VU meter; no
 /// fader, no pan, no route. Width is set by the header (name + expand
@@ -127,6 +136,15 @@ pub enum FlyoutKind {
     Settings,
     Eq,
     Trim,
+}
+
+/// Whether `open` puts a panel joined to the strip's right edge (settings,
+/// EQ, trim; the bus list is a popover, not a joined panel).
+fn joined_panel(open: Option<FlyoutKind>) -> bool {
+    matches!(
+        open,
+        Some(FlyoutKind::Settings | FlyoutKind::Eq | FlyoutKind::Trim)
+    )
 }
 
 /// The full (uncollapsed) width for a given channel — every channel kind
@@ -309,7 +327,7 @@ fn centered_label<'a>(s: &'a str, size: f32) -> Element<'a, Message> {
 /// moving across the strip toward something else.
 pub(crate) fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     scale: f32,
 ) -> Element<'a, Message> {
     tooltip(
@@ -471,6 +489,8 @@ fn header_row<'a>(
 /// hardcoded to keep this in lockstep with `full_strip`'s signature.
 fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let cid = p.cid;
+    let is_output = matches!(cid, ChannelId::Output(_));
+    let (mute, mute_armed) = (p.mute, p.mute_armed);
     let scale = p.scale;
     let btn_h = ICON_BTN_H * scale;
 
@@ -479,7 +499,14 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_toggle_button(p.mute, p.mute_armed, theme::MUTE_COLOR))
+            // M over S as one joined pill, the full strip's M|S turned on
+            // its side, as TotalMix stacks them.
+            .style(move |t, st| if is_output {
+                // No S under it (outputs have no solo): a whole button.
+                theme::armed_toggle_button(mute, mute_armed, theme::MUTE_COLOR)(t, st)
+            } else {
+                theme::stacked_toggle_button(mute, mute_armed, theme::MUTE_COLOR, true)(t, st)
+            })
             .on_press(Message::Mute(cid, !p.mute)),
         if p.mute_armed {
             "Mute (switched off by the M master, which brings it back)"
@@ -493,7 +520,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR))
+            .style(theme::stacked_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
             .on_press(Message::Solo(cid, !p.solo)),
         if p.solo_armed {
             "Solo (switched off by the S master, which brings it back)"
@@ -532,15 +559,22 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // bottom. The meter used to be taller and start lower, so its 0, 6,
     // 10... sat a few pixels off the strips beside it.
     let top = column![
-        rotated_label(short_label(&p.name).to_string(), theme::TEXT_SM * scale),
-        mute_btn,
-        solo_slot,
+        // The same size as a full strip's name beside it.
+        rotated_label(short_label(&p.name).to_string(), theme::TEXT_MD * scale),
+        column![mute_btn, solo_slot],
     ]
     .spacing(theme::SPACE_HAIRLINE)
-    .height(Length::Fixed(TOP_BAND_H * scale + 2.0 * theme::SPACE_HAIRLINE));
+    // One hairline less than the full strip's: the column's own spacing
+    // adds the one between this band and the meter.
+    .height(Length::Fixed(
+        TOP_BAND_H * scale + (TOP_BAND_GAPS - 1.0) * theme::SPACE_HAIRLINE,
+    ));
+    // As tall as the full strip's fader, which gives up `FADER_BOTTOM_GAP`
+    // above its dB readout: the same 0 and -60 lines across the row.
+    let fader_gap = FADER_BOTTOM_GAP * scale;
     let meter = container(vu_meter(
         p.meter,
-        FADER_H * scale + p.fader_extra,
+        FADER_H * scale + p.fader_extra - fader_gap,
         scale,
         p.meter_available,
         p.clip,
@@ -550,7 +584,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         .width(Length::Fill)
         .center_x(Length::Fill);
     let bottom = column![iced::widget::Space::new().height(Length::Fill), expand_btn]
-        .height(Length::Fixed(COLLAPSED_BOTTOM_H * scale));
+        .height(Length::Fixed(COLLAPSED_BOTTOM_H * scale + fader_gap));
     let rows = column![top, meter, bottom]
         .spacing(theme::SPACE_HAIRLINE)
         .width(Length::Fill)
@@ -558,11 +592,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     mouse_area(
         container(rows)
-            .style(theme::strip_panel(
-                p.selected,
-                p.hovered,
-                p.type_tag.map(|(_, c)| c),
-            ))
+            .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout)))
             .padding([theme::SPACE_SM * p.scale, theme::SPACE_MD * p.scale])
             .width(Length::Fixed(w * p.scale))
             .clip(true),
@@ -747,10 +777,58 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     } else {
         "Pan — drag, scroll, or double-click to reset"
     };
+    // A preamp input shows what is plugged in and its gain beside the pan
+    // knob, as TotalMix does: a mic (lit while 48V is on) or a guitar over
+    // the gain in dB. Clicking it opens the settings panel, where the gain
+    // knob is. Every other strip keeps the same empty columns, so the knob
+    // stays centered on all of them.
+    let gain_badge: Element<'a, Message> = if p.has_gain && p.protocol_features {
+        let source = if p.has_sensitivity {
+            Source::Instrument
+        } else {
+            Source::Mic
+        };
+        let color = if source == Source::Mic && p.phantom {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_SEC
+        };
+        let icon = Canvas::new(SourceIcon { source, color, scale })
+            .width(Length::Fixed(source_icon::ICON_W * scale))
+            .height(Length::Fixed(source_icon::ICON_H * scale));
+        let label = match source {
+            Source::Mic if p.phantom => format!("Gain {} dB, 48V on (click for settings)", p.gain),
+            _ => format!("Gain {} dB (click for settings)", p.gain),
+        };
+        hint(
+            mouse_area(
+                column![
+                    icon,
+                    text(p.gain.to_string())
+                        .size(theme::TEXT_MICRO * scale)
+                        .color(theme::TEXT_SEC),
+                ]
+                .spacing(theme::SPACE_HAIRLINE * scale)
+                .align_x(iced::Alignment::Center),
+            )
+            .interaction(mouse::Interaction::Pointer)
+            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Settings)),
+            label,
+            scale,
+        )
+    } else {
+        iced::widget::Space::new().into()
+    };
     rows = rows.push(
-        container(hint(knob(pan_knob), pan_hint, scale))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
+        row![
+            iced::widget::Space::new().width(Length::Fill),
+            hint(knob(pan_knob), pan_hint, scale),
+            container(gain_badge)
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        ]
+        .align_y(iced::Alignment::Center)
+        .width(Length::Fill),
     );
 
     rows = rows.push(ms_row);
@@ -910,6 +988,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // work.
     if p.has_trim && p.protocol_features {
         let trim_open = p.open_flyout == Some(FlyoutKind::Trim);
+        let trim_on = p.trim != 0.0;
         icon_col = icon_col.push(hint(
             button(centered_label("T", theme::TEXT_XS * scale))
                 .padding(0)
@@ -919,7 +998,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 // while its flyout is open — same "shows live state at a
                 // glance" idea as the EQ trigger's own `eq_open ||
                 // eq_enabled`.
-                .style(theme::strip_toggle_button(trim_open || p.trim != 0.0, theme::ACCENT))
+                .style(move |t, st| if trim_open {
+                    theme::panel_tab_button(t, st)
+                } else {
+                    theme::strip_toggle_button(trim_on, theme::ACCENT)(t, st)
+                })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Trim)),
             if trim_open { "Hide trim" } else { "Show trim" },
             scale,
@@ -948,7 +1031,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
-                .style(theme::flat_icon_button(settings_open, theme::ACCENT))
+                .style(move |t, st| if settings_open {
+                    theme::panel_tab_button(t, st)
+                } else {
+                    theme::flat_icon_button(false, theme::ACCENT)(t, st)
+                })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Settings)),
             if settings_open { "Hide settings" } else { "Show settings (48V/PAD/Sensitivity)" },
             scale,
@@ -956,12 +1043,17 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     }
     if p.has_eq && p.protocol_features {
         let eq_open = p.open_flyout == Some(FlyoutKind::Eq);
+        let eq_enabled = p.eq_enabled;
         icon_col = icon_col.push(hint(
             button(centered_label("EQ", theme::TEXT_XS * scale))
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
-                .style(theme::flat_icon_button(eq_open || p.eq_enabled, theme::ACCENT))
+                .style(move |t, st| if eq_open {
+                    theme::panel_tab_button(t, st)
+                } else {
+                    theme::flat_icon_button(eq_enabled, theme::ACCENT)(t, st)
+                })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Eq)),
             if eq_open { "Hide EQ" } else { "Show EQ (3-band + low cut)" },
             scale,
@@ -1121,7 +1213,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         rows = rows.push(
             container(hint(
                 button(
-                    text("LOOP")
+                    text("loop")
                         .size(theme::TEXT_XS * scale)
                         .wrapping(advanced_text::Wrapping::None),
                 )
@@ -1153,11 +1245,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             rows.width(Length::Fill)
                 .align_x(iced::Alignment::Center),
         )
-        .style(theme::strip_panel(
-            p.selected,
-            p.hovered,
-            p.type_tag.map(|(_, c)| c),
-        ))
+        .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout)))
         // Bottom padding wider than the top three sides — the route
         // trigger (the card's last row) otherwise sat almost flush against
         // the card's own bottom edge, reading as cramped next to the dB

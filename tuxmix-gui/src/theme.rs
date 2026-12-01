@@ -8,16 +8,18 @@ use iced::widget::overlay::menu;
 use iced::widget::{button, container};
 use iced::{Background, Border, Color, Shadow};
 
-// Identity: the app icon is a pure-black tile with a monochrome silver
-// mark, so the UI is built from those same three ingredients and nothing
-// else - graphite surfaces, silver text, white for anything that is
-// "on" (engaged toggles, the selected strip, the active nav pill, the
-// section ticks). Hue is information, not decoration: green = signal and
-// connection, red = clip, amber = attention (solo, simulated/class
-// compliant), azure = mute. Before this pass the palette was sampled 1:1
-// from RME TotalMix FX (cool blue-gray cards, orange accent, cyan mute,
-// see the reference-totalmix-ui-assets memory) and read as a different
-// product than the icon on the taskbar.
+// Identity: the app icon is a black tile with a silver mark, so the UI
+// is graphite surfaces, silver text and white for anything that is "on"
+// (lit toggles, the selected strip, the active view, the section ticks).
+// Hue is information, never decoration, and each hue keeps the meaning
+// TotalMix FX gives it, so a TotalMix user scans the mixer the same way:
+// cyan = mute, amber = solo and attention (simulated, the meter's -12 dB
+// zone), green = signal, red = clip, red/green/blue = EQ bands 1/2/3.
+// TotalMix's orange for the effects is left out too: the FX controls sit
+// in their own places, so the color added nothing but a second accent.
+// 2026-12-01: an all-orange TotalMix accent was tried and dropped: with
+// every lit button, arc and selection in orange the mixer was loud and
+// read dated; white keeps it quiet and lets the few hues carry meaning.
 pub const BG_DEEP: Color = Color::from_rgb8(0x0e, 0x0e, 0x10);
 /// Card and control surface: the icon's tile black, lifted just enough
 /// to sit in UI range.
@@ -35,8 +37,8 @@ pub const TEXT_PRIMARY: Color = Color::from_rgb8(0xf2, 0xf3, 0xf5);
 /// step: labels, secondary text, inactive controls.
 pub const TEXT_SEC: Color = Color::from_rgb8(0xa3, 0xa5, 0xab);
 /// "Engaged": every lit toggle, the selected strip's border, the section
-/// ticks, the active nav pill. It is the icon's own white, so the
-/// loudest state on screen is always the same color as the mark.
+/// ticks, the active view. It is the icon's own white, so the loudest
+/// state on screen is always the same color as the mark.
 pub const ACCENT: Color = Color::from_rgb8(0xf2, 0xf3, 0xf5);
 /// Quiet selected fill (menu highlight, text selection, the lit side of
 /// a sidebar switch): a graphite step, not a hue.
@@ -52,17 +54,17 @@ pub const GCONN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 /// Amber: attention without alarm - the Simulated / Class Compliant
 /// chip, solo, warnings that are not failures.
 pub const YSIM: Color = Color::from_rgb8(0xf0, 0xb4, 0x29);
-pub const MUTE_COLOR: Color = Color::from_rgb8(0x3d, 0x9d, 0xf6);
+/// TotalMix's mute cyan: apart from the playback blue (`ROLE_PLAYBACK`,
+/// EQ band 3), which the older azure mute was nearly identical to.
+pub const MUTE_COLOR: Color = Color::from_rgb8(0x3c, 0xc4, 0xd4);
 /// Band identity in the EQ panel, matching the three columns and their
-/// handles in the response plot. These reuse the palette's red/green/
-/// azure, but inside the EQ they mean band 1/2/3, not clip/signal/mute.
-pub const EQ_BAND: [Color; 3] = [MRED, MGREEN, MUTE_COLOR];
-/// The FX send / return knobs, orange as in TotalMix.
-pub const FX_COLOR: Color = Color::from_rgb8(0xe0, 0x8a, 0x3c);
+/// handles in the response plot: red/green/blue as in TotalMix. Inside
+/// the EQ they mean band 1/2/3, not clip/signal/playback.
+pub const EQ_BAND: [Color; 3] = [MRED, MGREEN, ROLE_PLAYBACK];
 /// The label of an idle strip button (M, S, T, Ø, gear, EQ): TotalMix's cool
 /// steel grey-blue instead of the neutral grey of the rest of the app.
 pub const STRIP_LABEL: Color = Color::from_rgb8(0x8a, 0xa3, 0xb3);
-pub const SOLO_COLOR: Color = Color::from_rgb8(0xf0, 0xb4, 0x29);
+pub const SOLO_COLOR: Color = YSIM;
 /// Role colours, after TotalMix's own scheme, for the tick in front of a
 /// section title: hardware inputs red, software playback blue, hardware
 /// outputs green.
@@ -70,9 +72,46 @@ pub const ROLE_INPUT: Color = Color::from_rgb8(0xe5, 0x48, 0x4d);
 pub const ROLE_PLAYBACK: Color = Color::from_rgb8(0x3d, 0x9d, 0xf6);
 pub const ROLE_OUTPUT: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 
-/// Text on an engaged (white) toggle and on the active nav pill: the
-/// near-black of the tile behind the mark.
+/// Text on the active view tab's white pill: the near-black of the tile
+/// behind the mark.
 pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
+
+/// A channel's type tag (MIC, INST, ADAT, PB, OUT...). One neutral for
+/// all of them: every hue in this UI already carries a state (mute cyan,
+/// solo amber, signal green, clip red), and a per-type rainbow reused
+/// those same hues for something else. The section headers sort the rows.
+pub const TAG: Color = TEXT_SEC;
+/// The one tag that is a warning, not a type: an input strip whose meter
+/// shows a looped-back output instead of the input.
+pub const TAG_LOOP: Color = YSIM;
+
+// ── Value controls ───────────────────────────────────────────────────
+// Every fader shares one cap (`fader::draw_cap`). As in TotalMix, only the
+// FX fader fills its rail (in the cap's silver); the strip fader's
+// position is its cap.
+
+/// Opacity of the wash between a fader's floor and its cap.
+pub const VALUE_FILL_ALPHA: f32 = 0.6;
+/// The wash a fader draws in `color` up to its cap.
+pub const fn value_fill(color: Color) -> Color {
+    Color {
+        a: VALUE_FILL_ALPHA,
+        ..color
+    }
+}
+/// A fader cap while it is being dragged: one step brighter than `FADER`.
+pub const FADER_DRAG: Color = Color::from_rgb8(0xf0, 0xf1, 0xf4);
+/// The grip lines on a fader cap: the lit centre line, the shaded others.
+pub const CAP_RIDGE_HI: Color = Color::from_rgba8(0xff, 0xff, 0xff, 0.65);
+pub const CAP_RIDGE_LO: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.25);
+
+// ── Meters ───────────────────────────────────────────────────────────
+/// The well a level meter is drawn in, darker than `BG_DEEP`.
+pub const METER_WELL: Color = Color::from_rgb8(0x08, 0x08, 0x0a);
+/// The dashes of a meter with no level data on this backend.
+pub const METER_NA: Color = Color::from_rgb8(0x3a, 0x3a, 0x3e);
+/// The clip LED while it is off: `MRED` far down in the well.
+pub const CLIP_OFF: Color = Color::from_rgb8(0x3a, 0x16, 0x16);
 
 // ── Type scale ───────────────────────────────────────────────────
 // Every text element in the app maps to one of these six tiers rather
@@ -218,25 +257,11 @@ pub(crate) fn blend(base: Color, tint: Color, amount: f32) -> Color {
     }
 }
 
-/// How strongly a strip's `tint` (its channel type's own color — the same
-/// one already used for its type-tag badge) is blended into the card
-/// background. Subtle on purpose: enough to sort channel types apart at a
-/// glance in a long scrolled row, not so much it reads as a colored
-/// button the way the type tag itself does.
-///
-/// 2026-10-20: down from `0.10`. At that strength one row read as three
-/// differently-colored products (brown INST, violet ADAT, teal PB); the
-/// section headers already sort the strips, and the type tag still carries
-/// its color, so the card only needs the faintest hint.
-const STRIP_TINT_AMOUNT: f32 = 0.03;
-
 /// A strip's card — same as `panel`, but with an accent-colored border
 /// when part of the active multi-selection (Ctrl/Shift+click), so grouped
 /// mute/solo/collapse actions have a clear "this is what I'm about to
-/// affect" indicator — and, if `tint` is given, a background nudged
-/// toward that channel type's own color (the same color as its type-tag
-/// badge), so a long row of strips sorts into visual groups before you
-/// even read the labels.
+/// affect" indicator. Every card has the same background: a per-type
+/// tint (even at 3 %) made an INST card read brown next to its row.
 /// `hovered` is ignored whenever `selected` is true — a strip that's part
 /// of the active multi-selection already has the loudest border in the
 /// row; a hover glow on top of that would just be visual noise competing
@@ -244,20 +269,18 @@ const STRIP_TINT_AMOUNT: f32 = 0.03;
 /// way `button`'s do, so this hover state has to be tracked explicitly
 /// (`TuxMix::hovered_strip`, driven by `mouse_area::on_enter`/`on_exit` in
 /// `widgets/strip.rs`) rather than read off the widget itself.
+/// `joined` squares the right-hand corners, where an opened panel
+/// (`flyout_panel`) is attached.
 pub fn strip_panel(
     selected: bool,
     hovered: bool,
-    tint: Option<Color>,
+    joined: bool,
 ) -> impl Fn(&iced::Theme) -> container::Style {
     move |theme| {
-        let base = panel(theme);
-        let base = match tint {
-            Some(t) => container::Style {
-                background: Some(Background::Color(blend(SURFACE, t, STRIP_TINT_AMOUNT))),
-                ..base
-            },
-            None => base,
-        };
+        let mut base = panel(theme);
+        if joined {
+            base.border.radius = iced::border::Radius::new(0.0).left(RADIUS_MD);
+        }
         if selected {
             container::Style {
                 border: Border {
@@ -330,6 +353,10 @@ pub fn top_bar(_theme: &iced::Theme) -> container::Style {
 /// no tactile "it went down" feedback, just the same hover state held a
 /// little longer.
 const PRESS_DARKEN: f32 = 0.30;
+/// How far a lit button's fill is tinted toward its color, and how much
+/// more under the cursor.
+const LIT_TINT: f32 = 0.2;
+const LIT_HOVER: f32 = 0.08;
 
 pub fn toggle_button(
     active: bool,
@@ -354,6 +381,30 @@ pub fn joined_toggle_button(
             iced::border::Radius::new(0.0).left(r)
         } else {
             iced::border::Radius::new(0.0).right(r)
+        };
+        if !active && !armed {
+            style.text_color = strip_label(status);
+        }
+        style
+    }
+}
+
+/// `joined_toggle_button` stacked instead of side by side: the M over S
+/// pair of a collapsed strip. `top` picks the half.
+pub fn stacked_toggle_button(
+    active: bool,
+    armed: bool,
+    active_color: Color,
+    top: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    let inner = armed_toggle_button(active, armed, active_color);
+    move |theme, status| {
+        let mut style = inner(theme, status);
+        let r = RADIUS_SM;
+        style.border.radius = if top {
+            iced::border::Radius::new(0.0).top(r)
+        } else {
+            iced::border::Radius::new(0.0).bottom(r)
         };
         if !active && !armed {
             style.text_color = strip_label(status);
@@ -453,8 +504,12 @@ fn plain_toggle(
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     let pressed = matches!(status, button::Status::Pressed);
 
+    // Lit as TotalMix lights a button: its color as the outline and the
+    // label, over a fill only tinted toward it. A solid block of white (or
+    // cyan, or amber) was the loudest thing in a row of strips; this keeps
+    // the state as readable at a fraction of the weight.
     let mut background = if active {
-        active_color
+        blend(BG_DEEP, active_color, if hovered { LIT_TINT + LIT_HOVER } else { LIT_TINT })
     } else if hovered {
         SURFACE_HI
     } else {
@@ -470,18 +525,7 @@ fn plain_toggle(
     } else {
         BORDER
     };
-    let shadow = if active {
-        Shadow {
-            color: Color {
-                a: if pressed { 0.25 } else { 0.45 },
-                ..active_color
-            },
-            offset: iced::Vector::new(0.0, 0.0),
-            blur_radius: if pressed { 3.0 } else { 6.0 },
-        }
-    } else {
-        Shadow::default()
-    };
+    let shadow = Shadow::default();
 
     button::Style {
         background: Some(Background::Color(background)),
@@ -494,7 +538,7 @@ fn plain_toggle(
         text_color: if matches!(status, button::Status::Disabled) {
             Color { a: 0.4, ..TEXT_SEC }
         } else if active {
-            ON_ACTIVE
+            active_color
         } else {
             TEXT_SEC
         },
@@ -510,10 +554,9 @@ fn plain_toggle(
 
 /// The QUICK/MIXER/MATRIX view switch in the top bar, the app's primary
 /// navigation: the active tab is the icon's own white pill with the
-/// tile's near-black label, inactive tabs stay flat text until hovered.
-/// It is the same `ACCENT`/`ON_ACTIVE` pair every engaged toggle uses,
-/// so "this is the active view" reads in the same language as "this
-/// switch is on".
+/// tile's near-black label (navigation, not a switch, so it does not take
+/// the outlined lit-toggle look); inactive tabs stay flat text until
+/// hovered.
 pub fn tab_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -903,5 +946,123 @@ pub fn menu(_theme: &iced::Theme) -> menu::Style {
         selected_text_color: TEXT_PRIMARY,
         selected_background: Background::Color(ACCENT_DIM),
         shadow: Shadow::default(),
+    }
+}
+
+/// The background of a strip's opened panel (settings, EQ, trim): a step
+/// darker than the strip card, as TotalMix draws its panels, so the panel
+/// reads as the strip's inside rather than as one more strip.
+pub const FLYOUT_BG: Color = Color::from_rgb8(0x14, 0x15, 0x17);
+
+/// The opened panel beside its strip: `FLYOUT_BG`, the strip's hairline,
+/// square on the side it is joined to the strip by.
+pub fn flyout_panel(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(FLYOUT_BG)),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: iced::border::Radius::new(0.0).right(RADIUS_MD),
+        },
+        text_color: Some(TEXT_PRIMARY),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The strip button (gear, EQ, T) whose panel is open: a tab in the
+/// panel's own color, so the button and the panel beside it read as one
+/// piece, as in TotalMix.
+pub fn panel_tab_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
+    let pressed = matches!(status, button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if pressed {
+            blend(FLYOUT_BG, Color::BLACK, PRESS_DARKEN)
+        } else {
+            FLYOUT_BG
+        })),
+        text_color: TEXT_PRIMARY,
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The height of a slide switch (`switch`) at scale 1.
+pub const SWITCH_H: f32 = 12.0;
+
+/// An on/off setting (EQ, low cut, reverb, echo) as a slide switch, as in
+/// TotalMix: a setting that stays on reads differently from a button that
+/// does something. On, the track takes `ACCENT_DIM` and the knob white.
+pub fn switch(
+    _theme: &iced::Theme,
+    status: iced::widget::toggler::Status,
+) -> iced::widget::toggler::Style {
+    use iced::widget::toggler::Status;
+    let (on, hovered, disabled) = match status {
+        Status::Active { is_toggled } => (is_toggled, false, false),
+        Status::Hovered { is_toggled } => (is_toggled, true, false),
+        Status::Disabled { is_toggled } => (is_toggled, false, true),
+    };
+    let knob = if on { ACCENT } else { TEXT_SEC };
+    let alpha = if disabled { 0.4 } else { 1.0 };
+    iced::widget::toggler::Style {
+        background: Background::Color(if on { ACCENT_DIM } else { BG_DEEP }),
+        background_border_width: 1.0,
+        background_border_color: if hovered { FADER } else { BORDER },
+        foreground: Background::Color(Color { a: alpha, ..knob }),
+        foreground_border_width: 0.0,
+        foreground_border_color: Color::TRANSPARENT,
+        text_color: Some(Color {
+            a: alpha,
+            ..if on { TEXT_PRIMARY } else { TEXT_SEC }
+        }),
+        border_radius: None,
+        padding_ratio: 0.2,
+    }
+}
+
+/// A snapshot / layout slot's LED, at scale 1.
+pub const SLOT_LED_W: f32 = 12.0;
+pub const SLOT_LED_H: f32 = 7.0;
+
+/// The LED in front of a snapshot or layout slot, as in TotalMix: lit
+/// white for the slot in use, a dim fill for one that holds something,
+/// an empty well for an empty slot.
+pub fn slot_led(active: bool, stored: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_theme| {
+        let fill = if active {
+            ACCENT
+        } else if stored {
+            blend(BG_DEEP, TEXT_SEC, 0.45)
+        } else {
+            BG_DEEP
+        };
+        container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border {
+                color: if active { ACCENT } else { BORDER },
+                width: 1.0,
+                radius: RADIUS_XS.into(),
+            },
+            ..container::Style::default()
+        }
+    }
+}
+
+/// A snapshot / layout slot: no box at rest (the LED carries the state),
+/// a fill under the cursor, the name brightened while it is the slot in
+/// use.
+pub fn slot_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = ghost_button(theme, status);
+        if active && !matches!(status, button::Status::Disabled) {
+            style.text_color = TEXT_PRIMARY;
+        }
+        style
     }
 }
