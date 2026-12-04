@@ -221,6 +221,71 @@ pub fn panel(_theme: &iced::Theme) -> container::Style {
 /// A floating dialog card: the same graphite surface as `panel`, plus a
 /// drop shadow so it reads as raised above the window instead of drawn
 /// into it. First user: the About modal (`about::about_modal`).
+/// The colour tags a strip can carry (Channel Layout), as a small dot by its
+/// name. Every hue the GUI already gives a meaning is left out: white and
+/// silver (on), cyan (mute), amber (solo), red, green and blue (EQ bands and
+/// the input/playback/output roles), and orange, which is not used at all.
+pub const STRIP_TAGS: [(&str, Color); 5] = [
+    ("violet", Color::from_rgb8(0x9b, 0x7e, 0xf0)),
+    ("magenta", Color::from_rgb8(0xd4, 0x6f, 0xb8)),
+    ("rose", Color::from_rgb8(0xf0, 0x9a, 0xa8)),
+    ("sand", Color::from_rgb8(0xcf, 0xc0, 0x8f)),
+    ("slate", Color::from_rgb8(0x8f, 0xa1, 0xb6)),
+];
+
+/// A round tag of `color`, `ring` drawing a light border around it (the
+/// chosen swatch in the Channel Layout).
+pub fn tag_dot(color: Color, ring: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: TEXT_PRIMARY,
+            width: if ring { 2.0 } else { 0.0 },
+            radius: 999.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The Channel Layout's "hide" box: an empty square, filled when the
+/// channel is hidden.
+pub fn hide_box(checked: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: checked.then_some(Background::Color(TEXT_PRIMARY)),
+        border: Border {
+            color: if checked { TEXT_PRIMARY } else { TEXT_SEC },
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The Channel Layout row of the strip it was opened on.
+pub fn layout_row_focus(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SURFACE_HI)),
+        border: Border {
+            radius: RADIUS_SM.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The "no tag" swatch: an empty ring, filled light when chosen.
+pub fn tag_none(chosen: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: chosen.then_some(Background::Color(ACCENT_DIM)),
+        border: Border {
+            color: if chosen { TEXT_PRIMARY } else { TEXT_SEC },
+            width: if chosen { 2.0 } else { 1.0 },
+            radius: 999.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 pub fn dialog(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(SURFACE)),
@@ -269,14 +334,20 @@ pub(crate) fn blend(base: Color, tint: Color, amount: f32) -> Color {
 /// (`TuxMix::hovered_strip`, driven by `mouse_area::on_enter`/`on_exit` in
 /// `widgets/strip.rs`) rather than read off the widget itself.
 /// `joined` squares the right-hand corners, where an opened panel
-/// (`flyout_panel`) is attached.
+/// (`flyout_panel`) is attached. `tag` is the strip's colour from the
+/// Channel Layout: as in TotalMix, it tints the whole card and its border.
 pub fn strip_panel(
     selected: bool,
     hovered: bool,
     joined: bool,
+    tag: Option<Color>,
 ) -> impl Fn(&iced::Theme) -> container::Style {
     move |theme| {
         let mut base = panel(theme);
+        if let Some(tag) = tag {
+            base.background = Some(Background::Color(blend(SURFACE, tag, 0.16)));
+            base.border.color = blend(BORDER, tag, 0.7);
+        }
         if joined {
             base.border.radius = iced::border::Radius::new(0.0).left(RADIUS_MD);
         }

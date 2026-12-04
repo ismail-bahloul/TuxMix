@@ -1018,6 +1018,36 @@ pub enum Message {
     /// `LayoutStore` will save into.
     LayoutClicked(u8),
     LayoutStore,
+    /// Opens or closes the Channel Layout dialog (hiding strips).
+    ToggleChannelLayout,
+    /// Opens the Channel Layout with that strip picked out (its
+    /// right-click menu).
+    OpenChannelLayout(ChannelId),
+    /// A right-click on a strip, as in TotalMix: opens its menu there.
+    OpenStripMenu(ChannelId),
+    CloseStripMenu,
+    /// An input or playback strip: takes it out of every submix
+    /// (TotalMix's "Clear Input Mix"). An output: empties its submix.
+    ClearMix(ChannelId),
+    /// Keeps the strip's mix to paste somewhere else: an input or playback
+    /// strip's sends to every submix (and an input's EQ), or an output's
+    /// submix.
+    CopyMix(ChannelId),
+    /// Pastes what `CopyMix` kept on the strip: sends on an input or
+    /// playback strip, a submix on an output.
+    PasteMix(ChannelId),
+    /// Gives an input the EQ and low cut `CopyMix` kept from another one.
+    PasteFx(ChannelId),
+    /// Makes an output's submix follow the copied output's, from now on.
+    MirrorOutput(ChannelId),
+    /// Ends the mirror of an output.
+    RemoveMirror(ChannelId),
+    /// Hides (`true`) or shows a strip in the Mixer.
+    SetStripHidden(ChannelId, bool),
+    /// Shows every hidden strip again.
+    ShowAllStrips,
+    /// A strip's colour tag, an index into `theme::STRIP_TAGS`, or none.
+    SetStripColor(ChannelId, Option<u8>),
     /// Double-click on a strip's name: start typing a new one for `cid`.
     RenameStart(ChannelId),
     RenameChanged(String),
@@ -1141,6 +1171,26 @@ pub struct TuxMix {
     /// the set means collapsed. This is the *target* state; the strip may
     /// still be mid-transition, tracked separately in `collapse_anim`.
     pub collapsed: HashSet<ChannelId>,
+    /// Strips hidden from the Mixer, like TotalMix's Channel Layout: the
+    /// Matrix and Quick views still show them. Saved in the preferences
+    /// and, with `collapsed`, in the Mixer Layout slots. A linked pair is
+    /// hidden by its left channel, the one its strip stands for.
+    pub hidden: HashSet<ChannelId>,
+    /// The Channel Layout dialog is open.
+    pub show_channel_layout: bool,
+    /// The strip the dialog was opened on (right-click), picked out there.
+    pub channel_layout_focus: Option<ChannelId>,
+    /// The strip whose right-click menu is open.
+    pub strip_menu: Option<ChannelId>,
+    /// What `CopyMix` kept.
+    pub mix_clipboard: Option<MixClip>,
+    /// Mirrored outputs, as TotalMix's "Mirror of Output": the submix
+    /// of the key follows the submix of the value. Submix indexes (see
+    /// `output_pair_of`). Saved in the preferences.
+    pub mirrors: HashMap<usize, usize>,
+    /// Each strip's colour tag, an index into `theme::STRIP_TAGS`, keyed
+    /// like `hidden`. Saved in the preferences.
+    pub strip_colors: HashMap<ChannelId, u8>,
     /// The low-cut frequency each input had when it was switched off, so
     /// switching it on again brings it back: off is the frequency 0, which
     /// keeps nothing to bring back.
@@ -1318,7 +1368,7 @@ pub struct TuxMix {
     /// existing membership.
     pub group_editing: bool,
     /// `None` = that slot has never been stored to.
-    pub layouts: [Option<HashSet<ChannelId>>; 6],
+    pub layouts: [Option<crate::layouts::Layout>; 6],
     pub active_layout: Option<usize>,
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
@@ -1667,6 +1717,13 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         playback_from_unit: false,
         output_meters: vec![MeterAnim::new(); n_outputs],
         collapsed: HashSet::new(),
+        hidden: HashSet::new(),
+        show_channel_layout: false,
+        channel_layout_focus: None,
+        strip_menu: None,
+        mix_clipboard: None,
+        mirrors: HashMap::new(),
+        strip_colors: HashMap::new(),
         eq_low_cut_memory: HashMap::new(),
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
@@ -1825,6 +1882,9 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         keep_in_tray: (!state.keep_in_tray).then_some(false),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
+        hidden: state.hidden.iter().copied().collect(),
+        strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
+        mirrors: state.mirrors.iter().map(|(&t, &s)| (t, s)).collect(),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1877,6 +1937,19 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
+    state.hidden = prefs.hidden.iter().copied().collect();
+    state.mirrors = prefs
+        .mirrors
+        .iter()
+        .copied()
+        .filter(|(t, s)| t != s)
+        .collect();
+    state.strip_colors = prefs
+        .strip_colors
+        .iter()
+        .filter(|(_, i)| usize::from(*i) < theme::STRIP_TAGS.len())
+        .copied()
+        .collect();
     state.engine_force_rate = prefs.engine_force_rate.unwrap_or(0);
     state.engine_force_quantum = prefs.engine_force_quantum.unwrap_or(0);
     if let Some(fx) = prefs.host_fx {
@@ -2033,6 +2106,10 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetKeepInTray(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetRemoteServer(_)
+            | Message::SetStripHidden(..)
+            | Message::ShowAllStrips
+            | Message::SetStripColor(..)
+            | Message::LayoutClicked(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
@@ -2056,10 +2133,136 @@ pub(crate) fn user_label(state: &TuxMix, cid: ChannelId) -> Option<&str> {
 /// strip its rename-field state. Every `strip::strip` call goes through
 /// this, after any pair-label joining, so a label replaces the whole
 /// strip name ("AN1/2" -> "Vocals"), not one half of it.
+/// A strip with its right-click menu (see `strip_menu`).
+fn strip_with_menu<'a>(state: &'a TuxMix, p: strip::StripParams<'a>) -> Element<'a, Message> {
+    let cid = p.cid;
+    let open = state.strip_menu == Some(strip_of(state, cid));
+    crate::widgets::context_menu::context_menu(
+        strip::strip(finish_params(state, p)),
+        open.then(|| strip_menu(state, cid)),
+        Message::OpenStripMenu(cid),
+        Message::CloseStripMenu,
+    )
+    .into()
+}
+
+/// A strip's right-click menu, as TotalMix's: the Channel Layout, then
+/// clear, copy and paste for its mix, worded per kind of strip as there.
+fn strip_menu(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let cid = strip_of(state, cid);
+    let item = |label: String, message: Message| {
+        button(text(label).size(theme::TEXT_XS * scale))
+            .width(Length::Fill)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
+            .on_press(message)
+    };
+    let name = strip_display_name(state, cid);
+    let mut items = column![item(
+        "Channel layout".into(),
+        Message::OpenChannelLayout(cid)
+    )]
+    .push(iced::widget::rule::horizontal(1));
+    let clip = state.mix_clipboard.as_ref();
+    match cid {
+        ChannelId::Output(o) => {
+            let pair = output_pair_of(state, o);
+            items = items.push(item(format!("Clear submix {name}"), Message::ClearMix(cid)));
+            if let Some(&source) = state.mirrors.get(&pair) {
+                // A mirror only offers to end it: anything else would be
+                // undone by the next sync.
+                let from = output_name_of_pair(state, source);
+                items = items.push(item(
+                    format!("Remove mirror of {from}"),
+                    Message::RemoveMirror(cid),
+                ));
+            } else {
+                items = items.push(item(
+                    format!("Copy/mirror output {name}"),
+                    Message::CopyMix(cid),
+                ));
+                if let Some(MixClip::Submix {
+                    from, pair: source, ..
+                }) = clip
+                {
+                    if *source != pair {
+                        let from = strip_display_name(state, *from);
+                        items = items
+                            .push(item(
+                                format!("Paste submix from {from}"),
+                                Message::PasteMix(cid),
+                            ))
+                            .push(item(
+                                format!("Mirror of output {from}"),
+                                Message::MirrorOutput(cid),
+                            ));
+                    }
+                }
+            }
+        }
+        _ => {
+            let kind = if matches!(cid, ChannelId::Input(_)) {
+                "input"
+            } else {
+                "playback"
+            };
+            items = items
+                .push(item(
+                    format!("Clear {kind} mix {name}"),
+                    Message::ClearMix(cid),
+                ))
+                .push(item(format!("Copy {kind} {name}"), Message::CopyMix(cid)));
+            if let Some(MixClip::Strip { from, fx, .. }) = clip {
+                if *from != cid {
+                    let from_kind = if matches!(from, ChannelId::Input(_)) {
+                        "input"
+                    } else {
+                        "playback"
+                    };
+                    let from_name = strip_display_name(state, *from);
+                    items = items.push(item(
+                        format!("Paste {from_kind} mix {from_name}"),
+                        Message::PasteMix(cid),
+                    ));
+                    // The EQ only goes from an input that has one to an
+                    // input that has one, on a connection that can set it.
+                    let target_has_eq = strip_channels(state, cid)
+                        .iter()
+                        .any(|&c| eq_of(state, c).is_some());
+                    if fx.iter().any(Option::is_some)
+                        && target_has_eq
+                        && state.device.protocol_features()
+                    {
+                        items = items.push(item(
+                            format!("Paste input FX {from_name}"),
+                            Message::PasteFx(cid),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    container(items.spacing(theme::SPACE_HAIRLINE * scale))
+        .padding(theme::SPACE_TIGHT * scale)
+        .width(Length::Fixed(200.0 * scale))
+        .style(theme::dialog)
+        .into()
+}
+
+/// The name of the output strip that feeds submix `pair`.
+fn output_name_of_pair(state: &TuxMix, pair: usize) -> String {
+    (0..state.device.outputs().len())
+        .find(|&o| output_pair_of(state, o) == pair)
+        .map(|o| strip_display_name(state, strip_of(state, ChannelId::Output(o))))
+        .unwrap_or_default()
+}
+
 fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip::StripParams<'a> {
     if let Some(label) = user_label(state, p.cid) {
         p.name = label.to_string();
     }
+    p.tag_color = strip_tag_color(state, p.cid);
     // The peak readout over the meter(s): blank where there is no real
     // reading, so every strip keeps the same height.
     let (meters, idx) = match p.cid {
@@ -2602,6 +2805,15 @@ fn is_undoable(message: &Message) -> bool {
             | Message::GroupClear
             | Message::LayoutClicked(_)
             | Message::LayoutStore
+            | Message::ToggleChannelLayout
+            | Message::OpenChannelLayout(_)
+            | Message::SetStripHidden(..)
+            | Message::ShowAllStrips
+            | Message::SetStripColor(..)
+            | Message::OpenStripMenu(_)
+            | Message::CloseStripMenu
+            | Message::CopyMix(_)
+            | Message::RemoveMirror(_)
     )
 }
 
@@ -2631,6 +2843,7 @@ fn needs_protocol_features(message: &Message) -> bool {
     matches!(
         message,
         Message::TrimChanged(..)
+            | Message::PasteFx(_)
             | Message::TrimReset(_)
             | Message::PhaseChanged(..)
             | Message::LoopbackChanged(..)
@@ -2727,6 +2940,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
             flush_prefs(state);
+            sync_mirrors(state);
             crate::fx_panel::tick(state);
             // Resize coalescing: if the last `Resized` of a drag landed
             // inside the throttle window, flush it here so the width always
@@ -3059,10 +3273,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             // Topmost thing first: the modal outranks an in-place edit.
             if state.show_about {
                 state.show_about = false;
+            } else if state.strip_menu.is_some() {
+                state.strip_menu = None;
             } else if state.show_device_panel {
                 state.show_device_panel = false;
             } else if state.show_settings {
                 state.show_settings = false;
+            } else if state.show_channel_layout {
+                state.show_channel_layout = false;
             } else if route_popover_open(state) {
                 // The bus popover is an overlay like the panels above;
                 // Settings/Eq/Trim are inline and keep their own toggle.
@@ -3915,10 +4133,149 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.groups = Default::default();
             state.group_editing = false;
         }
+        Message::ToggleChannelLayout => {
+            state.show_channel_layout = !state.show_channel_layout;
+            state.channel_layout_focus = None;
+        }
+        Message::OpenChannelLayout(cid) => {
+            state.strip_menu = None;
+            state.show_channel_layout = true;
+            state.channel_layout_focus = Some(strip_of(state, cid));
+        }
+        Message::OpenStripMenu(cid) => state.strip_menu = Some(strip_of(state, cid)),
+        Message::CloseStripMenu => state.strip_menu = None,
+        Message::ClearMix(cid) => {
+            state.strip_menu = None;
+            let cid = strip_of(state, cid);
+            let result = match cid {
+                ChannelId::Output(o) => {
+                    let pair = output_pair_of(state, o);
+                    let sends = submix_of(state, pair);
+                    sends
+                        .into_iter()
+                        .filter(|&(_, v, _)| v != 0.0)
+                        .try_for_each(|(c, _, _)| state.device.set_volume(c, pair, 0.0))
+                }
+                _ => {
+                    let sends: Vec<_> = strip_channels(state, cid)
+                        .into_iter()
+                        .map(|c| (c, sends_of(state, c).0))
+                        .collect();
+                    sends.into_iter().try_for_each(|(c, volumes)| {
+                        (0..volumes.len())
+                            .filter(|&out| volumes[out] != 0.0)
+                            .try_for_each(|out| state.device.set_volume(c, out, 0.0))
+                    })
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let text = format!("Cleared the mix of {}", strip_display_name(state, cid));
+                    state.notice = Some((text, Instant::now()));
+                }
+                Err(e) => fail(state, "clear_mix", &e),
+            }
+        }
+        Message::CopyMix(cid) => {
+            state.strip_menu = None;
+            let cid = strip_of(state, cid);
+            state.mix_clipboard = Some(match cid {
+                ChannelId::Output(o) => {
+                    let pair = output_pair_of(state, o);
+                    MixClip::Submix {
+                        from: cid,
+                        pair,
+                        sends: submix_of(state, pair),
+                    }
+                }
+                _ => {
+                    let channels = strip_channels(state, cid);
+                    MixClip::Strip {
+                        from: cid,
+                        sends: channels.iter().map(|&c| sends_of(state, c)).collect(),
+                        fx: channels.iter().map(|&c| eq_of(state, c)).collect(),
+                    }
+                }
+            });
+            let text = format!("Copied the mix of {}", strip_display_name(state, cid));
+            state.notice = Some((text, Instant::now()));
+        }
+        Message::PasteMix(cid) => {
+            state.strip_menu = None;
+            let cid = strip_of(state, cid);
+            let result = match (state.mix_clipboard.clone(), cid) {
+                (
+                    Some(MixClip::Strip { from, sends, .. }),
+                    ChannelId::Input(_) | ChannelId::Playback(_),
+                ) => paste_mix(state, cid, &sends).map(|()| from),
+                (Some(MixClip::Submix { from, sends, .. }), ChannelId::Output(o)) => {
+                    let pair = output_pair_of(state, o);
+                    write_submix(state, pair, &sends).map(|()| from)
+                }
+                _ => return Task::none(),
+            };
+            match result {
+                Ok(from) => {
+                    let text = format!(
+                        "Pasted the mix of {} on {}",
+                        strip_display_name(state, from),
+                        strip_display_name(state, cid)
+                    );
+                    state.notice = Some((text, Instant::now()));
+                }
+                Err(e) => fail(state, "paste_mix", &e),
+            }
+        }
+        Message::PasteFx(cid) => {
+            state.strip_menu = None;
+            if let Some(MixClip::Strip { fx, .. }) = state.mix_clipboard.clone() {
+                if let Err(e) = paste_fx(state, cid, &fx) {
+                    fail(state, "paste_fx", &e);
+                }
+            }
+        }
+        Message::MirrorOutput(cid) => {
+            state.strip_menu = None;
+            if let (Some(MixClip::Submix { pair: source, .. }), ChannelId::Output(o)) =
+                (&state.mix_clipboard, strip_of(state, cid))
+            {
+                let target = output_pair_of(state, o);
+                if *source != target {
+                    state.mirrors.insert(target, *source);
+                    state.prefs_dirty = true;
+                    sync_mirrors(state);
+                }
+            }
+        }
+        Message::RemoveMirror(cid) => {
+            state.strip_menu = None;
+            if let ChannelId::Output(o) = strip_of(state, cid) {
+                let target = output_pair_of(state, o);
+                state.mirrors.remove(&target);
+                state.prefs_dirty = true;
+            }
+        }
+        Message::SetStripHidden(cid, hide) => {
+            if hide {
+                state.hidden.insert(cid);
+            } else {
+                state.hidden.remove(&cid);
+            }
+        }
+        Message::ShowAllStrips => state.hidden.clear(),
+        Message::SetStripColor(cid, color) => match color {
+            Some(i) if usize::from(i) < theme::STRIP_TAGS.len() => {
+                state.strip_colors.insert(cid, i);
+            }
+            _ => {
+                state.strip_colors.remove(&cid);
+            }
+        },
         Message::LayoutClicked(n) => {
             state.active_layout = Some(n as usize);
-            if let Some(set) = state.layouts.get((n - 1) as usize).cloned().flatten() {
-                state.collapsed = set;
+            if let Some(layout) = state.layouts.get((n - 1) as usize).cloned().flatten() {
+                state.collapsed = layout.collapsed;
+                state.hidden = layout.hidden;
                 // Bulk recall snaps instantly (matching Scene recall,
                 // which doesn't animate faders either) — clear any
                 // in-flight collapse animations so a stale one can't
@@ -3928,8 +4285,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::LayoutStore => {
             if let Some(n) = state.active_layout {
-                state.layouts[(n - 1) as usize] = Some(state.collapsed.clone());
-                if let Err(e) = crate::layouts::save_layout_file(n as u8, &state.collapsed) {
+                let layout = crate::layouts::Layout {
+                    collapsed: state.collapsed.clone(),
+                    hidden: state.hidden.clone(),
+                };
+                state.layouts[(n - 1) as usize] = Some(layout.clone());
+                if let Err(e) = crate::layouts::save_layout_file(n as u8, &layout) {
                     log::warn!("Failed to store layout {n}: {e}");
                 }
             }
@@ -4288,7 +4649,7 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
         main = main.push(osc_log_panel(state));
     }
     let main = main.width(Length::Fill).height(Length::Fill);
-    let mut base: Element<'_, Message> = row![main, sidebar::sidebar(state)]
+    let base: Element<'_, Message> = row![main, sidebar::sidebar(state)]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -4301,35 +4662,34 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
             .height(Length::Fill)
             .into();
     }
-    if state.show_device_panel {
-        base = stack(vec![base, device_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+    // One layer per overlay, always there, empty while closed: a stack
+    // that grew a layer when a toast or a panel opened changed the widget
+    // tree under the mixer, and iced then lost the mixer's scroll position
+    // (copying a strip's mix sent the view back to the top).
+    fn layer<'a>(open: bool, make: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
+        if open {
+            make()
+        } else {
+            iced::widget::Space::new().into()
+        }
     }
-    if let Some((text, _)) = &state.notice {
-        base = stack(vec![base, notice_toast(text, state.ui_scale)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_settings {
-        base = stack(vec![base, settings_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_about {
+    stack(vec![
+        base,
+        layer(state.show_device_panel, || device_panel(state)),
+        match &state.notice {
+            Some((text, _)) => notice_toast(text, state.ui_scale),
+            None => iced::widget::Space::new().into(),
+        },
+        layer(state.show_settings, || settings_panel(state)),
+        layer(state.show_channel_layout, || channel_layout_panel(state)),
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
         // `about::about_modal`).
-        stack(vec![base, about::about_modal(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        base
-    }
+        layer(state.show_about, || about::about_modal(state)),
+    ])
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// Shown under the top bar while the device is gone. The sidebar chip
@@ -4835,23 +5195,26 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         );
     }
 
-    popover(state, body.into(), Message::ToggleDevicePanel)
+    popover(state, body.into(), Message::ToggleDevicePanel, POPOVER_W)
 }
 
 /// The card of a popover docked beside the sidebar, closing on `close` when
 /// a click lands outside it.
+/// The width of the device and settings popovers.
+const POPOVER_W: f32 = 320.0;
+
 fn popover<'a>(
     state: &'a TuxMix,
     body: Element<'a, Message>,
     close: Message,
+    card_w: f32,
 ) -> Element<'a, Message> {
     let scale = state.ui_scale;
-    const CARD_W: f32 = 320.0;
     let card = opaque(
         container(body)
             .style(theme::dialog)
             .padding(theme::SPACE_XL * scale)
-            .width(Length::Fixed(CARD_W * scale)),
+            .width(Length::Fixed(card_w * scale)),
     );
 
     // One layer, not a catcher stacked under the card: in a `stack`, the
@@ -5013,7 +5376,463 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
         body = body.push(audio);
     }
     body = body.push(remote);
-    popover(state, body.into(), Message::ToggleSettings)
+    popover(state, body.into(), Message::ToggleSettings, POPOVER_W)
+
+}
+
+/// A strip's colour tag, if the user gave it one.
+fn strip_tag_color(state: &TuxMix, cid: ChannelId) -> Option<Color> {
+    let i = *state.strip_colors.get(&cid)?;
+    theme::STRIP_TAGS
+        .get(usize::from(i))
+        .map(|&(_, color)| color)
+}
+
+/// The colour swatches of one Channel Layout row: "none", then
+/// `theme::STRIP_TAGS`, the chosen one ringed.
+fn tag_swatches(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let d = 12.0 * scale;
+    let chosen = state.strip_colors.get(&cid).copied();
+    let swatch = |style: Box<dyn Fn(&iced::Theme) -> container::Style>, msg, tip: &'static str| {
+        let dot = container(iced::widget::Space::new().width(d).height(d)).style(style);
+        hint(
+            button(dot)
+                .padding(theme::SPACE_HAIRLINE * scale)
+                .style(theme::ghost_button)
+                .on_press(msg),
+            tip,
+            scale,
+        )
+    };
+    let mut row = row![swatch(
+        Box::new(theme::tag_none(chosen.is_none())),
+        Message::SetStripColor(cid, None),
+        "no colour",
+    )]
+    .spacing(theme::SPACE_HAIRLINE * scale)
+    .align_y(iced::Alignment::Center);
+    for (i, &(name, color)) in theme::STRIP_TAGS.iter().enumerate() {
+        let i = i as u8;
+        row = row.push(swatch(
+            Box::new(theme::tag_dot(color, chosen == Some(i))),
+            Message::SetStripColor(cid, Some(i)),
+            name,
+        ));
+    }
+    row.into()
+}
+
+/// A strip's name as the Mixer shows it: the user's name if any, and one
+/// name for a linked pair.
+fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
+    let name = |c: ChannelId| -> String {
+        if let Some(label) = user_label(state, c) {
+            return label.to_string();
+        }
+        match c {
+            ChannelId::Input(i) => state.device.inputs().get(i).map(|ch| ch.name.clone()),
+            ChannelId::Playback(i) => state.device.playbacks().get(i).map(|ch| ch.name.clone()),
+            ChannelId::Output(i) => state.device.outputs().get(i).map(|ch| ch.name.clone()),
+        }
+        .unwrap_or_default()
+    };
+    let (linked, right) = match cid {
+        ChannelId::Input(i) => (
+            state.device.input_pair_linked(i / 2),
+            ChannelId::Input(i + 1),
+        ),
+        ChannelId::Playback(i) => (
+            state.device.playback_linked(i / 2),
+            ChannelId::Playback(i + 1),
+        ),
+        ChannelId::Output(i) => (state.device.output_linked(i / 2), ChannelId::Output(i + 1)),
+    };
+    let left = name(cid);
+    let full = if linked {
+        pair_bus_label(&left, &name(right))
+    } else {
+        left
+    };
+    short_label(&full).to_string()
+}
+
+/// The strips the Mixer can show for each section, hidden ones included,
+/// in its order: one per linked pair, both channels of a split one.
+fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
+    let d = &state.device;
+    [
+        (
+            "HARDWARE INPUTS",
+            shown_channels(
+                d.inputs().len() / 2,
+                |p| d.input_pair_linked(p),
+                ChannelId::Input,
+            ),
+        ),
+        (
+            "SOFTWARE PLAYBACK",
+            shown_channels(
+                d.playbacks().len() / 2,
+                |p| d.playback_linked(p),
+                ChannelId::Playback,
+            ),
+        ),
+        (
+            "HARDWARE OUTPUTS",
+            shown_channels(
+                d.outputs().len() / 2,
+                |p| d.output_linked(p),
+                ChannelId::Output,
+            )
+            .into_iter()
+            .filter(|&c| !is_control_room_main(state, c))
+            .collect(),
+        ),
+    ]
+}
+
+/// The strip channel `cid` belongs to: the left channel of a linked pair,
+/// which its one strip stands for, or `cid` itself.
+/// Each channel of a strip: its volumes and pans into every submix.
+pub type MixSends = Vec<(Vec<f32>, Vec<i8>)>;
+
+/// What the strip menu's "Copy" kept.
+#[derive(Debug, Clone)]
+pub enum MixClip {
+    /// An input or playback strip: each of its channels' sends, and its EQ
+    /// (inputs that have one).
+    Strip {
+        from: ChannelId,
+        sends: MixSends,
+        fx: Vec<Option<tuxmix_core::channel::InputEq>>,
+    },
+    /// An output: what every input and playback channel sends into its
+    /// submix, as (channel, volume, pan).
+    Submix {
+        from: ChannelId,
+        pair: usize,
+        sends: Vec<(ChannelId, f32, i8)>,
+    },
+}
+
+/// What every input and playback channel sends into submix `pair`.
+fn submix_of(state: &TuxMix, pair: usize) -> Vec<(ChannelId, f32, i8)> {
+    let n_in = state.device.inputs().len();
+    let n_pb = state.device.playbacks().len();
+    (0..n_in)
+        .map(ChannelId::Input)
+        .chain((0..n_pb).map(ChannelId::Playback))
+        .filter_map(|c| {
+            let (volumes, pans) = sends_of(state, c);
+            Some((c, *volumes.get(pair)?, pans.get(pair).copied().unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// Writes `sends` into submix `pair`, only where they differ.
+fn write_submix(
+    state: &mut TuxMix,
+    pair: usize,
+    sends: &[(ChannelId, f32, i8)],
+) -> Result<(), tuxmix_core::Error> {
+    let now = submix_of(state, pair);
+    for (&(c, volume, pan), &(_, now_volume, now_pan)) in sends.iter().zip(now.iter()) {
+        if pan != now_pan {
+            state.device.set_pan(c, pair, pan)?;
+        }
+        if volume != now_volume {
+            state.device.set_volume(c, pair, volume)?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings every mirrored submix in line with the one it follows. Run on
+/// each tick: whatever moved the source (a fader, the Matrix, OSC, an
+/// undo), the mirror follows a moment later, and only what differs is
+/// written.
+fn sync_mirrors(state: &mut TuxMix) {
+    let mirrors: Vec<(usize, usize)> = state.mirrors.iter().map(|(&t, &s)| (t, s)).collect();
+    for (target, source) in mirrors {
+        let sends = submix_of(state, source);
+        if let Err(e) = write_submix(state, target, &sends) {
+            state.mirrors.remove(&target);
+            fail(state, "mirror", &e);
+        }
+    }
+}
+
+/// An input's EQ and low cut, if it has them.
+fn eq_of(state: &TuxMix, cid: ChannelId) -> Option<tuxmix_core::channel::InputEq> {
+    match cid {
+        ChannelId::Input(i) => state.device.inputs().get(i)?.eq,
+        _ => None,
+    }
+}
+
+/// Gives the inputs of strip `cid` the EQ in `fx` (from `CopyMix`), the
+/// same way round as `paste_mix`. Inputs without an EQ are left alone.
+fn paste_fx(
+    state: &mut TuxMix,
+    cid: ChannelId,
+    fx: &[Option<tuxmix_core::channel::InputEq>],
+) -> Result<(), tuxmix_core::Error> {
+    for (k, c) in strip_channels(state, cid).into_iter().enumerate() {
+        let (ChannelId::Input(i), Some(Some(eq))) = (c, fx.get(k).or(fx.first())) else {
+            continue;
+        };
+        if eq_of(state, c).is_none() {
+            continue;
+        }
+        let d = &mut state.device;
+        d.set_eq_enabled(i, eq.enabled)?;
+        for (band, b) in eq.bands.iter().enumerate() {
+            d.set_eq_band_type(i, band, b.band_type)?;
+            d.set_eq_band_freq(i, band, b.freq_hz)?;
+            d.set_eq_band_q(i, band, b.q)?;
+            d.set_eq_band_gain(i, band, b.gain_db)?;
+        }
+        d.set_eq_low_cut_freq(i, eq.low_cut_freq_hz)?;
+        d.set_eq_low_cut_slope(i, eq.low_cut_slope_db_oct)?;
+    }
+    Ok(())
+}
+
+/// The channels a strip stands for: both sides of a linked pair, or the
+/// one channel.
+fn strip_channels(state: &TuxMix, cid: ChannelId) -> Vec<ChannelId> {
+    let left = strip_of(state, cid);
+    let linked = match left {
+        ChannelId::Input(i) => state.device.input_pair_linked(i / 2),
+        ChannelId::Playback(i) => state.device.playback_linked(i / 2),
+        ChannelId::Output(i) => state.device.output_linked(i / 2),
+    };
+    match left {
+        ChannelId::Input(i) if linked => vec![left, ChannelId::Input(i + 1)],
+        ChannelId::Playback(i) if linked => vec![left, ChannelId::Playback(i + 1)],
+        ChannelId::Output(i) if linked => vec![left, ChannelId::Output(i + 1)],
+        _ => vec![left],
+    }
+}
+
+/// A channel's volumes and pans into every submix. Outputs have none.
+fn sends_of(state: &TuxMix, cid: ChannelId) -> (Vec<f32>, Vec<i8>) {
+    match cid {
+        ChannelId::Input(i) => state
+            .device
+            .inputs()
+            .get(i)
+            .map(|c| (c.volumes.clone(), c.pans.clone())),
+        ChannelId::Playback(i) => state
+            .device
+            .playbacks()
+            .get(i)
+            .map(|c| (c.volumes.clone(), c.pans.clone())),
+        ChannelId::Output(_) => None,
+    }
+    .unwrap_or_default()
+}
+
+/// Writes `sends` (from `CopyMix`) on strip `cid`, only where they differ.
+/// A pair pasted on a single channel gives it its left side; a single
+/// channel pasted on a pair gives both sides the same sends.
+fn paste_mix(
+    state: &mut TuxMix,
+    cid: ChannelId,
+    sends: &[(Vec<f32>, Vec<i8>)],
+) -> Result<(), tuxmix_core::Error> {
+    for (k, c) in strip_channels(state, cid).into_iter().enumerate() {
+        let Some((volumes, pans)) = sends.get(k).or(sends.first()) else {
+            return Ok(());
+        };
+        let (now_volumes, now_pans) = sends_of(state, c);
+        for out in 0..now_volumes.len().min(volumes.len()) {
+            if let (Some(&pan), Some(&now)) = (pans.get(out), now_pans.get(out)) {
+                if pan != now {
+                    state.device.set_pan(c, out, pan)?;
+                }
+            }
+            if volumes[out] != now_volumes[out] {
+                state.device.set_volume(c, out, volumes[out])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_of(state: &TuxMix, cid: ChannelId) -> ChannelId {
+    let linked = |i: usize| match cid {
+        ChannelId::Input(_) => state.device.input_pair_linked(i / 2),
+        ChannelId::Playback(_) => state.device.playback_linked(i / 2),
+        ChannelId::Output(_) => state.device.output_linked(i / 2),
+    };
+    match cid {
+        ChannelId::Input(i) if i % 2 == 1 && linked(i) => ChannelId::Input(i - 1),
+        ChannelId::Playback(i) if i % 2 == 1 && linked(i) => ChannelId::Playback(i - 1),
+        ChannelId::Output(i) if i % 2 == 1 && linked(i) => ChannelId::Output(i - 1),
+        _ => cid,
+    }
+}
+
+/// Whether channel `cid` is hidden (Channel Layout), in the Mixer and the
+/// Matrix alike, as TotalMix's "Hide Channel in Mixer/Matrix": its own
+/// strip is, or the linked pair's strip it is the right side of. The
+/// Control Room's Main never hides.
+pub(crate) fn channel_hidden(state: &TuxMix, cid: ChannelId) -> bool {
+    let strip = strip_of(state, cid);
+    state.hidden.contains(&strip) && !is_control_room_main(state, strip)
+}
+
+/// Whether output `cid` is drawn as the Control Room's Main strip, which
+/// the Channel Layout leaves out: like TotalMix's, it cannot be hidden.
+fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
+    let ChannelId::Output(o) = cid else {
+        return false;
+    };
+    state.device.protocol_features() && main_pair(state) == Some(o / 2)
+}
+
+/// TotalMix's Options > Channel Layout: every strip of the Mixer, with a
+/// switch to hide it in the Mixer and the Matrix (`channel_hidden`; the
+/// Quick view keeps every channel) and its colour tag.
+fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    // Every line of the card shares one left and one right edge: the rows'
+    // own inset, plus the room kept for the scrollbar on the right. A
+    // button's text sits its padding further in, so it gives that back.
+    let inset = theme::SPACE_SM * scale;
+    let right = inset + theme::SPACE_LG * scale;
+    let header = row![
+        text("Channel layout")
+            .color(theme::TEXT_PRIMARY)
+            .size(theme::TEXT_MD * scale),
+        iced::widget::Space::new().width(Length::Fill),
+        button(text("Close").size(theme::TEXT_XS * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleChannelLayout),
+    ]
+    .align_y(iced::Alignment::Center)
+    .padding(iced::Padding {
+        left: inset,
+        right: right - theme::SPACE_MD * scale,
+        ..iced::Padding::ZERO
+    });
+    // Three columns, as in TotalMix's dialog: the channel, its hide box
+    // and its colour. Fixed widths for the last two keep every row aligned.
+    const HIDE_W: f32 = 36.0;
+    // Six swatches of 12 + 2 px padding, 1 px apart.
+    const COLOUR_W: f32 = 6.0 * 14.0 + 5.0;
+    let caption = |label: &'static str| {
+        text(label)
+            .color(theme::TEXT_SEC)
+            .size(theme::TEXT_MICRO * scale)
+    };
+    let columns = row![
+        caption("CHANNEL").width(Length::Fill),
+        container(caption("HIDE"))
+            .width(Length::Fixed(HIDE_W * scale))
+            .center_x(Length::Fixed(HIDE_W * scale)),
+        // In from the swatch button's padding, over the first ring.
+        container(caption("COLOUR"))
+            .padding(iced::Padding {
+                left: theme::SPACE_HAIRLINE * scale,
+                ..iced::Padding::ZERO
+            })
+            .width(Length::Fixed(COLOUR_W * scale)),
+    ]
+    .padding(iced::Padding {
+        left: inset,
+        right,
+        ..iced::Padding::ZERO
+    });
+    let mut list = column![].spacing(theme::SPACE_HAIRLINE * scale);
+    for (title, cids) in layout_sections(state) {
+        list = list.push(
+            row![caption(title), iced::widget::rule::horizontal(1),]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .padding(iced::Padding {
+                    top: theme::SPACE_LG * scale,
+                    bottom: theme::SPACE_TIGHT * scale,
+                    left: inset,
+                    right: 0.0,
+                }),
+        );
+        for cid in cids {
+            let hidden = state.hidden.contains(&cid);
+            let d = 12.0 * scale;
+            let hide = hint(
+                button(
+                    container(iced::widget::Space::new().width(d).height(d))
+                        .style(theme::hide_box(hidden)),
+                )
+                .padding(theme::SPACE_TIGHT * scale)
+                .style(theme::ghost_button)
+                .on_press(Message::SetStripHidden(cid, !hidden)),
+                if hidden {
+                    "show in the Mixer and Matrix"
+                } else {
+                    "hide from the Mixer and Matrix"
+                },
+                scale,
+            );
+            let name_color = match (hidden, strip_tag_color(state, cid)) {
+                (true, _) => theme::TEXT_SEC,
+                (false, Some(c)) => c,
+                (false, None) => theme::TEXT_PRIMARY,
+            };
+            let line = row![
+                text(strip_display_name(state, cid))
+                    .size(theme::TEXT_SM * scale)
+                    .color(name_color)
+                    .width(Length::Fill),
+                container(hide).center_x(Length::Fixed(HIDE_W * scale)),
+                container(tag_swatches(state, cid)).width(Length::Fixed(COLOUR_W * scale)),
+            ]
+            .align_y(iced::Alignment::Center);
+            // The strip it was opened on (right-click) stands out.
+            let focused = state.channel_layout_focus == Some(cid);
+            list = list.push(
+                container(line)
+                    .padding([theme::SPACE_HAIRLINE * scale, inset])
+                    .style(move |t: &iced::Theme| {
+                        if focused {
+                            theme::layout_row_focus(t)
+                        } else {
+                            container::Style::default()
+                        }
+                    }),
+            );
+        }
+    }
+    let footer = button(text("show all").size(theme::TEXT_XS * scale))
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        .style(theme::ghost_button)
+        .on_press_maybe((!state.hidden.is_empty()).then_some(Message::ShowAllStrips));
+    let body = column![
+        header,
+        columns,
+        // Room on the right for the scrollbar, so it never covers a swatch.
+        scrollable(container(list).padding(iced::Padding {
+            right: theme::SPACE_LG * scale,
+            ..iced::Padding::ZERO
+        }))
+        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .style(theme::scrollable)
+        .height(Length::Fixed(420.0 * scale)),
+        container(footer)
+            .width(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .padding(iced::Padding {
+                right: right - theme::SPACE_SM * scale,
+                ..iced::Padding::ZERO
+            }),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+    popover(state, body.into(), Message::ToggleChannelLayout, 380.0)
 }
 
 /// A sample rate as people say it: "48 kHz", "44.1 kHz", "176.4 kHz".
@@ -5510,6 +6329,7 @@ fn strip_params<'a>(
         protocol_features: state.device.protocol_features(),
         name: String::new(),
         type_tag: None,
+        tag_color: None,
         vol: 0.0,
         pan: 0,
         meter: fader::MeterFrame::still(0.0),
@@ -6782,16 +7602,18 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     // height is shared between, so it is worked out first, from the
     // widths alone (they do not depend on the fader height).
     let scale = state.ui_scale;
-    let input_cids = shown_channels(
+    let mut input_cids = shown_channels(
         state.device.inputs().len() / 2,
         |p| state.device.input_pair_linked(p),
         ChannelId::Input,
     );
-    let pb_cids = shown_channels(
+    let mut pb_cids = shown_channels(
         state.device.playbacks().len() / 2,
         |p| state.device.playback_linked(p),
         ChannelId::Playback,
     );
+    input_cids.retain(|c| !state.hidden.contains(c));
+    pb_cids.retain(|c| !state.hidden.contains(c));
     // `page_frame`'s own horizontal padding, plus a small safety margin so a
     // borderline-fitting row biases toward scrolling instead of clipping.
     // The sidebar's width comes off too: the mixer only gets what is left
@@ -6847,6 +7669,9 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Input(ch_idx);
+            if state.hidden.contains(&cid) {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -6866,7 +7691,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 params.clip2 = state.input_meters.get(l + 1).is_some_and(|m| m.clipped);
                 params.meter2_available = state.device.has_input_meter(l + 1);
             }
-            let strip_widget = strip::strip(finish_params(state, params));
+            let strip_widget = strip_with_menu(state, params);
             let mut item_width = rendered_strip_width(state, cid);
             // Settings/EQ push the row instead of overlaying it (see
             // `with_flyout`'s doc comment for why) — done here, by
@@ -6946,6 +7771,9 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Playback(ch_idx);
+            if state.hidden.contains(&cid) {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -6956,7 +7784,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 params.clip2 = state.playback_meters.get(l + 1).is_some_and(|m| m.clipped);
                 params.meter2_available = playback_meter_available(state, l + 1);
             }
-            let strip_widget = strip::strip(finish_params(state, params));
+            let strip_widget = strip_with_menu(state, params);
             let mut item_width = rendered_strip_width(state, cid);
             if state
                 .flyout_open
@@ -7012,6 +7840,10 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Output(ch_idx);
+            // The Main strip lives in the Control Room, which cannot hide.
+            if state.hidden.contains(&cid) && !is_main {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -7025,7 +7857,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     params.name = "Main".to_string();
                 }
             }
-            let strip_widget = strip::strip(finish_params(state, params));
+            let strip_widget = strip_with_menu(state, params);
             let mut item_width = rendered_strip_width(state, cid);
             if state
                 .flyout_open
@@ -7497,7 +8329,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             quick_channel,
             caption("SOURCE").into(),
             source_picker.into(),
-            strip::strip(finish_params(state, source_params)),
+            strip_with_menu(state, source_params),
             strip_w,
             big_scale,
         );
@@ -7506,7 +8338,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             dest_cid,
             caption("DESTINATION").into(),
             dest_picker.into(),
-            strip::strip(finish_params(state, dest_params)),
+            strip_with_menu(state, dest_params),
             strip_w,
             big_scale,
         );
@@ -9620,10 +10452,286 @@ mod tests {
     fn layout_clicked_recalls_the_stored_collapsed_set() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(0);
-        state.layouts[0] = Some(HashSet::from([cid]));
+        state.layouts[0] = Some(crate::layouts::Layout {
+            collapsed: HashSet::from([cid]),
+            hidden: HashSet::from([ChannelId::Output(4)]),
+        });
         let _ = update(&mut state, Message::LayoutClicked(1));
         assert_eq!(state.active_layout, Some(1));
         assert!(state.collapsed.contains(&cid));
+        assert!(
+            state.hidden.contains(&ChannelId::Output(4)),
+            "hidden strips too"
+        );
+    }
+
+    /// Hiding a strip is GUI state: saved in the preferences, kept off the
+    /// undo stack, and shown again by "show all".
+    #[test]
+    fn a_hidden_strip_is_saved_and_shown_again() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Playback(2);
+        let _ = update(&mut state, Message::SetStripHidden(cid, true));
+        assert!(state.hidden.contains(&cid));
+        assert!(super::changes_prefs(&Message::SetStripHidden(cid, true)));
+        assert!(!is_undoable(&Message::SetStripHidden(cid, true)));
+        let prefs = prefs_of(&state);
+        assert_eq!(prefs.hidden, vec![cid]);
+        let mut fresh = new(true, None, None);
+        apply_prefs(&mut fresh, prefs);
+        assert!(fresh.hidden.contains(&cid));
+        let _ = update(&mut fresh, Message::ShowAllStrips);
+        assert!(fresh.hidden.is_empty());
+    }
+
+    /// A colour tag is saved, reaches the strip's dot, and an index
+    /// outside the palette (a hand-edited file) is dropped.
+    #[test]
+    fn a_strip_colour_tag_is_saved_and_drawn() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(2);
+        let _ = update(&mut state, Message::SetStripColor(cid, Some(1)));
+        assert_eq!(
+            super::strip_tag_color(&state, cid),
+            Some(theme::STRIP_TAGS[1].1)
+        );
+        let params = super::finish_params(&state, super::strip_params(&state, cid, 0));
+        assert_eq!(params.tag_color, Some(theme::STRIP_TAGS[1].1));
+        assert!(super::changes_prefs(&Message::SetStripColor(cid, None)));
+        assert!(!is_undoable(&Message::SetStripColor(cid, None)));
+
+        let mut prefs = prefs_of(&state);
+        assert_eq!(prefs.strip_colors, vec![(cid, 1)]);
+        prefs.strip_colors.push((ChannelId::Output(0), 99));
+        let mut fresh = new(true, None, None);
+        apply_prefs(&mut fresh, prefs);
+        assert_eq!(fresh.strip_colors.get(&cid), Some(&1));
+        assert!(!fresh.strip_colors.contains_key(&ChannelId::Output(0)));
+
+        let _ = update(&mut fresh, Message::SetStripColor(cid, None));
+        assert_eq!(super::strip_tag_color(&fresh, cid), None);
+        let _ = update(&mut fresh, Message::SetStripColor(cid, Some(200)));
+        assert_eq!(super::strip_tag_color(&fresh, cid), None, "off the palette");
+    }
+
+    /// A right-click opens the Channel Layout on the strip, and the right
+    /// side of a linked pair is the pair's strip.
+    #[test]
+    fn a_right_click_opens_the_channel_layout_on_the_strip() {
+        let mut state = new(true, None, None);
+        assert!(state.device.playback_linked(0));
+        let _ = update(
+            &mut state,
+            Message::OpenChannelLayout(ChannelId::Playback(1)),
+        );
+        assert!(state.show_channel_layout);
+        assert_eq!(state.channel_layout_focus, Some(ChannelId::Playback(0)));
+        assert!(!is_undoable(&Message::OpenChannelLayout(
+            ChannelId::Playback(1)
+        )));
+        let _ = update(&mut state, Message::ToggleChannelLayout);
+        assert!(!state.show_channel_layout);
+        assert_eq!(state.channel_layout_focus, None);
+    }
+
+    #[test]
+    fn the_strip_menu_opens_on_the_strip_and_escape_closes_it() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OpenStripMenu(ChannelId::Playback(1)));
+        assert_eq!(state.strip_menu, Some(ChannelId::Playback(0)));
+        assert!(!is_undoable(&Message::OpenStripMenu(ChannelId::Playback(
+            1
+        ))));
+        let _ = update(&mut state, Message::EscapePressed);
+        assert_eq!(state.strip_menu, None);
+        // Its "Channel layout" entry closes it and opens the dialog.
+        let _ = update(&mut state, Message::OpenStripMenu(ChannelId::Input(0)));
+        let _ = update(&mut state, Message::OpenChannelLayout(ChannelId::Input(0)));
+        assert_eq!(state.strip_menu, None);
+        assert!(state.show_channel_layout);
+    }
+
+    #[test]
+    fn clear_mix_takes_a_strip_out_of_every_submix() {
+        let mut state = new(true, None, None);
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 0, 0.5)
+            .unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 1, 0.25)
+            .unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Input(1), 0, 0.5)
+            .unwrap();
+        let _ = update(&mut state, Message::OpenStripMenu(ChannelId::Input(0)));
+        let _ = update(&mut state, Message::ClearMix(ChannelId::Input(0)));
+        assert_eq!(state.strip_menu, None);
+        assert!(super::sends_of(&state, ChannelId::Input(0))
+            .0
+            .iter()
+            .all(|&v| v == 0.0));
+        // AN2 is its own strip while the mic pair is not linked.
+        let linked = state.device.input_pair_linked(0);
+        let an2 = super::sends_of(&state, ChannelId::Input(1)).0[0];
+        assert_eq!(an2 == 0.0, linked);
+        // One undo step brings it all back.
+        assert!(is_undoable(&Message::ClearMix(ChannelId::Input(0))));
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(super::sends_of(&state, ChannelId::Input(0)).0[1], 0.25);
+    }
+
+    #[test]
+    fn copy_and_paste_a_mix_between_strips() {
+        let mut state = new(true, None, None);
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 0, 0.5)
+            .unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 2, 0.75)
+            .unwrap();
+        let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
+        assert!(!is_undoable(&Message::CopyMix(ChannelId::Input(0))));
+        assert!(matches!(
+            state.mix_clipboard,
+            Some(super::MixClip::Strip {
+                from: ChannelId::Input(0),
+                ..
+            })
+        ));
+        let (copied, _) = super::sends_of(&state, ChannelId::Input(0));
+        // Onto another input, and onto a playback strip: TotalMix offers
+        // "Paste Input Mix" on both.
+        for target in [ChannelId::Input(4), ChannelId::Playback(2)] {
+            let _ = update(&mut state, Message::PasteMix(target));
+            for c in super::strip_channels(&state, target) {
+                assert_eq!(super::sends_of(&state, c).0, copied, "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_output_menu_clears_copies_and_pastes_its_submix() {
+        let mut state = new(true, None, None);
+        let (an12, as12) = (ChannelId::Output(0), ChannelId::Output(2));
+        let (p0, p1) = (
+            super::output_pair_of(&state, 0),
+            super::output_pair_of(&state, 2),
+        );
+        state
+            .device
+            .set_volume(ChannelId::Input(2), p0, 0.5)
+            .unwrap();
+        let _ = update(&mut state, Message::CopyMix(an12));
+        let _ = update(&mut state, Message::PasteMix(as12));
+        assert_eq!(
+            super::submix_of(&state, p1)
+                .iter()
+                .map(|s| s.1)
+                .collect::<Vec<_>>(),
+            super::submix_of(&state, p0)
+                .iter()
+                .map(|s| s.1)
+                .collect::<Vec<_>>()
+        );
+        let _ = update(&mut state, Message::ClearMix(as12));
+        assert!(super::submix_of(&state, p1).iter().all(|s| s.1 == 0.0));
+        // The source is untouched.
+        assert_eq!(state.device.volume(ChannelId::Input(2), p0).unwrap(), 0.5);
+    }
+
+    #[test]
+    fn a_mirrored_output_follows_its_source_until_removed() {
+        let mut state = new(true, None, None);
+        let (an12, as12) = (ChannelId::Output(0), ChannelId::Output(2));
+        let (p0, p1) = (
+            super::output_pair_of(&state, 0),
+            super::output_pair_of(&state, 2),
+        );
+        let _ = update(&mut state, Message::CopyMix(an12));
+        let _ = update(&mut state, Message::MirrorOutput(as12));
+        assert_eq!(state.mirrors.get(&p1), Some(&p0));
+        // A later change to the source reaches the mirror on the next tick.
+        state
+            .device
+            .set_volume(ChannelId::Input(3), p0, 0.3)
+            .unwrap();
+        let _ = update(&mut state, Message::Tick);
+        assert_eq!(state.device.volume(ChannelId::Input(3), p1).unwrap(), 0.3);
+        // Kept across launches.
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.mirrors, vec![(p1, p0)]);
+        let _ = update(&mut state, Message::RemoveMirror(as12));
+        assert!(state.mirrors.is_empty());
+        state
+            .device
+            .set_volume(ChannelId::Input(3), p0, 0.6)
+            .unwrap();
+        let _ = update(&mut state, Message::Tick);
+        assert_eq!(state.device.volume(ChannelId::Input(3), p1).unwrap(), 0.3);
+    }
+
+    #[test]
+    fn paste_fx_copies_an_inputs_eq() {
+        let mut state = new(true, None, None);
+        assert!(state.device.protocol_features());
+        assert!(super::eq_of(&state, ChannelId::Input(1)).is_some());
+        state.device.set_eq_enabled(0, true).unwrap();
+        state.device.set_eq_band_gain(0, 1, 6.0).unwrap();
+        state.device.set_eq_low_cut_freq(0, 120).unwrap();
+        let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
+        let _ = update(&mut state, Message::PasteFx(ChannelId::Input(1)));
+        let eq = super::eq_of(&state, ChannelId::Input(1)).unwrap();
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[1].gain_db, 6.0);
+        assert_eq!(eq.low_cut_freq_hz, 120);
+    }
+
+    #[test]
+    fn escape_closes_the_channel_layout() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleChannelLayout);
+        assert!(state.show_channel_layout);
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.show_channel_layout);
+    }
+
+    /// A stored layout carries the hidden strips with the collapsed ones.
+    #[test]
+    fn layout_store_saves_the_hidden_strips() {
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Input(4), true),
+        );
+        state.active_layout = Some(6);
+        let _ = update(&mut state, Message::LayoutStore);
+        let stored = state.layouts[5].clone().expect("stored");
+        assert!(stored.hidden.contains(&ChannelId::Input(4)));
+    }
+
+    /// The Channel Layout dialog lists every strip of a section, hidden
+    /// ones included, one per linked pair.
+    #[test]
+    fn the_channel_layout_lists_hidden_strips_too() {
+        let mut state = new(true, None, None);
+        let before = super::layout_sections(&state)[1].1.clone();
+        let _ = update(&mut state, Message::SetStripHidden(before[0], true));
+        assert_eq!(super::layout_sections(&state)[1].1, before);
+        assert!(
+            !before.contains(&ChannelId::Playback(1)),
+            "a linked pair is one strip"
+        );
+        let main = super::main_pair(&state).expect("the mock has a Main pair");
+        let outputs = &super::layout_sections(&state)[2].1;
+        assert!(
+            !outputs.contains(&ChannelId::Output(main * 2)),
+            "the Main stays"
+        );
     }
 
     #[test]
