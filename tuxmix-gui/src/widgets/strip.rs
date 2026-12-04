@@ -466,16 +466,19 @@ fn header_row<'a>(
     // matching `.wrapping(None)` added to every other `text()` in
     // `full_strip` below for the same reason.
     let mut header = row![].spacing(theme::SPACE_HAIRLINE);
-    if let Some(color) = tag_color {
-        header = header
-            .push(tag_dot(color, scale))
-            .push(iced::widget::Space::new().width(theme::SPACE_TIGHT * scale));
-    }
-    header = header.push(
-        text(short_label(name).to_string())
-            .size(theme::TEXT_MD * scale)
-            .wrapping(advanced_text::Wrapping::None),
-    );
+    let name_text = text(short_label(name).to_string())
+        .size(theme::TEXT_MD * scale)
+        .wrapping(advanced_text::Wrapping::None);
+    // A colour fills the name field, as in TotalMix; no vertical padding,
+    // so the row keeps the height of its neighbours.
+    header = match tag_color {
+        Some(color) => header.push(
+            container(name_text)
+                .padding([0.0, theme::SPACE_TIGHT * scale])
+                .style(theme::tag_name(color)),
+        ),
+        None => header.push(name_text),
+    };
     // The tag says what kind of channel this is; when the name already
     // starts with it ("ADAT3/4" + "ADAT") it only takes room.
     let label = short_label(name);
@@ -624,7 +627,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     mouse_area(
         container(rows)
-            .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout)))
+            .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
             .padding([theme::SPACE_SM * p.scale, theme::SPACE_MD * p.scale])
             .width(Length::Fixed(w * p.scale))
             .clip(true),
@@ -1293,7 +1296,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             rows.width(Length::Fill)
                 .align_x(iced::Alignment::Center),
         )
-        .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout)))
+        .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
         // Bottom padding wider than the top three sides — the route
         // trigger (the card's last row) otherwise sat almost flush against
         // the card's own bottom edge, reading as cramped next to the dB

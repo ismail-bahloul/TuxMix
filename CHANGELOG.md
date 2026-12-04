@@ -11,8 +11,9 @@
   channel, and the Control Room's Main cannot be hidden. Hidden strips
   are kept across launches and stored in the Mixer Layout slots with the
   collapsed ones; a slot stored by an older version still loads.
-- GUI: strips can carry a colour tag, a small dot by the name (and over
-  the top of a collapsed strip), picked in the same Channel Layout dialog.
+- GUI: strips can carry a colour, picked in the same Channel Layout
+  dialog. As in TotalMix it tints the whole strip and fills its name field
+  (a collapsed strip shows a dot over its top).
   Five tags (violet, magenta, rose, sand, slate) that stay clear of every
   hue the mixer already gives a meaning; kept across launches.
 

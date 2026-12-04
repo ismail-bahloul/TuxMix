@@ -247,6 +247,19 @@ pub fn tag_dot(color: Color, ring: bool) -> impl Fn(&iced::Theme) -> container::
     }
 }
 
+/// A strip's name on its colour, as TotalMix fills the name field.
+pub fn tag_name(color: Color) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color)),
+        text_color: Some(BG_DEEP),
+        border: Border {
+            radius: RADIUS_SM.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
 /// The "no tag" swatch: an empty ring, filled light when chosen.
 pub fn tag_none(chosen: bool) -> impl Fn(&iced::Theme) -> container::Style {
     move |_| container::Style {
@@ -308,14 +321,20 @@ pub(crate) fn blend(base: Color, tint: Color, amount: f32) -> Color {
 /// (`TuxMix::hovered_strip`, driven by `mouse_area::on_enter`/`on_exit` in
 /// `widgets/strip.rs`) rather than read off the widget itself.
 /// `joined` squares the right-hand corners, where an opened panel
-/// (`flyout_panel`) is attached.
+/// (`flyout_panel`) is attached. `tag` is the strip's colour from the
+/// Channel Layout: as in TotalMix, it tints the whole card and its border.
 pub fn strip_panel(
     selected: bool,
     hovered: bool,
     joined: bool,
+    tag: Option<Color>,
 ) -> impl Fn(&iced::Theme) -> container::Style {
     move |theme| {
         let mut base = panel(theme);
+        if let Some(tag) = tag {
+            base.background = Some(Background::Color(blend(SURFACE, tag, 0.16)));
+            base.border.color = blend(BORDER, tag, 0.7);
+        }
         if joined {
             base.border.radius = iced::border::Radius::new(0.0).left(RADIUS_MD);
         }

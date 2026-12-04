@@ -5093,7 +5093,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                     .padding([theme::SPACE_HAIRLINE * scale, theme::SPACE_TIGHT * scale])
                     .style(move |t: &iced::Theme| {
                         if focused {
-                            theme::strip_panel(true, false, false)(t)
+                            theme::strip_panel(true, false, false, None)(t)
                         } else {
                             container::Style::default()
                         }
