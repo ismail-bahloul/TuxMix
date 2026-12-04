@@ -4256,7 +4256,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::SetStripHidden(cid, hide) => {
-            if hide {
+            if hide && is_control_room_main(state, cid) {
+                // The Main lives in the Control Room, which never hides.
+            } else if hide {
                 state.hidden.insert(cid);
             } else {
                 state.hidden.remove(&cid);
@@ -5448,6 +5450,11 @@ fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
         ),
         ChannelId::Output(i) => (state.device.output_linked(i / 2), ChannelId::Output(i + 1)),
     };
+    // The Control Room's Main goes by that name, as in the Mixer, unless
+    // the user named it.
+    if linked && is_control_room_main(state, cid) && user_label(state, cid).is_none() {
+        return "Main".to_string();
+    }
     let left = name(cid);
     let full = if linked {
         pair_bus_label(&left, &name(right))
@@ -5458,7 +5465,9 @@ fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
 }
 
 /// The strips the Mixer can show for each section, hidden ones included,
-/// in its order: one per linked pair, both channels of a split one.
+/// in its order: one per linked pair, both channels of a split one. The
+/// Control Room's Main is listed with the outputs, as in TotalMix, so it
+/// can take a colour too.
 fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
     let d = &state.device;
     [
@@ -5484,10 +5493,7 @@ fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
                 d.outputs().len() / 2,
                 |p| d.output_linked(p),
                 ChannelId::Output,
-            )
-            .into_iter()
-            .filter(|&c| !is_control_room_main(state, c))
-            .collect(),
+            ),
         ),
     ]
 }
@@ -5685,7 +5691,7 @@ pub(crate) fn channel_hidden(state: &TuxMix, cid: ChannelId) -> bool {
 }
 
 /// Whether output `cid` is drawn as the Control Room's Main strip, which
-/// the Channel Layout leaves out: like TotalMix's, it cannot be hidden.
+/// cannot be hidden (the Channel Layout greys its box out).
 fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
     let ChannelId::Output(o) = cid else {
         return false;
@@ -5761,17 +5767,28 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 }),
         );
         for cid in cids {
-            let hidden = state.hidden.contains(&cid);
+            // The Main cannot be hidden: its box is there, greyed out.
+            let main = is_control_room_main(state, cid);
+            let hidden = state.hidden.contains(&cid) && !main;
             let d = 12.0 * scale;
             let hide = hint(
                 button(
-                    container(iced::widget::Space::new().width(d).height(d))
-                        .style(theme::hide_box(hidden)),
+                    container(iced::widget::Space::new().width(d).height(d)).style(
+                        move |t: &iced::Theme| {
+                            if main {
+                                theme::hide_box_off(t)
+                            } else {
+                                theme::hide_box(hidden)(t)
+                            }
+                        },
+                    ),
                 )
                 .padding(theme::SPACE_TIGHT * scale)
                 .style(theme::ghost_button)
-                .on_press(Message::SetStripHidden(cid, !hidden)),
-                if hidden {
+                .on_press_maybe((!main).then_some(Message::SetStripHidden(cid, !hidden))),
+                if main {
+                    "the Main output always shows"
+                } else if hidden {
                     "show in the Mixer and Matrix"
                 } else {
                     "hide from the Mixer and Matrix"
@@ -10726,12 +10743,25 @@ mod tests {
             !before.contains(&ChannelId::Playback(1)),
             "a linked pair is one strip"
         );
-        let main = super::main_pair(&state).expect("the mock has a Main pair");
-        let outputs = &super::layout_sections(&state)[2].1;
-        assert!(
-            !outputs.contains(&ChannelId::Output(main * 2)),
-            "the Main stays"
+    }
+
+    /// As in TotalMix, the Main is in the Channel Layout's outputs under
+    /// that name, takes a colour, and cannot be hidden.
+    #[test]
+    fn the_main_takes_a_colour_but_never_hides() {
+        let mut state = new(true, None, None);
+        let main =
+            ChannelId::Output(super::main_pair(&state).expect("the mock has a Main pair") * 2);
+        assert!(super::layout_sections(&state)[2].1.contains(&main));
+        assert_eq!(super::strip_display_name(&state, main), "Main");
+        let _ = update(&mut state, Message::SetStripColor(main, Some(2)));
+        assert_eq!(
+            super::strip_tag_color(&state, main),
+            Some(theme::STRIP_TAGS[2].1)
         );
+        let _ = update(&mut state, Message::SetStripHidden(main, true));
+        assert!(!state.hidden.contains(&main));
+        assert!(!super::channel_hidden(&state, main));
     }
 
     #[test]
