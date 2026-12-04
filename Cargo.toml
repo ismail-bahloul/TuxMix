@@ -6,6 +6,7 @@ members = [
     "tuxmix-gui",
     "tuxmix-usb",
     "tuxmix-sys",
+    "tuxmix-remote",
 ]
 
 # The GUI is a retained-mode view rebuilt on every interaction: unoptimized

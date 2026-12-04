@@ -804,6 +804,10 @@ pub enum Message {
     SetAutostart(bool),
     /// Hold a CPU latency request while the card plays (`cpu_awake`).
     SetKeepCpuAwake(bool),
+    /// Turns the TotalMix Remote server on or off (`remote`).
+    SetRemoteServer(bool),
+    /// Services the TotalMix Remote server, every `remote::TICK` while on.
+    RemoteTick,
 
     Mute(ChannelId, bool),
     Solo(ChannelId, bool),
@@ -1213,6 +1217,12 @@ pub struct TuxMix {
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
     pub cpu_awake_error: Option<String>,
+    /// The option: serve TotalMix Remote clients (saved in the prefs).
+    pub remote_enabled: bool,
+    /// The running server, see `remote`.
+    pub remote: Option<tuxmix_remote::Server>,
+    /// Why the server could not start, shown under the option.
+    pub remote_error: Option<String>,
     /// The first launch has no saved zoom: pick one from the monitor.
     pub initial_zoom_pending: bool,
     /// The sidebar was folded by a narrow window (not by the user), so it
@@ -1676,6 +1686,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_cpu_awake: false,
         cpu_awake: None,
         cpu_awake_error: None,
+        remote_enabled: false,
+        remote: None,
+        remote_error: None,
         initial_zoom_pending: false,
         auto_folded: false,
         window_width: 1280.0,
@@ -1811,6 +1824,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
+        remote_server: state.remote_enabled.then_some(true),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1862,6 +1876,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
+    state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.engine_force_rate = prefs.engine_force_rate.unwrap_or(0);
     state.engine_force_quantum = prefs.engine_force_quantum.unwrap_or(0);
     if let Some(fx) = prefs.host_fx {
@@ -1936,6 +1951,58 @@ fn sync_cpu_awake(state: &mut TuxMix) {
     }
 }
 
+/// Starts or stops the TotalMix Remote server to match the option. A
+/// failure (the port is taken, by TotalMix FX in a VM for one) is kept for
+/// the settings panel and the option stays on, to retry at the next launch.
+pub fn restore_remote(state: &mut TuxMix) {
+    if !state.remote_enabled {
+        state.remote = None;
+        state.remote_error = None;
+        return;
+    }
+    if state.remote.is_some() {
+        return;
+    }
+    match crate::remote::start(state.device.model_name()) {
+        Ok(server) => {
+            log::info!(
+                "TotalMix Remote server on port {}",
+                tuxmix_remote::DEFAULT_PORT
+            );
+            state.remote = Some(server);
+            state.remote_error = None;
+        }
+        Err(e) => {
+            log::warn!("TotalMix Remote server did not start: {e}");
+            state.remote_error = Some(e.to_string());
+        }
+    }
+}
+
+/// Applies what TotalMix Remote clients set, then publishes the mixer as
+/// it now stands. A client's write goes through the same message as the
+/// matching click or OSC command.
+fn remote_tick(state: &mut TuxMix) -> Task<Message> {
+    let Some(server) = &state.remote else {
+        return Task::none();
+    };
+    let sets = server.take_sets();
+    let main = state.device.profile().main_pair;
+    let mut tasks = Vec::new();
+    for record in sets {
+        let Some(cmd) = tuxmix_remote::mixer::command(&record, main) else {
+            continue;
+        };
+        if let Some(msg) = crate::remote::message(cmd, &state.device) {
+            tasks.push(update(state, msg));
+        }
+    }
+    if let Some(server) = &state.remote {
+        server.publish(&tuxmix_remote::mixer::state_records(&state.device));
+    }
+    Task::batch(tasks)
+}
+
 /// Writes the preferences if something changed (and a path is set).
 fn flush_prefs(state: &mut TuxMix) {
     if !state.prefs_dirty {
@@ -1965,6 +2032,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ZoomReset
             | Message::SetKeepInTray(_)
             | Message::SetKeepCpuAwake(_)
+            | Message::SetRemoteServer(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
@@ -2479,6 +2547,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::WindowClosed(_)
             | Message::Tray(_)
             | Message::SetKeepInTray(_)
+            | Message::SetRemoteServer(_)
+            | Message::RemoteTick
             | Message::SetAutostart(_)
             | Message::SetKeepCpuAwake(_)
             | Message::RangeCleared(_)
@@ -2764,6 +2834,18 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             // OSC clients want the raw peaks, not the smoothed meter
             // animation. Only build the clone when the bridge is on.
+            if let Some(server) = &state.remote {
+                let (i, p, o) = (
+                    state.device.inputs().len(),
+                    state.device.playbacks().len(),
+                    state.device.outputs().len(),
+                );
+                server.set_meters(
+                    &crate::remote::bank(&in_levels, i),
+                    &crate::remote::bank(&pb_levels, p),
+                    &crate::remote::bank(&out_levels, o),
+                );
+            }
             if state.osc_tx.is_some() {
                 notify_osc(
                     state,
@@ -2871,6 +2953,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.keep_cpu_awake = on;
             sync_cpu_awake(state);
         }
+        Message::SetRemoteServer(on) => {
+            state.remote_enabled = on;
+            restore_remote(state);
+        }
+        Message::RemoteTick => return remote_tick(state),
         Message::SetAutostart(on) => match crate::tray::set_autostart(on) {
             Ok(()) => state.autostart = crate::tray::autostart_enabled(),
             Err(e) => log::warn!("Could not change the autostart entry: {e}"),
@@ -4085,6 +4172,9 @@ pub fn subscription(state: &TuxMix) -> Subscription<Message> {
     }
     // The notification-area icon and second launches, see `tray`.
     subs.push(crate::tray::subscription().map(Message::Tray));
+    if state.remote.is_some() {
+        subs.push(iced::time::every(crate::remote::TICK).map(|_| Message::RemoteTick));
+    }
     // Only running when `--osc` was passed — see `osc.rs`.
     if let Some(config) = &state.osc_config {
         subs.push(Subscription::run_with(*config, osc::worker));
@@ -4863,6 +4953,38 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
     let mut body = column![header, background]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
+    let mut remote = column![row![
+        text("TOTALMIX REMOTE")
+            .color(theme::TEXT_SEC)
+            .size(theme::TEXT_MICRO * scale),
+        iced::widget::rule::horizontal(1),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .align_y(iced::Alignment::Center)]
+    .spacing(theme::SPACE_SM * scale);
+    remote = remote.push(toggle(
+        "Let TotalMix Remote control this mixer",
+        state.remote_enabled,
+        Message::SetRemoteServer(!state.remote_enabled),
+    ));
+    let port = tuxmix_remote::DEFAULT_PORT;
+    let note = match (&state.remote, &state.remote_error) {
+        (_, Some(e)) => format!("Could not open port {port}: {e}."),
+        (Some(server), _) => match server.live_clients() {
+            0 => format!(
+                "Listening on port {port}, as \"{}\".",
+                crate::remote::device_name(state.device.model_name())
+            ),
+            1 => "1 client connected.".to_string(),
+            n => format!("{n} clients connected."),
+        },
+        (None, None) => format!("Off. Any computer on the network can connect on port {port}."),
+    };
+    remote = remote.push(
+        text(note)
+            .color(theme::TEXT_SEC)
+            .size(theme::TEXT_XS * scale),
+    );
     // Only the kernel driver path knows when the card plays.
     if state.device.rate_follows_sound_server() {
         let mut audio = column![row![
@@ -4890,6 +5012,7 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
         );
         body = body.push(audio);
     }
+    body = body.push(remote);
     popover(state, body.into(), Message::ToggleSettings)
 }
 

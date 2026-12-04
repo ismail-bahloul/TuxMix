@@ -52,6 +52,8 @@ pub struct Prefs {
     /// Hold a CPU latency request while the card plays. Only an opt-in is
     /// written.
     pub keep_cpu_awake: Option<bool>,
+    /// Serve TotalMix Remote clients. Only an opt-in is written.
+    pub remote_server: Option<bool>,
     pub engine_force_quantum: Option<u32>,
     /// The reverb and echo of the FX panel.
     pub host_fx: Option<tuxmix_core::host_fx::HostFx>,
@@ -118,6 +120,7 @@ mod tests {
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
             keep_cpu_awake: Some(true),
+            remote_server: Some(true),
             engine_force_quantum: Some(128),
             host_fx: Some({
                 let mut fx = tuxmix_core::host_fx::HostFx::default();
