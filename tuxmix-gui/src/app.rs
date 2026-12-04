@@ -5080,18 +5080,15 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let mut list = column![].spacing(theme::SPACE_HAIRLINE * scale);
     for (title, cids) in layout_sections(state) {
         list = list.push(
-            row![
-                caption(title),
-                iced::widget::rule::horizontal(1),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center)
-            .padding(iced::Padding {
-                top: theme::SPACE_LG * scale,
-                bottom: theme::SPACE_TIGHT * scale,
-                left: theme::SPACE_SM * scale,
-                right: 0.0,
-            }),
+            row![caption(title), iced::widget::rule::horizontal(1),]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .padding(iced::Padding {
+                    top: theme::SPACE_LG * scale,
+                    bottom: theme::SPACE_TIGHT * scale,
+                    left: theme::SPACE_SM * scale,
+                    right: 0.0,
+                }),
         );
         for cid in cids {
             let hidden = state.hidden.contains(&cid);
@@ -5104,7 +5101,11 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 .padding(theme::SPACE_TIGHT * scale)
                 .style(theme::ghost_button)
                 .on_press(Message::SetStripHidden(cid, !hidden)),
-                if hidden { "show in the Mixer and Matrix" } else { "hide from the Mixer and Matrix" },
+                if hidden {
+                    "show in the Mixer and Matrix"
+                } else {
+                    "hide from the Mixer and Matrix"
+                },
                 scale,
             );
             let name_color = match (hidden, strip_tag_color(state, cid)) {
