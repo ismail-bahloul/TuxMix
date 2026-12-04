@@ -12,6 +12,11 @@
   in TotalMix; it is kept across launches, and TotalMix Remote clients see
   the new Main.
 
+### Changed
+- GUI: the Channel Layout lists the Control Room's Main with the outputs,
+  as TotalMix does, so it can take a colour too. Its hide box stays off:
+  the Main always shows.
+
 ## 0.3.13 (2026-12-04)
 
 ### Added

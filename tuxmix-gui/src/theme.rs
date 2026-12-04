@@ -261,6 +261,19 @@ pub fn hide_box(checked: bool) -> impl Fn(&iced::Theme) -> container::Style {
     }
 }
 
+/// The hide box of a strip that cannot be hidden (the Control Room's
+/// Main): only a faint outline.
+pub fn hide_box_off(_: &iced::Theme) -> container::Style {
+    container::Style {
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 /// The Channel Layout row of the strip it was opened on.
 pub fn layout_row_focus(_theme: &iced::Theme) -> container::Style {
     container::Style {
