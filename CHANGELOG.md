@@ -11,6 +11,10 @@
   channel, and the Control Room's Main cannot be hidden. Hidden strips
   are kept across launches and stored in the Mixer Layout slots with the
   collapsed ones; a slot stored by an older version still loads.
+- GUI: right-click on a strip opens its menu where you clicked, as in
+  TotalMix: Channel layout, and for an input or playback strip, clear its
+  mix (out of every submix, one undo step), copy it, and paste it on
+  another strip of the same kind.
 - GUI: strips can carry a colour, picked in the same Channel Layout
   dialog. As in TotalMix it tints the whole strip and its name (a collapsed
   strip shows a dot over its top). The dialog is a table like TotalMix's:
