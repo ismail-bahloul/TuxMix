@@ -3862,6 +3862,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tuxmix-core",
+ "tuxmix-remote",
+]
+
+[[package]]
+name = "tuxmix-remote"
+version = "0.3.12"
+dependencies = [
+ "tuxmix-core",
 ]
 
 [[package]]

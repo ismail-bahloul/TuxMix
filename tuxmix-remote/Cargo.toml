@@ -1,0 +1,11 @@
+[package]
+name = "tuxmix-remote"
+version = "0.3.12"
+edition = "2021"
+description = "A TotalMix Remote server for TuxMix: lets RME's TotalMix Remote app drive the mixer"
+license = "GPL-3.0-or-later"
+
+# The protocol layer is the standard library only (HTTP and UDP on one
+# port); the mixer mapping reads TuxMix's device model.
+[dependencies]
+tuxmix-core = { path = "../tuxmix-core", default-features = false }

@@ -10,6 +10,19 @@
   udev rule now grants the seated user that device.
 - The WirePlumber rules advertise the nine rates the card runs instead of
   a 32-192 kHz range, so applications only offer real rates.
+- TotalMix Remote: RME's TotalMix Remote app can drive TuxMix over the
+  network (TuxMix settings, off by default; port 7009, TCP and UDP). The
+  client sees the unit as TotalMix FX shows it ("Babyface Pro (1)"), with
+  its faders, pans, mutes, solos, stereo links, preamp switches, output
+  faders, Dim, Mono and meters; what it changes goes through the same path
+  as a click in TuxMix. Checked with TotalMix Remote 1.43 for Windows
+  against a Babyface Pro FS: the layout, the Main output, the rate, the
+  meters, a playback fader, and from the client mute, solo, stereo link,
+  phase, PAD, 48V, Dim, Mono and preamp gain, each reaching the card; a
+  gain changed on the card by another mixer shows up in the client. EQ,
+  dynamics, snapshots and channel names are not served yet. A firewall must let the client reach port 7009, and a
+  client that cannot resolve the computer's name may never connect: give
+  it the address in its hosts file.
 
 ### Fixed
 - A linked stereo pair moved by another mixer (alsamixer, QasMixer, the
