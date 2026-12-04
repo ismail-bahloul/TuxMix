@@ -671,7 +671,48 @@ fn fit_scale(zoom: f32, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mono_sides, shown_gain, RowSource};
+    use super::{
+        input_row_groups, mono_sides, playback_row_groups, shown_gain, shown_output_pairs,
+        shown_rows, RowSource,
+    };
+    use crate::app::{new, update, Message};
+    use tuxmix_core::{ChannelId, RmeDevice};
+
+    /// A hidden strip takes its channels out of the Matrix: both rows of a
+    /// linked pair, and an output pair's two columns; the Main stays.
+    #[test]
+    fn hidden_channels_leave_the_matrix() {
+        let mut state = new(true, None, None);
+        let pairs = state.device.outputs().len() / 2;
+        let (rows, groups) = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(shown_output_pairs(&state).len(), pairs);
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Playback(0), true),
+        );
+        let after = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(
+            after,
+            (rows - 2, groups - 1),
+            "a linked pair hides both rows"
+        );
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Output(0), true),
+        );
+        assert!(!shown_output_pairs(&state).contains(&0));
+        assert_eq!(shown_output_pairs(&state).len(), pairs - 1);
+
+        // The Main pair never hides, even when it is in the set.
+        let main = state.device.profile().main_pair.expect("a Main pair");
+        state.hidden.insert(ChannelId::Output(main * 2));
+        assert!(shown_output_pairs(&state).contains(&main));
+
+        let (in_rows, _) = shown_rows(&state, &input_row_groups(&state), ChannelId::Input);
+        assert_eq!(in_rows, state.device.inputs().len(), "inputs untouched");
+    }
 
     #[test]
     fn a_stereo_source_reaches_only_its_own_side() {

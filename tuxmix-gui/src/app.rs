@@ -9774,6 +9774,26 @@ mod tests {
         assert_eq!(super::strip_tag_color(&fresh, cid), None, "off the palette");
     }
 
+    /// A right-click opens the Channel Layout on the strip, and the right
+    /// side of a linked pair is the pair's strip.
+    #[test]
+    fn a_right_click_opens_the_channel_layout_on_the_strip() {
+        let mut state = new(true, None, None);
+        assert!(state.device.playback_linked(0));
+        let _ = update(
+            &mut state,
+            Message::OpenChannelLayout(ChannelId::Playback(1)),
+        );
+        assert!(state.show_channel_layout);
+        assert_eq!(state.channel_layout_focus, Some(ChannelId::Playback(0)));
+        assert!(!is_undoable(&Message::OpenChannelLayout(
+            ChannelId::Playback(1)
+        )));
+        let _ = update(&mut state, Message::ToggleChannelLayout);
+        assert!(!state.show_channel_layout);
+        assert_eq!(state.channel_layout_focus, None);
+    }
+
     #[test]
     fn escape_closes_the_channel_layout() {
         let mut state = new(true, None, None);
