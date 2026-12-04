@@ -5049,6 +5049,11 @@ fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
 /// Quick view keeps every channel) and its colour tag.
 fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
+    // Every line of the card shares one left and one right edge: the rows'
+    // own inset, plus the room kept for the scrollbar on the right. A
+    // button's text sits its padding further in, so it gives that back.
+    let inset = theme::SPACE_SM * scale;
+    let right = inset + theme::SPACE_LG * scale;
     let header = row![
         text("Channel layout")
             .color(theme::TEXT_PRIMARY)
@@ -5059,11 +5064,17 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
             .style(theme::ghost_button)
             .on_press(Message::ToggleChannelLayout),
     ]
-    .align_y(iced::Alignment::Center);
+    .align_y(iced::Alignment::Center)
+    .padding(iced::Padding {
+        left: inset,
+        right: right - theme::SPACE_MD * scale,
+        ..iced::Padding::ZERO
+    });
     // Three columns, as in TotalMix's dialog: the channel, its hide box
     // and its colour. Fixed widths for the last two keep every row aligned.
     const HIDE_W: f32 = 36.0;
-    const COLOUR_W: f32 = 96.0;
+    // Six swatches of 12 + 2 px padding, 1 px apart.
+    const COLOUR_W: f32 = 6.0 * 14.0 + 5.0;
     let caption = |label: &'static str| {
         text(label)
             .color(theme::TEXT_SEC)
@@ -5074,9 +5085,19 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
         container(caption("HIDE"))
             .width(Length::Fixed(HIDE_W * scale))
             .center_x(Length::Fixed(HIDE_W * scale)),
-        container(caption("COLOUR")).width(Length::Fixed(COLOUR_W * scale)),
+        // In from the swatch button's padding, over the first ring.
+        container(caption("COLOUR"))
+            .padding(iced::Padding {
+                left: theme::SPACE_HAIRLINE * scale,
+                ..iced::Padding::ZERO
+            })
+            .width(Length::Fixed(COLOUR_W * scale)),
     ]
-    .padding([0.0, theme::SPACE_SM * scale]);
+    .padding(iced::Padding {
+        left: inset,
+        right,
+        ..iced::Padding::ZERO
+    });
     let mut list = column![].spacing(theme::SPACE_HAIRLINE * scale);
     for (title, cids) in layout_sections(state) {
         list = list.push(
@@ -5086,7 +5107,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 .padding(iced::Padding {
                     top: theme::SPACE_LG * scale,
                     bottom: theme::SPACE_TIGHT * scale,
-                    left: theme::SPACE_SM * scale,
+                    left: inset,
                     right: 0.0,
                 }),
         );
@@ -5126,7 +5147,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
             let focused = state.channel_layout_focus == Some(cid);
             list = list.push(
                 container(line)
-                    .padding([theme::SPACE_HAIRLINE * scale, theme::SPACE_SM * scale])
+                    .padding([theme::SPACE_HAIRLINE * scale, inset])
                     .style(move |t: &iced::Theme| {
                         if focused {
                             theme::layout_row_focus(t)
@@ -5154,7 +5175,11 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
         .height(Length::Fixed(420.0 * scale)),
         container(footer)
             .width(Length::Fill)
-            .align_x(iced::Alignment::End),
+            .align_x(iced::Alignment::End)
+            .padding(iced::Padding {
+                right: right - theme::SPACE_SM * scale,
+                ..iced::Padding::ZERO
+            }),
     ]
     .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
