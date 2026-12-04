@@ -659,7 +659,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         r = r.push(hint(
             cell("dim")
                 .style(theme::toggle_button(
-                    state.device.settings().dim,
+                    crate::app::dim_engaged(state),
                     theme::ACCENT,
                 ))
                 .on_press(Message::DimToggle),
