@@ -802,6 +802,8 @@ pub enum Message {
     SetKeepInTray(bool),
     /// "Start with the session" (an autostart entry, hidden in the tray).
     SetAutostart(bool),
+    /// Hold a CPU latency request while the card plays (`cpu_awake`).
+    SetKeepCpuAwake(bool),
 
     Mute(ChannelId, bool),
     Solo(ChannelId, bool),
@@ -1205,6 +1207,12 @@ pub struct TuxMix {
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
+    /// The option: keep the CPUs out of deep idle while the card plays.
+    pub keep_cpu_awake: bool,
+    /// The request held right now, see `sync_cpu_awake`.
+    pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
+    /// Why the last request could not be held, shown under the option.
+    pub cpu_awake_error: Option<String>,
     /// The first launch has no saved zoom: pick one from the monitor.
     pub initial_zoom_pending: bool,
     /// The sidebar was folded by a narrow window (not by the user), so it
@@ -1665,6 +1673,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         notice: stuck_notice(&stuck),
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
+        keep_cpu_awake: false,
+        cpu_awake: None,
+        cpu_awake_error: None,
         initial_zoom_pending: false,
         auto_folded: false,
         window_width: 1280.0,
@@ -1799,6 +1810,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         window_size: state.window_size,
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
+        keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1849,6 +1861,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.show_original_names = prefs.show_original_names;
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
+    state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.engine_force_rate = prefs.engine_force_rate.unwrap_or(0);
     state.engine_force_quantum = prefs.engine_force_quantum.unwrap_or(0);
     if let Some(fx) = prefs.host_fx {
@@ -1888,6 +1901,39 @@ pub fn restore_engine(state: &mut TuxMix) {
     state.engine = pw_clock::read();
     state.card_stream = pw_clock::card_stream(CARD_ID);
     state.driver_floor = pw_clock::driver_period_floor();
+    sync_cpu_awake(state);
+}
+
+/// Holds the CPU latency request while the option is on and the card
+/// plays (`card_stream`, read every few seconds), and releases it as soon
+/// as either stops. The simulation never touches the machine. A failed
+/// open is retried on the next read, and logged once.
+fn sync_cpu_awake(state: &mut TuxMix) {
+    let want = state.keep_cpu_awake && state.card_stream.is_some() && !state.device.is_mock();
+    if !want {
+        state.cpu_awake = None;
+        if !state.keep_cpu_awake {
+            state.cpu_awake_error = None;
+        }
+        return;
+    }
+    if state.cpu_awake.is_some() {
+        return;
+    }
+    match tuxmix_core::cpu_awake::CpuAwake::hold() {
+        Ok(held) => {
+            log::info!("holding the CPU latency request while the card plays");
+            state.cpu_awake = Some(held);
+            state.cpu_awake_error = None;
+        }
+        Err(e) => {
+            let text = format!("{}: {e}", tuxmix_core::cpu_awake::DEVICE);
+            if state.cpu_awake_error.as_deref() != Some(&text) {
+                log::warn!("could not hold the CPU latency request: {text}");
+            }
+            state.cpu_awake_error = Some(text);
+        }
+    }
 }
 
 /// Writes the preferences if something changed (and a path is set).
@@ -1918,6 +1964,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ZoomOut
             | Message::ZoomReset
             | Message::SetKeepInTray(_)
+            | Message::SetKeepCpuAwake(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
@@ -2433,6 +2480,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Tray(_)
             | Message::SetKeepInTray(_)
             | Message::SetAutostart(_)
+            | Message::SetKeepCpuAwake(_)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -2819,6 +2867,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         },
         Message::SetKeepInTray(on) => state.keep_in_tray = on,
+        Message::SetKeepCpuAwake(on) => {
+            state.keep_cpu_awake = on;
+            sync_cpu_awake(state);
+        }
         Message::SetAutostart(on) => match crate::tray::set_autostart(on) {
             Ok(()) => state.autostart = crate::tray::autostart_enabled(),
             Err(e) => log::warn!("Could not change the autostart entry: {e}"),
@@ -3613,6 +3665,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
                 state.engine = pw_clock::read();
                 state.card_stream = pw_clock::card_stream(CARD_ID);
+                sync_cpu_awake(state);
             }
         }
         Message::EnginePoll => {
@@ -3626,6 +3679,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             if state.device.rate_follows_sound_server() {
                 state.engine = clock;
                 state.card_stream = stream;
+                sync_cpu_awake(state);
             }
         }
         Message::ClipReset(cid, pair) => {
@@ -4806,9 +4860,36 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
         state.autostart,
         Message::SetAutostart(!state.autostart),
     ));
-    let body = column![header, background]
+    let mut body = column![header, background]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
+    // Only the kernel driver path knows when the card plays.
+    if state.device.rate_follows_sound_server() {
+        let mut audio = column![row![
+            text("AUDIO")
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_MICRO * scale),
+            iced::widget::rule::horizontal(1),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)]
+        .spacing(theme::SPACE_SM * scale);
+        audio = audio.push(toggle(
+            "Keep the CPUs awake while the card plays",
+            state.keep_cpu_awake,
+            Message::SetKeepCpuAwake(!state.keep_cpu_awake),
+        ));
+        let note = match &state.cpu_awake_error {
+            Some(e) => format!("Not allowed: {e}. The udev rule shipped with TuxMix grants it."),
+            None => "Fewer dropouts at small buffers, more power use.".to_string(),
+        };
+        audio = audio.push(
+            text(note)
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_XS * scale),
+        );
+        body = body.push(audio);
+    }
     popover(state, body.into(), Message::ToggleSettings)
 }
 
@@ -7519,6 +7600,28 @@ mod tests {
         apply_prefs(&mut state, prefs);
         assert!(!state.keep_in_tray);
         assert!(!is_undoable(&Message::SetKeepInTray(true)));
+    }
+
+    /// The CPU option is off by default, only an opt-in is saved, and the
+    /// simulation never holds the request, even with the card "playing".
+    #[test]
+    fn keep_cpu_awake_is_opt_in_and_the_mock_never_holds_it() {
+        let mut state = new(true, None, None);
+        assert_eq!(prefs_of(&state).keep_cpu_awake, None);
+        state.card_stream = Some(tuxmix_core::pw_clock::CardStream {
+            rate: 48_000,
+            period: 64,
+            buffer: 192,
+        });
+        let _ = update(&mut state, Message::SetKeepCpuAwake(true));
+        assert!(state.keep_cpu_awake);
+        assert!(state.cpu_awake.is_none());
+        let prefs = prefs_of(&state);
+        assert_eq!(prefs.keep_cpu_awake, Some(true));
+        let _ = update(&mut state, Message::SetKeepCpuAwake(false));
+        apply_prefs(&mut state, prefs);
+        assert!(state.keep_cpu_awake);
+        assert!(!is_undoable(&Message::SetKeepCpuAwake(true)));
     }
 
     #[test]

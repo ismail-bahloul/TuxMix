@@ -23,6 +23,7 @@ pub mod babyface_meters;
 pub(crate) mod capture_meter;
 pub mod channel;
 pub(crate) mod curves;
+pub mod cpu_awake;
 pub mod device;
 pub mod eq_presets;
 pub mod host_fx;
