@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+- GUI: "Keep the CPUs awake while the card plays" (TuxMix settings,
+  off by default). While the card streams, TuxMix holds a CPU latency
+  request (`/dev/cpu_dma_latency`, 10 µs), which keeps the cores out of
+  deep idle and cuts dropouts at small buffers, at the cost of power. The
+  udev rule now grants the seated user that device.
+- The WirePlumber rules advertise the nine rates the card runs instead of
+  a 32-192 kHz range, so applications only offer real rates.
+
 ### Fixed
 - A linked stereo pair moved by another mixer (alsamixer, QasMixer, the
   front panel) now updates its fader when only the right side changed.
