@@ -301,7 +301,16 @@ fn eq_slope_from_enum(v: u32) -> u8 {
 /// `encode_volume_pan` is the exact inverse, so round-tripping through
 /// both is lossless (mod integer rounding).
 fn decode_volume_pan(l_raw: i64, r_raw: i64, unity: f32) -> (f32, i8) {
-    pan_join(l_raw as f32 / unity, r_raw as f32 / unity)
+    pan_join(cc_level(l_raw, unity), cc_level(r_raw, unity))
+}
+
+/// A class-compliant level read back from the card, as the model's linear
+/// volume.  The lowest bit is dropped: a stranded crosspoint and every
+/// `Main-Out` read back `value | 1` (see [`cc_even`]), so a control that
+/// holds 0 reads 1, which is -90.3 dB and not off (issue #115).  TuxMix
+/// only writes even values, so nothing it wrote is lost.
+fn cc_level(raw: i64, unity: f32) -> f32 {
+    cc_even(raw) as f32 / unity
 }
 
 /// The raw value of 0 dB on a class-compliant level control.  The kernel's
@@ -317,7 +326,7 @@ fn cc_unity(selem: &Selem) -> f32 {
 
 /// A class-compliant level control's value as the model's linear volume.
 fn cc_volume(selem: &Selem, raw: i64) -> f32 {
-    raw as f32 / cc_unity(selem)
+    cc_level(raw, cc_unity(selem))
 }
 
 /// The raw value of a class-compliant level control that holds the
@@ -858,6 +867,22 @@ impl BabyfacePro {
         Some((l, r))
     }
 
+    /// The re-read test for a linked stereo pair: whether both sides of
+    /// `src` into `output` hold what the model's two strips say.  A linked
+    /// pair is read as one strip from both sides, so it has to be tested on
+    /// both too: testing only the strip's own side skipped the left strip
+    /// when another mixer moved the right side alone, and the fader, which
+    /// shows the left strip, never followed (issue #113).
+    fn pair_matches(&self, src: usize, output: usize, left: (f32, i8), right: (f32, i8)) -> bool {
+        let Some((l, r)) = self.read_stereo_sides(src, output) else {
+            return false;
+        };
+        let side = |ch, (volume, pan): (f32, i8), card| {
+            self.crosspoint_matches(src, ch, false, output, volume, pan, card)
+        };
+        side(SelemChannelId::FrontLeft, left, l) && side(SelemChannelId::FrontRight, right, r)
+    }
+
     /// Reads a crosspoint back as `(volume, pan)`, in whichever
     /// grammar this card speaks. `pan` is meaningful only for the four
     /// true-mono sources; paired sources report 0.
@@ -1136,8 +1161,16 @@ impl BabyfacePro {
                         .map(|(v, p)| (v, p, v))
                 };
                 if let Some((volume, pan, side)) = read {
-                    if resync
-                        && self.crosspoint_matches(
+                    let matches = if balanced {
+                        let (a, b) = (&self.inputs[i & !1], &self.inputs[i | 1]);
+                        self.pair_matches(
+                            src,
+                            out,
+                            (a.volumes[out], a.pans[out]),
+                            (b.volumes[out], b.pans[out]),
+                        )
+                    } else {
+                        self.crosspoint_matches(
                             src,
                             ch,
                             is_mono,
@@ -1146,7 +1179,8 @@ impl BabyfacePro {
                             self.inputs[i].pans[out],
                             side,
                         )
-                    {
+                    };
+                    if resync && matches {
                         continue;
                     }
                     self.inputs[i].volumes[out] = volume;
@@ -1180,8 +1214,16 @@ impl BabyfacePro {
                 } else {
                     (side, 0)
                 };
-                if resync
-                    && self.crosspoint_matches(
+                let matches = if balanced {
+                    let (a, b) = (&self.playbacks[i & !1], &self.playbacks[i | 1]);
+                    self.pair_matches(
+                        src,
+                        out,
+                        (a.volumes[out], a.pans[out]),
+                        (b.volumes[out], b.pans[out]),
+                    )
+                } else {
+                    self.crosspoint_matches(
                         src,
                         ch,
                         false,
@@ -1190,7 +1232,8 @@ impl BabyfacePro {
                         self.playbacks[i].pans[out],
                         side,
                     )
-                {
+                };
+                if resync && matches {
                     continue;
                 }
                 self.playbacks[i].volumes[out] = volume;
@@ -2859,14 +2902,8 @@ impl RmeDevice for BabyfacePro {
                 )))
             }
         };
-        // Same ranges `set_volume` writes: the driver's crosspoints reach
-        // +6 dB (2.0), the class-compliant ones 0 dB.
-        let vol = if self.grammar == ControlGrammar::ClassCompliant {
-            volume.clamp(0.0, 1.0)
-        } else {
-            volume.clamp(0.0, 2.0)
-        };
-        self.write_crosspoint(src, ch, is_mono, output, vol, pan)
+        // Same range `set_volume` writes: both grammars reach +6 dB (2.0).
+        self.write_crosspoint(src, ch, is_mono, output, volume.clamp(0.0, 2.0), pan)
     }
 
     fn restore_auto_scene(&mut self, scene: &Scene) -> Result<(), Error> {
@@ -3249,6 +3286,16 @@ mod tests {
         // What alsamixer's 50 % reads as.
         let (volume, _) = decode_volume_pan(32785, 0, TEST_UNITY);
         assert!((20.0 * volume.log10()).abs() < 0.01);
+    }
+
+    /// Issue #115: a stranded crosspoint holding 0, and a `Main-Out` nobody
+    /// wrote, read back 1.  That is off, not -90.3 dB.
+    #[test]
+    fn a_cc_level_read_back_odd_drops_its_lowest_bit() {
+        assert_eq!(cc_level(1, TEST_UNITY), 0.0);
+        assert_eq!(decode_volume_pan(1, 1, TEST_UNITY), (0.0, 0));
+        assert_eq!(cc_level(32769, TEST_UNITY), 1.0);
+        assert_eq!(cc_level(65536, TEST_UNITY), 2.0);
     }
 
     #[test]
