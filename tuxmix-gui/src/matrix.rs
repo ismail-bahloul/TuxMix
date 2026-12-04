@@ -32,7 +32,7 @@ use iced::{Color, Element, Length};
 
 use tuxmix_core::{ChannelId, ChannelType, RmeDevice};
 
-use crate::app::{out_label, pair_bus_label, short_label, Message, TuxMix};
+use crate::app::{channel_hidden, out_label, pair_bus_label, short_label, Message, TuxMix};
 use crate::theme;
 use crate::widgets::crosspoint::{cell_text, crosspoint, Crosspoint};
 
@@ -250,20 +250,32 @@ fn shown_gain(src: &RowSource, idx: usize, col: usize) -> Option<f32> {
 /// columns show their pan-decoded values and both are interactive,
 /// moving the *same* underlying `volumes[pair]` (this view edits level,
 /// not pan).
+#[allow(clippy::too_many_arguments)]
 fn push_channel_rows<'a>(
     state: &'a TuxMix,
     mut rows: iced::widget::Column<'a, Message>,
     groups: &[RowGroup],
     row_prefix: &'static str,
     cid_of: impl Fn(usize) -> ChannelId,
+    pairs: &[usize],
     scale: f32,
 ) -> iced::widget::Column<'a, Message> {
     let hovered_row = state.matrix_hover.map(|(c, _)| c);
-    for (gi, g) in groups.iter().enumerate() {
-        if gi > 0 {
+    let mut first_group = true;
+    for g in groups {
+        // Hidden channels (Channel Layout) leave the Matrix as they leave
+        // the Mixer, a whole group when none of its rows is left.
+        let shown: Vec<usize> = (0..g.count)
+            .filter(|&local| !channel_hidden(state, cid_of(g.first_idx + local)))
+            .collect();
+        if shown.is_empty() {
+            continue;
+        }
+        if !first_group {
             rows = rows.push(iced::widget::Space::new().height(PAIR_GAP * scale));
         }
-        for local in 0..g.count {
+        first_group = false;
+        for (n, &local) in shown.iter().enumerate() {
             let idx = g.first_idx + local;
             let cid = cid_of(idx);
             let Some(src) = row_source(state, cid) else {
@@ -272,7 +284,7 @@ fn push_channel_rows<'a>(
             let lit = hovered_row == Some(cid);
             let mut r = row![
                 label_cell(
-                    if local == 0 {
+                    if n == 0 {
                         g.label.clone()
                     } else {
                         String::new()
@@ -290,18 +302,17 @@ fn push_channel_rows<'a>(
             ]
             .spacing(theme::SPACE_HAIRLINE);
 
-            for col in 0..src.volumes.len() * 2 {
-                let pair = col / 2;
-                let stored = src.volumes[pair];
-                r = r.push(match shown_gain(&src, idx, col) {
-                    Some(shown) => cell(
-                        state, cid, pair, col, stored, shown, true, src.muted, src.phase, scale,
-                    ),
-                    None => cell(state, cid, pair, col, 0.0, 0.0, false, false, false, scale),
-                });
-                if col % 2 == 1 {
-                    r = r.push(pair_gap(scale));
+            for &pair in pairs.iter().filter(|&&p| p < src.volumes.len()) {
+                for col in [pair * 2, pair * 2 + 1] {
+                    let stored = src.volumes[pair];
+                    r = r.push(match shown_gain(&src, idx, col) {
+                        Some(shown) => cell(
+                            state, cid, pair, col, stored, shown, true, src.muted, src.phase, scale,
+                        ),
+                        None => cell(state, cid, pair, col, 0.0, 0.0, false, false, false, scale),
+                    });
                 }
+                r = r.push(pair_gap(scale));
             }
             rows = rows.push(r);
         }
@@ -407,15 +418,16 @@ pub fn view(state: &TuxMix) -> Element<'_, Message> {
 /// The whole grid for a panel of `size` (see the frozen-panes note below
 /// for why the size matters).
 fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
-    let n_outputs = state.device.outputs().len();
-    let n_inputs = state.device.inputs().len();
-    let n_playbacks = state.device.playbacks().len();
-    let group_gaps = input_row_groups(state).len().saturating_sub(1)
-        + playback_row_groups(state).len().saturating_sub(1);
+    let pairs = shown_output_pairs(state);
+    let n_outputs = pairs.len() * 2;
+    let input_groups = input_row_groups(state);
+    let playback_groups = playback_row_groups(state);
+    let (in_rows, in_groups) = shown_rows(state, &input_groups, ChannelId::Input);
+    let (pb_rows, pb_groups) = shown_rows(state, &playback_groups, ChannelId::Playback);
     let dims = GridDims {
         n_outputs,
-        n_rows: n_inputs + n_playbacks,
-        group_gaps,
+        n_rows: in_rows + pb_rows,
+        group_gaps: in_groups.saturating_sub(1) + pb_groups.saturating_sub(1),
     };
     let pad = theme::SPACE_LG;
     let scale = fit_scale(state.ui_scale, &dims, size, pad);
@@ -428,16 +440,16 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for out in 0..n_outputs {
-        header = header.push(header_cell(
-            format!("Out {}", out + 1),
-            out / 2 == state.sel_out || hovered_col == Some(out),
-            CELL_W,
-            scale,
-        ));
-        if out % 2 == 1 {
-            header = header.push(pair_gap(scale));
+    for &pair in &pairs {
+        for out in [pair * 2, pair * 2 + 1] {
+            header = header.push(header_cell(
+                format!("Out {}", out + 1),
+                out / 2 == state.sel_out || hovered_col == Some(out),
+                CELL_W,
+                scale,
+            ));
         }
+        header = header.push(pair_gap(scale));
     }
 
     let mut sources =
@@ -445,9 +457,10 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     sources = push_channel_rows(
         state,
         sources,
-        &input_row_groups(state),
+        &input_groups,
         "In",
         ChannelId::Input,
+        &pairs,
         scale,
     );
     sources = sources.push(iced::widget::Space::new().height(PAIR_GAP * scale));
@@ -455,9 +468,10 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     sources = push_channel_rows(
         state,
         sources,
-        &playback_row_groups(state),
+        &playback_groups,
         "Pb",
         ChannelId::Playback,
+        &pairs,
         scale,
     );
 
@@ -478,22 +492,26 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for (idx, out) in state.device.outputs()[..n_outputs].iter().enumerate() {
-        out_row = out_row.push(cell(
-            state,
-            ChannelId::Output(idx),
-            0,
-            idx,
-            out.volume,
-            out.volume,
-            true,
-            out.mute,
-            false,
-            scale,
-        ));
-        if idx % 2 == 1 {
-            out_row = out_row.push(pair_gap(scale));
+    let outputs = state.device.outputs();
+    for &pair in &pairs {
+        for idx in [pair * 2, pair * 2 + 1] {
+            let Some(out) = outputs.get(idx) else {
+                continue;
+            };
+            out_row = out_row.push(cell(
+                state,
+                ChannelId::Output(idx),
+                0,
+                idx,
+                out.volume,
+                out.volume,
+                true,
+                out.mute,
+                false,
+                scale,
+            ));
         }
+        out_row = out_row.push(pair_gap(scale));
     }
 
     // ── Column-group footer: each output pair's bus label, one label
@@ -503,7 +521,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for pair in 0..(n_outputs / 2) {
+    for &pair in &pairs {
         let label = crate::app::user_label(state, ChannelId::Output(pair * 2))
             .unwrap_or(out_label(state, pair))
             .to_string();
@@ -564,6 +582,37 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         .into()
 }
 
+/// The output pairs the Matrix shows: all but those whose two channels
+/// are hidden (Channel Layout). A split pair with one hidden channel keeps
+/// both columns, so the grid stays in pairs.
+fn shown_output_pairs(state: &TuxMix) -> Vec<usize> {
+    (0..state.device.outputs().len() / 2)
+        .filter(|&p| {
+            !(channel_hidden(state, ChannelId::Output(p * 2))
+                && channel_hidden(state, ChannelId::Output(p * 2 + 1)))
+        })
+        .collect()
+}
+
+/// How many rows and row-groups of `groups` are left once hidden channels
+/// are taken out.
+fn shown_rows(
+    state: &TuxMix,
+    groups: &[RowGroup],
+    cid_of: impl Fn(usize) -> ChannelId,
+) -> (usize, usize) {
+    let mut rows = 0;
+    let mut shown_groups = 0;
+    for g in groups {
+        let n = (0..g.count)
+            .filter(|&l| !channel_hidden(state, cid_of(g.first_idx + l)))
+            .count();
+        rows += n;
+        shown_groups += usize::from(n > 0);
+    }
+    (rows, shown_groups)
+}
+
 /// What the grid's size depends on, besides the scale.
 struct GridDims {
     n_outputs: usize,
@@ -622,7 +671,48 @@ fn fit_scale(zoom: f32, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mono_sides, shown_gain, RowSource};
+    use super::{
+        input_row_groups, mono_sides, playback_row_groups, shown_gain, shown_output_pairs,
+        shown_rows, RowSource,
+    };
+    use crate::app::{new, update, Message};
+    use tuxmix_core::{ChannelId, RmeDevice};
+
+    /// A hidden strip takes its channels out of the Matrix: both rows of a
+    /// linked pair, and an output pair's two columns; the Main stays.
+    #[test]
+    fn hidden_channels_leave_the_matrix() {
+        let mut state = new(true, None, None);
+        let pairs = state.device.outputs().len() / 2;
+        let (rows, groups) = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(shown_output_pairs(&state).len(), pairs);
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Playback(0), true),
+        );
+        let after = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(
+            after,
+            (rows - 2, groups - 1),
+            "a linked pair hides both rows"
+        );
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Output(0), true),
+        );
+        assert!(!shown_output_pairs(&state).contains(&0));
+        assert_eq!(shown_output_pairs(&state).len(), pairs - 1);
+
+        // The Main pair never hides, even when it is in the set.
+        let main = state.device.profile().main_pair.expect("a Main pair");
+        state.hidden.insert(ChannelId::Output(main * 2));
+        assert!(shown_output_pairs(&state).contains(&main));
+
+        let (in_rows, _) = shown_rows(&state, &input_row_groups(&state), ChannelId::Input);
+        assert_eq!(in_rows, state.device.inputs().len(), "inputs untouched");
+    }
 
     #[test]
     fn a_stereo_source_reaches_only_its_own_side() {

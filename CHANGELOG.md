@@ -23,6 +23,26 @@
   dynamics, snapshots and channel names are not served yet. A firewall must let the client reach port 7009, and a
   client that cannot resolve the computer's name may never connect: give
   it the address in its hosts file.
+- GUI: strips can be hidden from the Mixer, like TotalMix's Channel
+  Layout. "channels" in the Mixer Layout panel, or a right-click on a
+  strip, opens a list of every strip with a shown/hidden switch and a
+  "show all". As TotalMix's "Hide Channel in Mixer/Matrix", a hidden
+  channel leaves the Mixer and the Matrix; the Quick view keeps every
+  channel, and the Control Room's Main cannot be hidden. Hidden strips
+  are kept across launches and stored in the Mixer Layout slots with the
+  collapsed ones; a slot stored by an older version still loads.
+- GUI: right-click on a strip opens its menu where you clicked, as in
+  TotalMix. Inputs and playback: clear the strip's mix (out of every
+  submix), copy it, paste it on another input or playback strip, and paste
+  an input's EQ and low cut on another input. Outputs: clear the submix,
+  copy it, paste it on another output, or mirror it there (the output
+  then follows that submix until "Remove mirror"; kept across launches).
+- GUI: strips can carry a colour, picked in the same Channel Layout
+  dialog. As in TotalMix it tints the whole strip and its name (a collapsed
+  strip shows a dot over its top). The dialog is a table like TotalMix's:
+  channel, hide box, colour.
+  Five tags (violet, magenta, rose, sand, slate) that stay clear of every
+  hue the mixer already gives a meaning; kept across launches.
 
 ### Fixed
 - A linked stereo pair moved by another mixer (alsamixer, QasMixer, the
@@ -32,6 +52,8 @@
 - Class compliant mode: a level that reads back as 1 (a crosspoint the
   kernel bug has stranded, or a `Main-Out` nothing wrote since the module
   loaded) shows as off instead of -90.3 dB (#115).
+- GUI: a notice or an opened panel no longer scrolls the mixer back to
+  the top.
 
 ## 0.3.12 (2026-12-01)
 
