@@ -1020,12 +1020,22 @@ pub enum Message {
     /// A right-click on a strip, as in TotalMix: opens its menu there.
     OpenStripMenu(ChannelId),
     CloseStripMenu,
-    /// Takes the strip out of every submix (TotalMix's "Clear Input Mix").
+    /// An input or playback strip: takes it out of every submix
+    /// (TotalMix's "Clear Input Mix"). An output: empties its submix.
     ClearMix(ChannelId),
-    /// Keeps the strip's sends to every submix, to paste on another strip.
+    /// Keeps the strip's mix to paste somewhere else: an input or playback
+    /// strip's sends to every submix (and an input's EQ), or an output's
+    /// submix.
     CopyMix(ChannelId),
-    /// Gives the strip the sends copied with `CopyMix`.
+    /// Pastes what `CopyMix` kept on the strip: sends on an input or
+    /// playback strip, a submix on an output.
     PasteMix(ChannelId),
+    /// Gives an input the EQ and low cut `CopyMix` kept from another one.
+    PasteFx(ChannelId),
+    /// Makes an output's submix follow the copied output's, from now on.
+    MirrorOutput(ChannelId),
+    /// Ends the mirror of an output.
+    RemoveMirror(ChannelId),
     /// Hides (`true`) or shows a strip in the Mixer.
     SetStripHidden(ChannelId, bool),
     /// Shows every hidden strip again.
@@ -1166,9 +1176,12 @@ pub struct TuxMix {
     pub channel_layout_focus: Option<ChannelId>,
     /// The strip whose right-click menu is open.
     pub strip_menu: Option<ChannelId>,
-    /// The sends `CopyMix` kept: the strip they came from, then each of its
-    /// channels' volumes and pans into every submix.
-    pub mix_clipboard: Option<(ChannelId, MixSends)>,
+    /// What `CopyMix` kept.
+    pub mix_clipboard: Option<MixClip>,
+    /// Mirrored outputs, as TotalMix's "Mirror of Output": the submix
+    /// of the key follows the submix of the value. Submix indexes (see
+    /// `output_pair_of`). Saved in the preferences.
+    pub mirrors: HashMap<usize, usize>,
     /// Each strip's colour tag, an index into `theme::STRIP_TAGS`, keyed
     /// like `hidden`. Saved in the preferences.
     pub strip_colors: HashMap<ChannelId, u8>,
@@ -1691,6 +1704,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         channel_layout_focus: None,
         strip_menu: None,
         mix_clipboard: None,
+        mirrors: HashMap::new(),
         strip_colors: HashMap::new(),
         eq_low_cut_memory: HashMap::new(),
         collapse_anim: HashMap::new(),
@@ -1844,6 +1858,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         keep_in_tray: (!state.keep_in_tray).then_some(false),
         hidden: state.hidden.iter().copied().collect(),
         strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
+        mirrors: state.mirrors.iter().map(|(&t, &s)| (t, s)).collect(),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1895,6 +1910,12 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
     state.hidden = prefs.hidden.iter().copied().collect();
+    state.mirrors = prefs
+        .mirrors
+        .iter()
+        .copied()
+        .filter(|(t, s)| t != s)
+        .collect();
     state.strip_colors = prefs
         .strip_colors
         .iter()
@@ -2010,55 +2031,116 @@ fn strip_with_menu<'a>(state: &'a TuxMix, p: strip::StripParams<'a>) -> Element<
     .into()
 }
 
-/// A strip's right-click menu, TotalMix's: the Channel Layout, and for an
-/// input or a playback channel, clearing, copying and pasting its mix.
+/// A strip's right-click menu, as TotalMix's: the Channel Layout, then
+/// clear, copy and paste for its mix, worded per kind of strip as there.
 fn strip_menu(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let cid = strip_of(state, cid);
-    let item = |label: String, message: Option<Message>| {
+    let item = |label: String, message: Message| {
         button(text(label).size(theme::TEXT_XS * scale))
             .width(Length::Fill)
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::ghost_button)
-            .on_press_maybe(message)
+            .on_press(message)
     };
     let name = strip_display_name(state, cid);
     let mut items = column![item(
         "Channel layout".into(),
-        Some(Message::OpenChannelLayout(cid))
-    )];
-    if !matches!(cid, ChannelId::Output(_)) {
-        items = items
-            .push(iced::widget::rule::horizontal(1))
-            .push(item(
-                format!("Clear mix of {name}"),
-                Some(Message::ClearMix(cid)),
-            ))
-            .push(item(
-                format!("Copy mix of {name}"),
-                Some(Message::CopyMix(cid)),
-            ));
-        // Kept to strips of one kind, inputs with inputs and playback
-        // with playback, as the menu's wording says.
-        let from = state
-            .mix_clipboard
-            .as_ref()
-            .map(|(from, _)| *from)
-            .filter(|from| {
-                *from != cid && std::mem::discriminant(from) == std::mem::discriminant(&cid)
-            });
-        if let Some(from) = from {
-            items = items.push(item(
-                format!("Paste mix of {}", strip_display_name(state, from)),
-                Some(Message::PasteMix(cid)),
-            ));
+        Message::OpenChannelLayout(cid)
+    )]
+    .push(iced::widget::rule::horizontal(1));
+    let clip = state.mix_clipboard.as_ref();
+    match cid {
+        ChannelId::Output(o) => {
+            let pair = output_pair_of(state, o);
+            items = items.push(item(format!("Clear submix {name}"), Message::ClearMix(cid)));
+            if let Some(&source) = state.mirrors.get(&pair) {
+                // A mirror only offers to end it: anything else would be
+                // undone by the next sync.
+                let from = output_name_of_pair(state, source);
+                items = items.push(item(
+                    format!("Remove mirror of {from}"),
+                    Message::RemoveMirror(cid),
+                ));
+            } else {
+                items = items.push(item(
+                    format!("Copy/mirror output {name}"),
+                    Message::CopyMix(cid),
+                ));
+                if let Some(MixClip::Submix {
+                    from, pair: source, ..
+                }) = clip
+                {
+                    if *source != pair {
+                        let from = strip_display_name(state, *from);
+                        items = items
+                            .push(item(
+                                format!("Paste submix from {from}"),
+                                Message::PasteMix(cid),
+                            ))
+                            .push(item(
+                                format!("Mirror of output {from}"),
+                                Message::MirrorOutput(cid),
+                            ));
+                    }
+                }
+            }
+        }
+        _ => {
+            let kind = if matches!(cid, ChannelId::Input(_)) {
+                "input"
+            } else {
+                "playback"
+            };
+            items = items
+                .push(item(
+                    format!("Clear {kind} mix {name}"),
+                    Message::ClearMix(cid),
+                ))
+                .push(item(format!("Copy {kind} {name}"), Message::CopyMix(cid)));
+            if let Some(MixClip::Strip { from, fx, .. }) = clip {
+                if *from != cid {
+                    let from_kind = if matches!(from, ChannelId::Input(_)) {
+                        "input"
+                    } else {
+                        "playback"
+                    };
+                    let from_name = strip_display_name(state, *from);
+                    items = items.push(item(
+                        format!("Paste {from_kind} mix {from_name}"),
+                        Message::PasteMix(cid),
+                    ));
+                    // The EQ only goes from an input that has one to an
+                    // input that has one, on a connection that can set it.
+                    let target_has_eq = strip_channels(state, cid)
+                        .iter()
+                        .any(|&c| eq_of(state, c).is_some());
+                    if fx.iter().any(Option::is_some)
+                        && target_has_eq
+                        && state.device.protocol_features()
+                    {
+                        items = items.push(item(
+                            format!("Paste input FX {from_name}"),
+                            Message::PasteFx(cid),
+                        ));
+                    }
+                }
+            }
         }
     }
     container(items.spacing(theme::SPACE_HAIRLINE * scale))
         .padding(theme::SPACE_TIGHT * scale)
-        .width(Length::Fixed(180.0 * scale))
+        .width(Length::Fixed(200.0 * scale))
         .style(theme::dialog)
         .into()
+}
+
+/// The name of the output strip that feeds submix `pair`.
+fn output_name_of_pair(state: &TuxMix, pair: usize) -> String {
+    (0..state.device.outputs().len())
+        .find(|&o| output_pair_of(state, o) == pair)
+        .map(|o| strip_display_name(state, strip_of(state, ChannelId::Output(o))))
+        .unwrap_or_default()
 }
 
 fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip::StripParams<'a> {
@@ -2613,6 +2695,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::OpenStripMenu(_)
             | Message::CloseStripMenu
             | Message::CopyMix(_)
+            | Message::RemoveMirror(_)
     )
 }
 
@@ -2642,6 +2725,7 @@ fn needs_protocol_features(message: &Message) -> bool {
     matches!(
         message,
         Message::TrimChanged(..)
+            | Message::PasteFx(_)
             | Message::TrimReset(_)
             | Message::PhaseChanged(..)
             | Message::LoopbackChanged(..)
@@ -2738,6 +2822,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
             flush_prefs(state);
+            sync_mirrors(state);
             crate::fx_panel::tick(state);
             // Resize coalescing: if the last `Resized` of a drag landed
             // inside the throttle window, flush it here so the width always
@@ -3920,15 +4005,28 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::CloseStripMenu => state.strip_menu = None,
         Message::ClearMix(cid) => {
             state.strip_menu = None;
-            let sends: Vec<_> = strip_channels(state, cid)
-                .into_iter()
-                .map(|c| (c, sends_of(state, c)))
-                .collect();
-            let result = sends.into_iter().try_for_each(|(c, (volumes, _))| {
-                (0..volumes.len())
-                    .filter(|&out| volumes[out] != 0.0)
-                    .try_for_each(|out| state.device.set_volume(c, out, 0.0))
-            });
+            let cid = strip_of(state, cid);
+            let result = match cid {
+                ChannelId::Output(o) => {
+                    let pair = output_pair_of(state, o);
+                    let sends = submix_of(state, pair);
+                    sends
+                        .into_iter()
+                        .filter(|&(_, v, _)| v != 0.0)
+                        .try_for_each(|(c, _, _)| state.device.set_volume(c, pair, 0.0))
+                }
+                _ => {
+                    let sends: Vec<_> = strip_channels(state, cid)
+                        .into_iter()
+                        .map(|c| (c, sends_of(state, c).0))
+                        .collect();
+                    sends.into_iter().try_for_each(|(c, volumes)| {
+                        (0..volumes.len())
+                            .filter(|&out| volumes[out] != 0.0)
+                            .try_for_each(|out| state.device.set_volume(c, out, 0.0))
+                    })
+                }
+            };
             match result {
                 Ok(()) => {
                     let text = format!("Cleared the mix of {}", strip_display_name(state, cid));
@@ -3940,29 +4038,80 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::CopyMix(cid) => {
             state.strip_menu = None;
             let cid = strip_of(state, cid);
-            let sends = strip_channels(state, cid)
-                .into_iter()
-                .map(|c| sends_of(state, c))
-                .collect();
-            state.mix_clipboard = Some((cid, sends));
+            state.mix_clipboard = Some(match cid {
+                ChannelId::Output(o) => {
+                    let pair = output_pair_of(state, o);
+                    MixClip::Submix {
+                        from: cid,
+                        pair,
+                        sends: submix_of(state, pair),
+                    }
+                }
+                _ => {
+                    let channels = strip_channels(state, cid);
+                    MixClip::Strip {
+                        from: cid,
+                        sends: channels.iter().map(|&c| sends_of(state, c)).collect(),
+                        fx: channels.iter().map(|&c| eq_of(state, c)).collect(),
+                    }
+                }
+            });
             let text = format!("Copied the mix of {}", strip_display_name(state, cid));
             state.notice = Some((text, Instant::now()));
         }
         Message::PasteMix(cid) => {
             state.strip_menu = None;
-            if let Some((from, sends)) = state.mix_clipboard.clone() {
-                let result = paste_mix(state, cid, &sends);
-                match result {
-                    Ok(()) => {
-                        let text = format!(
-                            "Pasted the mix of {} on {}",
-                            strip_display_name(state, from),
-                            strip_display_name(state, cid)
-                        );
-                        state.notice = Some((text, Instant::now()));
-                    }
-                    Err(e) => fail(state, "paste_mix", &e),
+            let cid = strip_of(state, cid);
+            let result = match (state.mix_clipboard.clone(), cid) {
+                (
+                    Some(MixClip::Strip { from, sends, .. }),
+                    ChannelId::Input(_) | ChannelId::Playback(_),
+                ) => paste_mix(state, cid, &sends).map(|()| from),
+                (Some(MixClip::Submix { from, sends, .. }), ChannelId::Output(o)) => {
+                    let pair = output_pair_of(state, o);
+                    write_submix(state, pair, &sends).map(|()| from)
                 }
+                _ => return Task::none(),
+            };
+            match result {
+                Ok(from) => {
+                    let text = format!(
+                        "Pasted the mix of {} on {}",
+                        strip_display_name(state, from),
+                        strip_display_name(state, cid)
+                    );
+                    state.notice = Some((text, Instant::now()));
+                }
+                Err(e) => fail(state, "paste_mix", &e),
+            }
+        }
+        Message::PasteFx(cid) => {
+            state.strip_menu = None;
+            if let Some(MixClip::Strip { fx, .. }) = state.mix_clipboard.clone() {
+                if let Err(e) = paste_fx(state, cid, &fx) {
+                    fail(state, "paste_fx", &e);
+                }
+            }
+        }
+        Message::MirrorOutput(cid) => {
+            state.strip_menu = None;
+            if let (Some(MixClip::Submix { pair: source, .. }), ChannelId::Output(o)) =
+                (&state.mix_clipboard, strip_of(state, cid))
+            {
+                let target = output_pair_of(state, o);
+                if *source != target {
+                    state.mirrors.insert(target, *source);
+                    state.prefs_dirty = true;
+                    sync_mirrors(state);
+                }
+            }
+        }
+        Message::RemoveMirror(cid) => {
+            state.strip_menu = None;
+            if let ChannelId::Output(o) = strip_of(state, cid) {
+                let target = output_pair_of(state, o);
+                state.mirrors.remove(&target);
+                state.prefs_dirty = true;
             }
         }
         Message::SetStripHidden(cid, hide) => {
@@ -4356,7 +4505,7 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
         main = main.push(osc_log_panel(state));
     }
     let main = main.width(Length::Fill).height(Length::Fill);
-    let mut base: Element<'_, Message> = row![main, sidebar::sidebar(state)]
+    let base: Element<'_, Message> = row![main, sidebar::sidebar(state)]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -4369,41 +4518,34 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
             .height(Length::Fill)
             .into();
     }
-    if state.show_device_panel {
-        base = stack(vec![base, device_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+    // One layer per overlay, always there, empty while closed: a stack
+    // that grew a layer when a toast or a panel opened changed the widget
+    // tree under the mixer, and iced then lost the mixer's scroll position
+    // (copying a strip's mix sent the view back to the top).
+    fn layer<'a>(open: bool, make: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
+        if open {
+            make()
+        } else {
+            iced::widget::Space::new().into()
+        }
     }
-    if let Some((text, _)) = &state.notice {
-        base = stack(vec![base, notice_toast(text, state.ui_scale)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_settings {
-        base = stack(vec![base, settings_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_channel_layout {
-        base = stack(vec![base, channel_layout_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_about {
+    stack(vec![
+        base,
+        layer(state.show_device_panel, || device_panel(state)),
+        match &state.notice {
+            Some((text, _)) => notice_toast(text, state.ui_scale),
+            None => iced::widget::Space::new().into(),
+        },
+        layer(state.show_settings, || settings_panel(state)),
+        layer(state.show_channel_layout, || channel_layout_panel(state)),
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
         // `about::about_modal`).
-        stack(vec![base, about::about_modal(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        base
-    }
+        layer(state.show_about, || about::about_modal(state)),
+    ])
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// Shown under the top bar while the device is gone. The sidebar chip
@@ -5149,6 +5291,108 @@ fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
 /// which its one strip stands for, or `cid` itself.
 /// Each channel of a strip: its volumes and pans into every submix.
 pub type MixSends = Vec<(Vec<f32>, Vec<i8>)>;
+
+/// What the strip menu's "Copy" kept.
+#[derive(Debug, Clone)]
+pub enum MixClip {
+    /// An input or playback strip: each of its channels' sends, and its EQ
+    /// (inputs that have one).
+    Strip {
+        from: ChannelId,
+        sends: MixSends,
+        fx: Vec<Option<tuxmix_core::channel::InputEq>>,
+    },
+    /// An output: what every input and playback channel sends into its
+    /// submix, as (channel, volume, pan).
+    Submix {
+        from: ChannelId,
+        pair: usize,
+        sends: Vec<(ChannelId, f32, i8)>,
+    },
+}
+
+/// What every input and playback channel sends into submix `pair`.
+fn submix_of(state: &TuxMix, pair: usize) -> Vec<(ChannelId, f32, i8)> {
+    let n_in = state.device.inputs().len();
+    let n_pb = state.device.playbacks().len();
+    (0..n_in)
+        .map(ChannelId::Input)
+        .chain((0..n_pb).map(ChannelId::Playback))
+        .filter_map(|c| {
+            let (volumes, pans) = sends_of(state, c);
+            Some((c, *volumes.get(pair)?, pans.get(pair).copied().unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// Writes `sends` into submix `pair`, only where they differ.
+fn write_submix(
+    state: &mut TuxMix,
+    pair: usize,
+    sends: &[(ChannelId, f32, i8)],
+) -> Result<(), tuxmix_core::Error> {
+    let now = submix_of(state, pair);
+    for (&(c, volume, pan), &(_, now_volume, now_pan)) in sends.iter().zip(now.iter()) {
+        if pan != now_pan {
+            state.device.set_pan(c, pair, pan)?;
+        }
+        if volume != now_volume {
+            state.device.set_volume(c, pair, volume)?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings every mirrored submix in line with the one it follows. Run on
+/// each tick: whatever moved the source (a fader, the Matrix, OSC, an
+/// undo), the mirror follows a moment later, and only what differs is
+/// written.
+fn sync_mirrors(state: &mut TuxMix) {
+    let mirrors: Vec<(usize, usize)> = state.mirrors.iter().map(|(&t, &s)| (t, s)).collect();
+    for (target, source) in mirrors {
+        let sends = submix_of(state, source);
+        if let Err(e) = write_submix(state, target, &sends) {
+            state.mirrors.remove(&target);
+            fail(state, "mirror", &e);
+        }
+    }
+}
+
+/// An input's EQ and low cut, if it has them.
+fn eq_of(state: &TuxMix, cid: ChannelId) -> Option<tuxmix_core::channel::InputEq> {
+    match cid {
+        ChannelId::Input(i) => state.device.inputs().get(i)?.eq,
+        _ => None,
+    }
+}
+
+/// Gives the inputs of strip `cid` the EQ in `fx` (from `CopyMix`), the
+/// same way round as `paste_mix`. Inputs without an EQ are left alone.
+fn paste_fx(
+    state: &mut TuxMix,
+    cid: ChannelId,
+    fx: &[Option<tuxmix_core::channel::InputEq>],
+) -> Result<(), tuxmix_core::Error> {
+    for (k, c) in strip_channels(state, cid).into_iter().enumerate() {
+        let (ChannelId::Input(i), Some(Some(eq))) = (c, fx.get(k).or(fx.first())) else {
+            continue;
+        };
+        if eq_of(state, c).is_none() {
+            continue;
+        }
+        let d = &mut state.device;
+        d.set_eq_enabled(i, eq.enabled)?;
+        for (band, b) in eq.bands.iter().enumerate() {
+            d.set_eq_band_type(i, band, b.band_type)?;
+            d.set_eq_band_freq(i, band, b.freq_hz)?;
+            d.set_eq_band_q(i, band, b.q)?;
+            d.set_eq_band_gain(i, band, b.gain_db)?;
+        }
+        d.set_eq_low_cut_freq(i, eq.low_cut_freq_hz)?;
+        d.set_eq_low_cut_slope(i, eq.low_cut_slope_db_oct)?;
+    }
+    Ok(())
+}
 
 /// The channels a strip stands for: both sides of a linked pair, or the
 /// one channel.
@@ -10125,14 +10369,99 @@ mod tests {
             .unwrap();
         let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
         assert!(!is_undoable(&Message::CopyMix(ChannelId::Input(0))));
-        let (from, _) = state.mix_clipboard.clone().unwrap();
-        assert_eq!(from, ChannelId::Input(0));
-        let target = ChannelId::Input(4);
-        let _ = update(&mut state, Message::PasteMix(target));
+        assert!(matches!(
+            state.mix_clipboard,
+            Some(super::MixClip::Strip {
+                from: ChannelId::Input(0),
+                ..
+            })
+        ));
         let (copied, _) = super::sends_of(&state, ChannelId::Input(0));
-        for c in super::strip_channels(&state, target) {
-            assert_eq!(super::sends_of(&state, c).0, copied);
+        // Onto another input, and onto a playback strip: TotalMix offers
+        // "Paste Input Mix" on both.
+        for target in [ChannelId::Input(4), ChannelId::Playback(2)] {
+            let _ = update(&mut state, Message::PasteMix(target));
+            for c in super::strip_channels(&state, target) {
+                assert_eq!(super::sends_of(&state, c).0, copied, "{c:?}");
+            }
         }
+    }
+
+    #[test]
+    fn an_output_menu_clears_copies_and_pastes_its_submix() {
+        let mut state = new(true, None, None);
+        let (an12, as12) = (ChannelId::Output(0), ChannelId::Output(2));
+        let (p0, p1) = (
+            super::output_pair_of(&state, 0),
+            super::output_pair_of(&state, 2),
+        );
+        state
+            .device
+            .set_volume(ChannelId::Input(2), p0, 0.5)
+            .unwrap();
+        let _ = update(&mut state, Message::CopyMix(an12));
+        let _ = update(&mut state, Message::PasteMix(as12));
+        assert_eq!(
+            super::submix_of(&state, p1)
+                .iter()
+                .map(|s| s.1)
+                .collect::<Vec<_>>(),
+            super::submix_of(&state, p0)
+                .iter()
+                .map(|s| s.1)
+                .collect::<Vec<_>>()
+        );
+        let _ = update(&mut state, Message::ClearMix(as12));
+        assert!(super::submix_of(&state, p1).iter().all(|s| s.1 == 0.0));
+        // The source is untouched.
+        assert_eq!(state.device.volume(ChannelId::Input(2), p0).unwrap(), 0.5);
+    }
+
+    #[test]
+    fn a_mirrored_output_follows_its_source_until_removed() {
+        let mut state = new(true, None, None);
+        let (an12, as12) = (ChannelId::Output(0), ChannelId::Output(2));
+        let (p0, p1) = (
+            super::output_pair_of(&state, 0),
+            super::output_pair_of(&state, 2),
+        );
+        let _ = update(&mut state, Message::CopyMix(an12));
+        let _ = update(&mut state, Message::MirrorOutput(as12));
+        assert_eq!(state.mirrors.get(&p1), Some(&p0));
+        // A later change to the source reaches the mirror on the next tick.
+        state
+            .device
+            .set_volume(ChannelId::Input(3), p0, 0.3)
+            .unwrap();
+        let _ = update(&mut state, Message::Tick);
+        assert_eq!(state.device.volume(ChannelId::Input(3), p1).unwrap(), 0.3);
+        // Kept across launches.
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.mirrors, vec![(p1, p0)]);
+        let _ = update(&mut state, Message::RemoveMirror(as12));
+        assert!(state.mirrors.is_empty());
+        state
+            .device
+            .set_volume(ChannelId::Input(3), p0, 0.6)
+            .unwrap();
+        let _ = update(&mut state, Message::Tick);
+        assert_eq!(state.device.volume(ChannelId::Input(3), p1).unwrap(), 0.3);
+    }
+
+    #[test]
+    fn paste_fx_copies_an_inputs_eq() {
+        let mut state = new(true, None, None);
+        assert!(state.device.protocol_features());
+        assert!(super::eq_of(&state, ChannelId::Input(1)).is_some());
+        state.device.set_eq_enabled(0, true).unwrap();
+        state.device.set_eq_band_gain(0, 1, 6.0).unwrap();
+        state.device.set_eq_low_cut_freq(0, 120).unwrap();
+        let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
+        let _ = update(&mut state, Message::PasteFx(ChannelId::Input(1)));
+        let eq = super::eq_of(&state, ChannelId::Input(1)).unwrap();
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[1].gain_db, 6.0);
+        assert_eq!(eq.low_cut_freq_hz, 120);
     }
 
     #[test]

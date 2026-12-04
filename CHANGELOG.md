@@ -12,9 +12,13 @@
   are kept across launches and stored in the Mixer Layout slots with the
   collapsed ones; a slot stored by an older version still loads.
 - GUI: right-click on a strip opens its menu where you clicked, as in
-  TotalMix: Channel layout, and for an input or playback strip, clear its
-  mix (out of every submix, one undo step), copy it, and paste it on
-  another strip of the same kind.
+  TotalMix. Inputs and playback: clear the strip's mix (out of every
+  submix), copy it, paste it on another input or playback strip, and paste
+  an input's EQ and low cut on another input. Outputs: clear the submix,
+  copy it, paste it on another output, or mirror it there (the output
+  then follows that submix until "Remove mirror"; kept across launches).
+- GUI: a notice or an opened panel no longer scrolls the mixer back to
+  the top.
 - GUI: strips can carry a colour, picked in the same Channel Layout
   dialog. As in TotalMix it tints the whole strip and its name (a collapsed
   strip shows a dot over its top). The dialog is a table like TotalMix's:

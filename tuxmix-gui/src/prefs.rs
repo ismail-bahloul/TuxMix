@@ -54,6 +54,9 @@ pub struct Prefs {
     /// Strip colour tags, as (strip, index into `theme::STRIP_TAGS`): a
     /// list of pairs, like `labels`.
     pub strip_colors: Vec<(ChannelId, u8)>,
+    /// Mirrored outputs (see `TuxMix::mirrors`), as (submix, the submix
+    /// it follows).
+    pub mirrors: Vec<(usize, usize)>,
     pub engine_force_quantum: Option<u32>,
     /// The reverb and echo of the FX panel.
     pub host_fx: Option<tuxmix_core::host_fx::HostFx>,
@@ -121,6 +124,7 @@ mod tests {
             keep_in_tray: Some(false),
             hidden: vec![ChannelId::Playback(4)],
             strip_colors: vec![(ChannelId::Input(0), 3)],
+            mirrors: vec![(2, 0)],
             engine_force_quantum: Some(128),
             host_fx: Some({
                 let mut fx = tuxmix_core::host_fx::HostFx::default();
