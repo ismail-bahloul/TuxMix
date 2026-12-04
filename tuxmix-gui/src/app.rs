@@ -1014,6 +1014,9 @@ pub enum Message {
     LayoutStore,
     /// Opens or closes the Channel Layout dialog (hiding strips).
     ToggleChannelLayout,
+    /// A right-click on a strip, as in TotalMix: opens the Channel Layout
+    /// with that strip picked out.
+    OpenChannelLayout(ChannelId),
     /// Hides (`true`) or shows a strip in the Mixer.
     SetStripHidden(ChannelId, bool),
     /// Shows every hidden strip again.
@@ -1150,6 +1153,8 @@ pub struct TuxMix {
     pub hidden: HashSet<ChannelId>,
     /// The Channel Layout dialog is open.
     pub show_channel_layout: bool,
+    /// The strip the dialog was opened on (right-click), picked out there.
+    pub channel_layout_focus: Option<ChannelId>,
     /// Each strip's colour tag, an index into `theme::STRIP_TAGS`, keyed
     /// like `hidden`. Saved in the preferences.
     pub strip_colors: HashMap<ChannelId, u8>,
@@ -1669,6 +1674,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         collapsed: HashSet::new(),
         hidden: HashSet::new(),
         show_channel_layout: false,
+        channel_layout_focus: None,
         strip_colors: HashMap::new(),
         eq_low_cut_memory: HashMap::new(),
         collapse_anim: HashMap::new(),
@@ -2520,6 +2526,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::LayoutClicked(_)
             | Message::LayoutStore
             | Message::ToggleChannelLayout
+            | Message::OpenChannelLayout(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
             | Message::SetStripColor(..)
@@ -3817,6 +3824,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::ToggleChannelLayout => {
             state.show_channel_layout = !state.show_channel_layout;
+            state.channel_layout_focus = None;
+        }
+        Message::OpenChannelLayout(cid) => {
+            state.show_channel_layout = true;
+            state.channel_layout_focus = Some(strip_of(state, cid));
         }
         Message::SetStripHidden(cid, hide) => {
             if hide {
@@ -4995,6 +5007,31 @@ fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
     ]
 }
 
+/// The strip channel `cid` belongs to: the left channel of a linked pair,
+/// which its one strip stands for, or `cid` itself.
+fn strip_of(state: &TuxMix, cid: ChannelId) -> ChannelId {
+    let linked = |i: usize| match cid {
+        ChannelId::Input(_) => state.device.input_pair_linked(i / 2),
+        ChannelId::Playback(_) => state.device.playback_linked(i / 2),
+        ChannelId::Output(_) => state.device.output_linked(i / 2),
+    };
+    match cid {
+        ChannelId::Input(i) if i % 2 == 1 && linked(i) => ChannelId::Input(i - 1),
+        ChannelId::Playback(i) if i % 2 == 1 && linked(i) => ChannelId::Playback(i - 1),
+        ChannelId::Output(i) if i % 2 == 1 && linked(i) => ChannelId::Output(i - 1),
+        _ => cid,
+    }
+}
+
+/// Whether channel `cid` is hidden (Channel Layout), in the Mixer and the
+/// Matrix alike, as TotalMix's "Hide Channel in Mixer/Matrix": its own
+/// strip is, or the linked pair's strip it is the right side of. The
+/// Control Room's Main never hides.
+pub(crate) fn channel_hidden(state: &TuxMix, cid: ChannelId) -> bool {
+    let strip = strip_of(state, cid);
+    state.hidden.contains(&strip) && !is_control_room_main(state, strip)
+}
+
 /// Whether output `cid` is drawn as the Control Room's Main strip, which
 /// the Channel Layout leaves out: like TotalMix's, it cannot be hidden.
 fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
@@ -5005,8 +5042,8 @@ fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
 }
 
 /// TotalMix's Options > Channel Layout: every strip of the Mixer, with a
-/// switch to hide it there (hidden strips stay in the Matrix and Quick)
-/// and its colour tag.
+/// switch to hide it in the Mixer and the Matrix (`channel_hidden`; the
+/// Quick view keeps every channel) and its colour tag.
 fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let header = row![
@@ -5046,10 +5083,21 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                     theme::TEXT_SEC
                 })
                 .width(Length::Fill);
+            let line = row![visibility, name, tag_swatches(state, cid)]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center);
+            // The strip it was opened on (right-click) stands out.
+            let focused = state.channel_layout_focus == Some(cid);
             list = list.push(
-                row![visibility, name, tag_swatches(state, cid)]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
+                container(line)
+                    .padding([theme::SPACE_HAIRLINE * scale, theme::SPACE_TIGHT * scale])
+                    .style(move |t: &iced::Theme| {
+                        if focused {
+                            theme::strip_panel(true, false, false)(t)
+                        } else {
+                            container::Style::default()
+                        }
+                    }),
             );
         }
     }

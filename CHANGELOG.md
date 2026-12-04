@@ -4,9 +4,11 @@
 
 ### Added
 - GUI: strips can be hidden from the Mixer, like TotalMix's Channel
-  Layout. "channels" in the Mixer Layout panel lists every strip with a
-  shown/hidden switch and a "show all"; the Matrix and Quick views keep
-  every channel, and the Control Room's Main cannot be hidden. Hidden strips
+  Layout. "channels" in the Mixer Layout panel, or a right-click on a
+  strip, opens a list of every strip with a shown/hidden switch and a
+  "show all". As TotalMix's "Hide Channel in Mixer/Matrix", a hidden
+  channel leaves the Mixer and the Matrix; the Quick view keeps every
+  channel, and the Control Room's Main cannot be hidden. Hidden strips
   are kept across launches and stored in the Mixer Layout slots with the
   collapsed ones; a slot stored by an older version still loads.
 - GUI: strips can carry a colour tag, a small dot by the name (and over

@@ -630,6 +630,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .clip(true),
     )
     .on_press(Message::StripClicked(cid))
+    .on_right_press(Message::OpenChannelLayout(cid))
     .on_double_click(Message::ToggleCollapse(cid))
     .on_enter(Message::StripHovered(Some(cid)))
     .on_exit(Message::StripHovered(None))
@@ -1307,6 +1308,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         .clip(true),
     )
     .on_press(Message::StripClicked(cid))
+    .on_right_press(Message::OpenChannelLayout(cid))
     .on_enter(Message::StripHovered(Some(cid)))
     .on_exit(Message::StripHovered(None));
     if p.can_collapse {
