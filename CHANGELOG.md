@@ -11,8 +11,8 @@
   as a click in TuxMix. Checked with TotalMix Remote 1.43 for Windows
   against a Babyface Pro FS: the layout, the Main output, the rate, the
   meters, a playback fader, and from the client mute, solo, stereo link,
-  phase, PAD, 48V, Dim and Mono, each reaching the card. The preamp gain
-  shows the card's value; changing it from the client was not tried. EQ,
+  phase, PAD, 48V, Dim, Mono and preamp gain, each reaching the card; a
+  gain changed on the card by another mixer shows up in the client. EQ,
   dynamics, snapshots and channel names are not served yet. A firewall must let the client reach port 7009, and a
   client that cannot resolve the computer's name may never connect: give
   it the address in its hosts file.
