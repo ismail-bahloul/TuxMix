@@ -49,6 +49,9 @@ pub struct Prefs {
     pub window_size: Option<(f32, f32)>,
     /// Closing the window hides it in the tray instead of quitting.
     pub keep_in_tray: Option<bool>,
+    /// The output pair picked as Main in the Control Room ("assign"),
+    /// when it is not the device's own.
+    pub main_out: Option<usize>,
     /// Hold a CPU latency request while the card plays. Only an opt-in is
     /// written.
     pub keep_cpu_awake: Option<bool>,
@@ -127,6 +130,7 @@ mod tests {
             engine_force_rate: Some(96_000),
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
+            main_out: Some(0),
             keep_cpu_awake: Some(true),
             remote_server: Some(true),
             hidden: vec![ChannelId::Playback(4)],

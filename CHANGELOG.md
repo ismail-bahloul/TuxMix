@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+- GUI: the Control Room picks which output the Main is, as TotalMix's
+  "assign > Main Out" (a list over Dim). On another output than PH3/4,
+  TuxMix does Dim, Recall and CUE itself with the writes TotalMix FX makes
+  there: Dim and Recall set that output's level, CUE copies the cued
+  submix onto the Main and puts the Main's own back. Mono stays on PH3/4
+  only (greyed elsewhere). Picking the Main writes nothing to the unit, as
+  in TotalMix; it is kept across launches, and TotalMix Remote clients see
+  the new Main.
+
 ## 0.3.13 (2026-12-04)
 
 ### Added

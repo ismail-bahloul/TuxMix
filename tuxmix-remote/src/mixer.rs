@@ -113,11 +113,12 @@ fn strip_sources(n: usize, linked: impl Fn(usize) -> bool) -> Vec<usize> {
         .collect()
 }
 
-/// The records for the whole mixer state TuxMix models.
-pub fn state_records<D: RmeDevice + ?Sized>(d: &D) -> Vec<Record> {
+/// The records for the whole mixer state TuxMix models. `main` is the
+/// pair the Control Room's Main stands for and `dim` whether Dim is on:
+/// TuxMix may move the Main off the device's own pair and dim it itself.
+pub fn state_records<D: RmeDevice + ?Sized>(d: &D, main: Option<usize>, dim: bool) -> Vec<Record> {
     let mut out = Vec::new();
     let pairs = d.output_pair_count();
-    let main = d.profile().main_pair;
 
     for (i, ch) in d.inputs().iter().enumerate() {
         let k = |p| Key::channel(Block::Input, i as u8, p);
@@ -186,7 +187,7 @@ pub fn state_records<D: RmeDevice + ?Sized>(d: &D) -> Vec<Record> {
     // The Main output, as the first channel of TuxMix's Main pair.
     let main_out = main.map_or(-1.0, |p| (2 * p) as f32);
     out.push(Record::float(Key::setting(MAIN_OUT), main_out));
-    out.push(Record::float(Key::setting(DIM), flag(settings.dim)));
+    out.push(Record::float(Key::setting(DIM), flag(dim)));
     out.push(Record::float(Key::setting(MONO), flag(settings.main_mono)));
     if let Some(i) = RATES.iter().position(|&r| r == settings.sample_rate) {
         out.push(Record::float(Key::host(RATE), i as f32));
@@ -298,7 +299,7 @@ mod tests {
     #[test]
     fn the_babyface_layout_matches_totalmix() {
         let d = mock();
-        let records = state_records(&d);
+        let records = state_records(&d, d.profile().main_pair, d.settings().dim);
         let mut srcs = std::collections::BTreeSet::new();
         let mut dests = std::collections::BTreeSet::new();
         let mut faders = std::collections::BTreeSet::new();
@@ -332,7 +333,7 @@ mod tests {
         let mut d = mock();
         let main = d.profile().main_pair.unwrap();
         d.set_volume(ChannelId::Playback(0), main, 0.5).unwrap();
-        let records = state_records(&d);
+        let records = state_records(&d, d.profile().main_pair, d.settings().dim);
         let main_cell = find(&records, Key::cell(0, 0, 0, true)).unwrap();
         let pair_cell = find(&records, Key::cell(0, dest_of(main), 0, true)).unwrap();
         assert_eq!(main_cell, pair_cell);
@@ -344,7 +345,7 @@ mod tests {
         let mut d = mock();
         d.set_mute(ChannelId::Input(1), true).unwrap();
         d.set_phantom(0, true).unwrap();
-        let records = state_records(&d);
+        let records = state_records(&d, d.profile().main_pair, d.settings().dim);
         assert_eq!(
             find(&records, Key::channel(Block::Input, 1, MUTE)),
             Some(1.0)
@@ -406,7 +407,7 @@ mod tests {
     #[test]
     fn served_records_read_back_as_their_own_commands() {
         let d = mock();
-        for r in state_records(&d) {
+        for r in state_records(&d, d.profile().main_pair, d.settings().dim) {
             if let Some(Command::Volume(cid, pair, v)) = command(&r, d.profile().main_pair) {
                 let model = d.volume(cid, pair).unwrap();
                 assert!(

@@ -38,10 +38,120 @@ pub(crate) fn out_label(state: &TuxMix, pair: usize) -> &'static str {
     state.device.profile().pair_label(pair)
 }
 
-/// The output pair the Control Room shows as Main, from the device's
-/// profile (PH3/4 on the Babyface Pro). `None` when the unit has none.
+/// The output pair the Control Room shows as Main: the one picked with
+/// "assign" (`TuxMix::main_out`), else the device profile's (PH3/4 on the
+/// Babyface Pro). `None` when the unit has no Main at all.
 fn main_pair(state: &TuxMix) -> Option<usize> {
-    state.device.profile().main_pair
+    let native = state.device.profile().main_pair?;
+    Some(
+        state
+            .main_out
+            .filter(|&p| p < state.device.output_pair_count())
+            .unwrap_or(native),
+    )
+}
+
+/// Whether the Main is the profile's pair, the one the unit's own Dim,
+/// CUE and Mono act on. Elsewhere TuxMix does Dim and CUE itself, with
+/// the same writes TotalMix makes for that output (a capture of TotalMix
+/// FX 2.10 with Main on AN1/2: Dim and Recall write that pair's output
+/// level, CUE its crosspoints; picking the Main writes nothing).
+fn main_is_native(state: &TuxMix) -> bool {
+    main_pair(state) == state.device.profile().main_pair
+}
+
+/// Whether Dim is on, wherever the Main is.
+pub(crate) fn dim_engaged(state: &TuxMix) -> bool {
+    if main_is_native(state) {
+        state.device.settings().dim
+    } else {
+        state.soft_dim.is_some()
+    }
+}
+
+/// Dim on a Main the unit's own Dim does not reach: takes the Dim level
+/// off both channels of the pair, and puts back what they were.
+fn set_soft_dim(state: &mut TuxMix, on: bool) -> Result<(), tuxmix_core::Error> {
+    if on {
+        let Some(pair) = main_pair(state) else {
+            return Ok(());
+        };
+        if state.soft_dim.is_some() {
+            return Ok(());
+        }
+        let level = |c: usize| state.device.outputs().get(c).map_or(0.0, |o| o.volume);
+        let saved = [level(pair * 2), level(pair * 2 + 1)];
+        let cut = 10f32.powf(state.device.settings().dim_level_db / 20.0);
+        for (k, v) in saved.iter().enumerate() {
+            state
+                .device
+                .set_volume(ChannelId::Output(pair * 2 + k), 0, v * cut)?;
+        }
+        state.soft_dim = Some((pair, saved));
+    } else if let Some((pair, saved)) = state.soft_dim.take() {
+        for (k, &v) in saved.iter().enumerate() {
+            state
+                .device
+                .set_volume(ChannelId::Output(pair * 2 + k), 0, v)?;
+        }
+    }
+    Ok(())
+}
+
+/// CUE on a Main the unit's own CUE does not reach: the Main plays the
+/// submix of output pair `pair` until CUE goes off, as TotalMix does by
+/// rewriting the Main's crosspoints. One CUE at a time.
+fn set_soft_cue(state: &mut TuxMix, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
+    let Some(main) = main_pair(state) else {
+        return Ok(());
+    };
+    if let Some((_, saved)) = state.soft_cue.take() {
+        write_submix(state, main, &saved)?;
+    }
+    if on && pair != main {
+        let saved = submix_of(state, main);
+        let cued = submix_of(state, pair);
+        write_submix(state, main, &cued)?;
+        state.soft_cue = Some((pair, saved));
+    }
+    Ok(())
+}
+
+/// Leaves the Main as it was before Dim, CUE and Mono, before the Main
+/// moves to another output: none of them would follow it.
+fn release_main(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
+    if main_is_native(state) {
+        if state.device.settings().dim {
+            state.device.set_dim(false)?;
+        }
+        if state.device.settings().main_mono {
+            state.device.set_main_mono(false)?;
+        }
+        if let Some(i) = state.device.outputs().iter().position(|o| o.cue) {
+            state.device.set_cue(i / 2, false)?;
+        }
+    } else {
+        set_soft_dim(state, false)?;
+        set_soft_cue(state, 0, false)?;
+    }
+    Ok(())
+}
+
+/// What every input and playback channel sends into one submix, as
+/// (channel, volume, pan); see `submix_of`.
+pub type SubmixSends = Vec<(ChannelId, f32, i8)>;
+
+/// One entry of the Control Room's "assign" list: an output pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainChoice {
+    pub pair: usize,
+    pub label: &'static str,
+}
+
+impl std::fmt::Display for MainChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
 }
 
 /// The entries of TotalMix's Options > Reset Mix that apply to this device.
@@ -996,6 +1106,8 @@ pub enum Message {
     DimToggle,
     /// Control Room: flips Main Mono (`RmeDevice::set_main_mono`).
     MonoToggle,
+    /// Control Room "assign": the output pair the Main stands for.
+    SetMainOut(usize),
     /// One entry of TotalMix's Options > Reset Mix, see `ResetMix`.
     ResetMix(ResetMix),
     /// Control Room: remembers the Main volume for `RecallMain`.
@@ -1219,6 +1331,15 @@ pub struct TuxMix {
     /// The Main volume stored for Recall. Host-side, as in TotalMix: the
     /// unit has no register for it (`PROTOCOL.md`, cap_dim.pcap).
     pub main_recall: Option<f32>,
+    /// The output pair picked as Main ("assign"), `None` for the
+    /// profile's. Saved in the prefs.
+    pub main_out: Option<usize>,
+    /// Dim done by TuxMix on a Main elsewhere than the profile's: the pair
+    /// and the levels to put back (`set_soft_dim`).
+    pub soft_dim: Option<(usize, [f32; 2])>,
+    /// CUE done by TuxMix on a Main elsewhere than the profile's: the
+    /// cued pair and the Main's own submix to put back (`set_soft_cue`).
+    pub soft_cue: Option<(usize, SubmixSends)>,
     /// Manual UI zoom for the mixer/matrix views — every text size and
     /// widget dimension there is multiplied by this. Changed only by
     /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
@@ -1728,6 +1849,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         main_recall: None,
+        main_out: None,
+        soft_dim: None,
+        soft_cue: None,
         ui_scale: theme::SCALE_DEFAULT,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
@@ -1880,6 +2004,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         window_size: state.window_size,
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
+        main_out: state.main_out,
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
@@ -1935,6 +2060,9 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.show_original_names = prefs.show_original_names;
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
+    state.main_out = prefs
+        .main_out
+        .filter(|&p| p < state.device.output_pair_count());
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
@@ -2060,18 +2188,26 @@ fn remote_tick(state: &mut TuxMix) -> Task<Message> {
         return Task::none();
     };
     let sets = server.take_sets();
-    let main = state.device.profile().main_pair;
+    let main = main_pair(state);
     let mut tasks = Vec::new();
     for record in sets {
         let Some(cmd) = tuxmix_remote::mixer::command(&record, main) else {
             continue;
         };
-        if let Some(msg) = crate::remote::message(cmd, &state.device) {
+        // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
+        let msg = match cmd {
+            tuxmix_remote::mixer::Command::Dim(on) => {
+                (dim_engaged(state) != on).then_some(Message::DimToggle)
+            }
+            cmd => crate::remote::message(cmd, &state.device),
+        };
+        if let Some(msg) = msg {
             tasks.push(update(state, msg));
         }
     }
+    let records = tuxmix_remote::mixer::state_records(&state.device, main, dim_engaged(state));
     if let Some(server) = &state.remote {
-        server.publish(&tuxmix_remote::mixer::state_records(&state.device));
+        server.publish(&records);
     }
     Task::batch(tasks)
 }
@@ -2104,6 +2240,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ZoomOut
             | Message::ZoomReset
             | Message::SetKeepInTray(_)
+            | Message::SetMainOut(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
@@ -2781,6 +2918,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SidebarResize(_)
             | Message::SetRowMode(_)
             | Message::DimToggle
+            | Message::SetMainOut(_)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
@@ -2857,6 +2995,7 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::CueChanged(..)
             | Message::DimToggle
             | Message::MonoToggle
+            | Message::SetMainOut(_)
             | Message::DimLevelChanged(_)
             | Message::EqEnabled(..)
             | Message::EqBandType(..)
@@ -2936,7 +3075,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             if state.tray_active {
                 crate::tray::set_status(crate::tray::Status {
                     window_visible: !state.window_hidden,
-                    dim: state.device.settings().dim,
+                    dim: dim_engaged(state),
                 });
             }
             flush_prefs(state);
@@ -3595,7 +3734,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::CueChanged(cid, on) => {
             if let ChannelId::Output(idx) = cid {
-                if let Err(e) = state.device.set_cue(idx / 2, on) {
+                let result = if main_is_native(state) {
+                    state.device.set_cue(idx / 2, on)
+                } else {
+                    set_soft_cue(state, idx / 2, on)
+                };
+                if let Err(e) = result {
                     fail(state, "set_cue", &e);
                 }
             }
@@ -4059,9 +4203,25 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::DimToggle => {
-            let on = !state.device.settings().dim;
-            if let Err(e) = state.device.set_dim(on) {
+            let on = !dim_engaged(state);
+            let result = if main_is_native(state) {
+                state.device.set_dim(on)
+            } else {
+                set_soft_dim(state, on)
+            };
+            if let Err(e) = result {
                 fail(state, "dim", &e);
+            }
+        }
+        Message::SetMainOut(pair) => {
+            if pair < state.device.output_pair_count() && main_pair(state) != Some(pair) {
+                if let Err(e) = release_main(state) {
+                    fail(state, "assign", &e);
+                }
+                let native = state.device.profile().main_pair;
+                state.main_out = (Some(pair) != native).then_some(pair);
+                // Store kept a level of the old Main.
+                state.main_recall = None;
             }
         }
         Message::MonoToggle => {
@@ -4476,11 +4636,7 @@ fn panel_fingerprint(state: &TuxMix) -> f64 {
             (o.volume as f64 + if o.mute { 1000.0 } else { 0.0 }) * (1.0 + i as f64 * 0.01)
         })
         .sum::<f64>()
-        + if state.device.settings().dim {
-            7777.0
-        } else {
-            0.0
-        }
+        + if dim_engaged(state) { 7777.0 } else { 0.0 }
 }
 
 /// The tick while something is moving (meters, a drag, the front panel):
@@ -6473,7 +6629,7 @@ fn strip_params<'a>(
                 // CUE is RME's own protocol (`set_cue`); a
                 // class-compliant card has no such control.
                 has_cue: state.device.protocol_features(),
-                cue: ch.cue,
+                cue: ch.cue || state.soft_cue.as_ref().is_some_and(|&(p, _)| p == i / 2),
                 default_vol: 1.0,
                 ..base
             }
@@ -8026,23 +8182,40 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
     // A card as tall as the Main strip beside it, like TotalMix's Control
     // Room column: the monitoring buttons at the top, Store (which only
     // sets what Recall goes back to) apart at the bottom.
-    let has_mono = state.device.has_main_mono();
+    // The unit's Main Mono only acts on the profile's Main.
+    let has_mono = state.device.has_main_mono() && main_is_native(state);
+    // TotalMix's "assign > Main Out": which output pair the Main is.
+    let choices: Vec<MainChoice> = (0..state.device.output_pair_count())
+        .map(|pair| MainChoice {
+            pair,
+            label: out_label(state, pair),
+        })
+        .collect();
+    let current = main_pair(state).and_then(|p| choices.get(p).copied());
+    // No tooltip: it would sit over the list as it opens.
+    let assign = pick_list(choices, current, |c: MainChoice| {
+        Message::SetMainOut(c.pair)
+    })
+    .style(theme::pick_list)
+    .menu_style(theme::menu)
+    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+    .text_size(theme::TEXT_XS * scale)
+    .width(Length::Fill);
     let monitoring = column![
+        assign,
         cell("dim")
-            .style(theme::toggle_button(
-                state.device.settings().dim,
-                theme::ACCENT,
-            ))
+            .style(theme::toggle_button(dim_engaged(state), theme::ACCENT))
             .on_press(Message::DimToggle),
         cell("recall")
             .style(theme::toggle_button(false, theme::ACCENT))
             .on_press_maybe(state.main_recall.map(|_| Message::RecallMain)),
         cell("mono")
             .style(theme::toggle_button(
-                state.device.settings().main_mono,
+                state.device.settings().main_mono && has_mono,
                 theme::ACCENT,
             ))
-            // Dimmed, not pressable, on a driver without a Main Mono Switch.
+            // Dimmed, not pressable, on a driver without a Main Mono
+            // Switch, or with the Main away from the profile's pair.
             .on_press_maybe(has_mono.then_some(Message::MonoToggle)),
     ]
     .spacing(theme::SPACE_SM * scale);
@@ -9025,6 +9198,110 @@ mod tests {
             state.last_cleared_mutes.is_empty(),
             "the remembered set was used up"
         );
+    }
+
+    /// "assign" moves the Main to another output pair, and back.
+    #[test]
+    fn assign_moves_the_main_and_keeps_it_in_the_prefs() {
+        let mut state = new(true, None, None);
+        let native = super::main_pair(&state).expect("the mock has a Main pair");
+        assert_ne!(native, 0);
+        let _ = update(&mut state, Message::SetMainOut(0));
+        assert_eq!(super::main_pair(&state), Some(0));
+        assert!(super::is_control_room_main(&state, ChannelId::Output(0)));
+        assert!(!super::is_control_room_main(
+            &state,
+            ChannelId::Output(native * 2)
+        ));
+        assert!(super::changes_prefs(&Message::SetMainOut(0)));
+        assert!(!is_undoable(&Message::SetMainOut(0)));
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.main_out, Some(0));
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, prefs);
+        assert_eq!(super::main_pair(&fresh), Some(0));
+        // Back on the device's own pair, nothing is kept.
+        let _ = update(&mut state, Message::SetMainOut(native));
+        assert_eq!(state.main_out, None);
+        assert_eq!(super::main_pair(&state), Some(native));
+        // A pair the device does not have is refused.
+        let _ = update(&mut state, Message::SetMainOut(99));
+        assert_eq!(super::main_pair(&state), Some(native));
+    }
+
+    /// Away from the device's own pair, Dim takes the Dim level off the
+    /// Main's output level and puts it back, without the unit's Dim.
+    #[test]
+    fn dim_on_a_moved_main_lowers_that_output() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMainOut(0));
+        for c in [0, 1] {
+            state
+                .device
+                .set_volume(ChannelId::Output(c), 0, 1.0)
+                .unwrap();
+        }
+        let _ = update(&mut state, Message::DimToggle);
+        assert!(super::dim_engaged(&state));
+        assert!(!state.device.settings().dim, "the unit's Dim stays off");
+        let cut = 10f32.powf(state.device.settings().dim_level_db / 20.0);
+        for c in [0, 1] {
+            assert!((state.device.outputs()[c].volume - cut).abs() < 1e-6);
+        }
+        let _ = update(&mut state, Message::DimToggle);
+        assert!(!super::dim_engaged(&state));
+        for c in [0, 1] {
+            assert_eq!(state.device.outputs()[c].volume, 1.0);
+        }
+    }
+
+    /// Away from the device's own pair, CUE plays the cued output's
+    /// submix on the Main and gives the Main its own back.
+    #[test]
+    fn cue_on_a_moved_main_plays_that_submix() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMainOut(0));
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 0, 0.25)
+            .unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 2, 0.75)
+            .unwrap();
+        let main_before = super::submix_of(&state, 0);
+        let cued = super::submix_of(&state, 2);
+        assert_ne!(main_before, cued);
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), true));
+        assert_eq!(super::submix_of(&state, 0), cued);
+        assert!(super::strip_params(&state, ChannelId::Output(4), state.sel_out).cue);
+        assert!(
+            state.device.outputs().iter().all(|o| !o.cue),
+            "not the unit's CUE"
+        );
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), false));
+        assert_eq!(super::submix_of(&state, 0), main_before);
+        assert!(!super::strip_params(&state, ChannelId::Output(4), state.sel_out).cue);
+    }
+
+    /// Moving the Main first lets go of Dim, Mono and CUE on the old one.
+    #[test]
+    fn moving_the_main_lets_go_of_dim_and_cue() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::DimToggle);
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), true));
+        assert!(state.device.settings().dim);
+        let _ = update(&mut state, Message::SetMainOut(0));
+        assert!(!state.device.settings().dim);
+        assert!(state.device.outputs().iter().all(|o| !o.cue));
+        assert!(!super::dim_engaged(&state));
+        // And from a moved Main back to the device's own.
+        let native = state.device.profile().main_pair.unwrap();
+        let _ = update(&mut state, Message::DimToggle);
+        assert!(state.soft_dim.is_some());
+        let _ = update(&mut state, Message::SetMainOut(native));
+        assert!(state.soft_dim.is_none());
+        assert!(!super::dim_engaged(&state));
     }
 
     #[test]
