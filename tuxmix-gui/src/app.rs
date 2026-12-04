@@ -1018,6 +1018,8 @@ pub enum Message {
     SetStripHidden(ChannelId, bool),
     /// Shows every hidden strip again.
     ShowAllStrips,
+    /// A strip's colour tag, an index into `theme::STRIP_TAGS`, or none.
+    SetStripColor(ChannelId, Option<u8>),
     /// Double-click on a strip's name: start typing a new one for `cid`.
     RenameStart(ChannelId),
     RenameChanged(String),
@@ -1148,6 +1150,9 @@ pub struct TuxMix {
     pub hidden: HashSet<ChannelId>,
     /// The Channel Layout dialog is open.
     pub show_channel_layout: bool,
+    /// Each strip's colour tag, an index into `theme::STRIP_TAGS`, keyed
+    /// like `hidden`. Saved in the preferences.
+    pub strip_colors: HashMap<ChannelId, u8>,
     /// The low-cut frequency each input had when it was switched off, so
     /// switching it on again brings it back: off is the frequency 0, which
     /// keeps nothing to bring back.
@@ -1664,6 +1669,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         collapsed: HashSet::new(),
         hidden: HashSet::new(),
         show_channel_layout: false,
+        strip_colors: HashMap::new(),
         eq_low_cut_memory: HashMap::new(),
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
@@ -1815,6 +1821,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
         hidden: state.hidden.iter().copied().collect(),
+        strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1866,6 +1873,12 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
     state.hidden = prefs.hidden.iter().copied().collect();
+    state.strip_colors = prefs
+        .strip_colors
+        .iter()
+        .filter(|(_, i)| usize::from(*i) < theme::STRIP_TAGS.len())
+        .copied()
+        .collect();
     state.engine_force_rate = prefs.engine_force_rate.unwrap_or(0);
     state.engine_force_quantum = prefs.engine_force_quantum.unwrap_or(0);
     if let Some(fx) = prefs.host_fx {
@@ -1937,6 +1950,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetKeepInTray(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
+            | Message::SetStripColor(..)
             | Message::LayoutClicked(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
@@ -1965,6 +1979,7 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
     if let Some(label) = user_label(state, p.cid) {
         p.name = label.to_string();
     }
+    p.tag_color = strip_tag_color(state, p.cid);
     // The peak readout over the meter(s): blank where there is no real
     // reading, so every strip keeps the same height.
     let (meters, idx) = match p.cid {
@@ -2507,6 +2522,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleChannelLayout
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
+            | Message::SetStripColor(..)
     )
 }
 
@@ -3810,6 +3826,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::ShowAllStrips => state.hidden.clear(),
+        Message::SetStripColor(cid, color) => match color {
+            Some(i) if usize::from(i) < theme::STRIP_TAGS.len() => {
+                state.strip_colors.insert(cid, i);
+            }
+            _ => {
+                state.strip_colors.remove(&cid);
+            }
+        },
         Message::LayoutClicked(n) => {
             state.active_layout = Some(n as usize);
             if let Some(layout) = state.layouts.get((n - 1) as usize).cloned().flatten() {
@@ -4859,6 +4883,49 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
     popover(state, body.into(), Message::ToggleSettings)
 }
 
+/// A strip's colour tag, if the user gave it one.
+fn strip_tag_color(state: &TuxMix, cid: ChannelId) -> Option<Color> {
+    let i = *state.strip_colors.get(&cid)?;
+    theme::STRIP_TAGS
+        .get(usize::from(i))
+        .map(|&(_, color)| color)
+}
+
+/// The colour swatches of one Channel Layout row: "none", then
+/// `theme::STRIP_TAGS`, the chosen one ringed.
+fn tag_swatches(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let d = 12.0 * scale;
+    let chosen = state.strip_colors.get(&cid).copied();
+    let swatch = |style: Box<dyn Fn(&iced::Theme) -> container::Style>, msg, tip: &'static str| {
+        let dot = container(iced::widget::Space::new().width(d).height(d)).style(style);
+        hint(
+            button(dot)
+                .padding(theme::SPACE_HAIRLINE * scale)
+                .style(theme::ghost_button)
+                .on_press(msg),
+            tip,
+            scale,
+        )
+    };
+    let mut row = row![swatch(
+        Box::new(theme::tag_none(chosen.is_none())),
+        Message::SetStripColor(cid, None),
+        "no colour",
+    )]
+    .spacing(theme::SPACE_HAIRLINE * scale)
+    .align_y(iced::Alignment::Center);
+    for (i, &(name, color)) in theme::STRIP_TAGS.iter().enumerate() {
+        let i = i as u8;
+        row = row.push(swatch(
+            Box::new(theme::tag_dot(color, chosen == Some(i))),
+            Message::SetStripColor(cid, Some(i)),
+            name,
+        ));
+    }
+    row.into()
+}
+
 /// A strip's name as the Mixer shows it: the user's name if any, and one
 /// name for a linked pair.
 fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
@@ -4938,7 +5005,8 @@ fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
 }
 
 /// TotalMix's Options > Channel Layout: every strip of the Mixer, with a
-/// switch to hide it there. Hidden strips stay in the Matrix and Quick.
+/// switch to hide it there (hidden strips stay in the Matrix and Quick)
+/// and its colour tag.
 fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let header = row![
@@ -4979,7 +5047,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 })
                 .width(Length::Fill);
             list = list.push(
-                row![visibility, name]
+                row![visibility, name, tag_swatches(state, cid)]
                     .spacing(theme::SPACE_MD * scale)
                     .align_y(iced::Alignment::Center),
             );
@@ -5495,6 +5563,7 @@ fn strip_params<'a>(
         protocol_features: state.device.protocol_features(),
         name: String::new(),
         type_tag: None,
+        tag_color: None,
         vol: 0.0,
         pan: 0,
         meter: fader::MeterFrame::still(0.0),
@@ -9625,6 +9694,36 @@ mod tests {
         assert!(fresh.hidden.contains(&cid));
         let _ = update(&mut fresh, Message::ShowAllStrips);
         assert!(fresh.hidden.is_empty());
+    }
+
+    /// A colour tag is saved, reaches the strip's dot, and an index
+    /// outside the palette (a hand-edited file) is dropped.
+    #[test]
+    fn a_strip_colour_tag_is_saved_and_drawn() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(2);
+        let _ = update(&mut state, Message::SetStripColor(cid, Some(1)));
+        assert_eq!(
+            super::strip_tag_color(&state, cid),
+            Some(theme::STRIP_TAGS[1].1)
+        );
+        let params = super::finish_params(&state, super::strip_params(&state, cid, 0));
+        assert_eq!(params.tag_color, Some(theme::STRIP_TAGS[1].1));
+        assert!(super::changes_prefs(&Message::SetStripColor(cid, None)));
+        assert!(!is_undoable(&Message::SetStripColor(cid, None)));
+
+        let mut prefs = prefs_of(&state);
+        assert_eq!(prefs.strip_colors, vec![(cid, 1)]);
+        prefs.strip_colors.push((ChannelId::Output(0), 99));
+        let mut fresh = new(true, None, None);
+        apply_prefs(&mut fresh, prefs);
+        assert_eq!(fresh.strip_colors.get(&cid), Some(&1));
+        assert!(!fresh.strip_colors.contains_key(&ChannelId::Output(0)));
+
+        let _ = update(&mut fresh, Message::SetStripColor(cid, None));
+        assert_eq!(super::strip_tag_color(&fresh, cid), None);
+        let _ = update(&mut fresh, Message::SetStripColor(cid, Some(200)));
+        assert_eq!(super::strip_tag_color(&fresh, cid), None, "off the palette");
     }
 
     #[test]

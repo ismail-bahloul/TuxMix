@@ -51,6 +51,9 @@ pub struct Prefs {
     pub keep_in_tray: Option<bool>,
     /// Strips hidden from the Mixer (see `TuxMix::hidden`).
     pub hidden: Vec<ChannelId>,
+    /// Strip colour tags, as (strip, index into `theme::STRIP_TAGS`): a
+    /// list of pairs, like `labels`.
+    pub strip_colors: Vec<(ChannelId, u8)>,
     pub engine_force_quantum: Option<u32>,
     /// The reverb and echo of the FX panel.
     pub host_fx: Option<tuxmix_core::host_fx::HostFx>,
@@ -117,6 +120,7 @@ mod tests {
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
             hidden: vec![ChannelId::Playback(4)],
+            strip_colors: vec![(ChannelId::Input(0), 3)],
             engine_force_quantum: Some(128),
             host_fx: Some({
                 let mut fx = tuxmix_core::host_fx::HostFx::default();

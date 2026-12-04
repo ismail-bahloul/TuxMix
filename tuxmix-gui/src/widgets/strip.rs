@@ -197,6 +197,8 @@ pub struct StripParams<'a> {
     pub protocol_features: bool,
     pub name: String,
     pub type_tag: Option<(&'static str, Color)>,
+    /// The user's colour tag (Channel Layout), drawn as a dot by the name.
+    pub tag_color: Option<Color>,
     pub vol: f32,
     pub pan: i8,
     pub meter: MeterFrame,
@@ -419,10 +421,24 @@ fn rotated_label<'a, Msg: 'a + Clone>(text: String, size: f32) -> Element<'a, Ms
 /// handler), so it forwards single clicks as `StripClicked` itself; that
 /// keeps Ctrl/Shift-click selection working on the name, and stops a
 /// double-click there from also collapsing the strip.
+/// The colour tag dot drawn by a strip's name.
+/// Centred on the name's line, so the type tag beside the name keeps its
+/// place at the top of the row.
+fn tag_dot<'a>(color: Color, scale: f32) -> Element<'a, Message> {
+    let d = 7.0 * scale;
+    let dot = container(iced::widget::Space::new().width(d).height(d))
+        .style(theme::tag_dot(color, false));
+    container(dot)
+        .height(Length::Fixed(theme::TEXT_MD * scale * 1.3))
+        .align_y(iced::Alignment::Center)
+        .into()
+}
+
 fn header_row<'a>(
     cid: ChannelId,
     name: &str,
     type_tag: Option<(&'static str, Color)>,
+    tag_color: Option<Color>,
     renaming: bool,
     rename_buf: &'a str,
     scale: f32,
@@ -449,10 +465,17 @@ fn header_row<'a>(
     // fix for the whole card, not just the header specifically — see the
     // matching `.wrapping(None)` added to every other `text()` in
     // `full_strip` below for the same reason.
-    let mut header = row![text(short_label(name).to_string())
-        .size(theme::TEXT_MD * scale)
-        .wrapping(advanced_text::Wrapping::None)]
-    .spacing(theme::SPACE_HAIRLINE);
+    let mut header = row![].spacing(theme::SPACE_HAIRLINE);
+    if let Some(color) = tag_color {
+        header = header
+            .push(tag_dot(color, scale))
+            .push(iced::widget::Space::new().width(theme::SPACE_TIGHT * scale));
+    }
+    header = header.push(
+        text(short_label(name).to_string())
+            .size(theme::TEXT_MD * scale)
+            .wrapping(advanced_text::Wrapping::None),
+    );
     // The tag says what kind of channel this is; when the name already
     // starts with it ("ADAT3/4" + "ADAT") it only takes room.
     let label = short_label(name);
@@ -558,17 +581,26 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // faders run, so their rulers line up; the expand button at the
     // bottom. The meter used to be taller and start lower, so its 0, 6,
     // 10... sat a few pixels off the strips beside it.
-    let top = column![
-        // The same size as a full strip's name beside it.
-        rotated_label(short_label(&p.name).to_string(), theme::TEXT_MD * scale),
-        column![mute_btn, solo_slot],
-    ]
-    .spacing(theme::SPACE_HAIRLINE)
-    // One hairline less than the full strip's: the column's own spacing
-    // adds the one between this band and the meter.
-    .height(Length::Fixed(
-        TOP_BAND_H * scale + (TOP_BAND_GAPS - 1.0) * theme::SPACE_HAIRLINE,
-    ));
+    // The same size as a full strip's name beside it. A colour tag rides
+    // over the top of the band, so the meters stay on the row's grid.
+    let label = rotated_label(short_label(&p.name).to_string(), theme::TEXT_MD * scale);
+    let label: Element<'a, Message> = match p.tag_color {
+        Some(color) => iced::widget::stack![
+            label,
+            container(tag_dot(color, scale))
+                .width(Length::Fill)
+                .align_x(iced::Alignment::Center),
+        ]
+        .into(),
+        None => label,
+    };
+    let top = column![label, column![mute_btn, solo_slot],]
+        .spacing(theme::SPACE_HAIRLINE)
+        // One hairline less than the full strip's: the column's own spacing
+        // adds the one between this band and the meter.
+        .height(Length::Fixed(
+            TOP_BAND_H * scale + (TOP_BAND_GAPS - 1.0) * theme::SPACE_HAIRLINE,
+        ));
     // As tall as the full strip's fader, which gives up `FADER_BOTTOM_GAP`
     // above its dB readout: the same 0 and -60 lines across the row.
     let fader_gap = FADER_BOTTOM_GAP * scale;
@@ -653,7 +685,15 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // (see `app.rs::settings_popover`) — 48V/PAD/Sensitivity/Gain are
     // just the input-only additions to the same panel.
     let has_settings = true;
-    let header = header_row(cid, &p.name, p.type_tag, p.renaming, p.rename_buf, scale);
+    let header = header_row(
+        cid,
+        &p.name,
+        p.type_tag,
+        p.tag_color,
+        p.renaming,
+        p.rename_buf,
+        scale,
+    );
 
     let mute_btn = hint(
         button(centered_label("M", theme::TEXT_SM * scale))
