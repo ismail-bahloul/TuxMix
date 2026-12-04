@@ -114,6 +114,11 @@ impl Key {
         Key::with_parity(0x3000 << 16 | property as u32)
     }
 
+    /// A block 5 record: labels, counters and host status.
+    pub const fn host(property: u16) -> Key {
+        Key::with_parity(0x5000 << 16 | property as u32)
+    }
+
     /// Whether this is a mixer cell (block 4 without bit 9 of the element).
     pub const fn is_cell(self) -> bool {
         self.block() == 4 && self.element() & 0x0200 == 0

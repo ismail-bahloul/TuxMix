@@ -20,6 +20,7 @@ mod layouts;
 mod matrix;
 mod osc;
 mod prefs;
+mod remote;
 mod scenes;
 mod sidebar;
 mod theme;
@@ -181,6 +182,7 @@ fn main() -> iced::Result {
                 state.prefs_path = Some(path);
             }
             app::restore_engine(&mut state);
+            app::restore_remote(&mut state);
             if let Some(view) = start_view {
                 state.view = view;
             }

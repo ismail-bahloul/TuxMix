@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+- TotalMix Remote: RME's TotalMix Remote app can drive TuxMix over the
+  network (TuxMix settings, off by default; port 7009, TCP and UDP). The
+  client sees the unit as TotalMix FX shows it ("Babyface Pro (1)"), with
+  its faders, pans, mutes, solos, stereo links, preamp switches, output
+  faders, Dim, Mono and meters; what it changes goes through the same path
+  as a click in TuxMix. Checked with TotalMix Remote 1.43 for Windows
+  against a Babyface Pro FS: the layout, the Main output, the rate, input
+  mute both ways, a playback fader and the meters. Solo, links and the
+  preamp switches are mapped but not yet tried from the client. EQ,
+  dynamics, snapshots and channel names are not served yet. A firewall must let the client reach port 7009, and a
+  client that cannot resolve the computer's name may never connect: give
+  it the address in its hosts file.
+
 ## 0.3.12 (2026-12-01)
 
 ### Changed

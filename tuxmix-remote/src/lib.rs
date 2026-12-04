@@ -12,11 +12,13 @@
 //! * [`record`]: keys and 8-byte records.
 //! * [`frame`]: the UDP frame header and commands.
 //! * [`meter`]: the meter frame body.
+//! * [`mixer`]: TuxMix's model as records, and client sets as commands.
 //! * [`server`]: HTTP and UDP on one port; the application publishes its
 //!   state and meters and takes the clients' sets.
 
 pub mod frame;
 pub mod meter;
+pub mod mixer;
 pub mod record;
 pub mod server;
 

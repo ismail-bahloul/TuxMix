@@ -49,6 +49,8 @@ pub struct Prefs {
     pub window_size: Option<(f32, f32)>,
     /// Closing the window hides it in the tray instead of quitting.
     pub keep_in_tray: Option<bool>,
+    /// Serve TotalMix Remote clients. Only an opt-in is written.
+    pub remote_server: Option<bool>,
     pub engine_force_quantum: Option<u32>,
     /// The reverb and echo of the FX panel.
     pub host_fx: Option<tuxmix_core::host_fx::HostFx>,
@@ -114,6 +116,7 @@ mod tests {
             engine_force_rate: Some(96_000),
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
+            remote_server: Some(true),
             engine_force_quantum: Some(128),
             host_fx: Some({
                 let mut fx = tuxmix_core::host_fx::HostFx::default();
