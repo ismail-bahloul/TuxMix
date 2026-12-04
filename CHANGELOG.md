@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.13 (2026-12-04)
+
 ### Added
 - GUI: "Keep the CPUs awake while the card plays" (TuxMix settings,
   off by default). While the card streams, TuxMix holds a CPU latency

@@ -1,6 +1,6 @@
 [package]
 name = "tuxmix-tui"
-version = "0.3.12"
+version = "0.3.13"
 edition = "2021"
 description = "TUI for TuxMix — control your RME interface from the terminal"
 license = "GPL-3.0-only"
