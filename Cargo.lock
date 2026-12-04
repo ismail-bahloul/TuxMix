@@ -3865,6 +3865,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxmix-remote"
+version = "0.3.12"
+
+[[package]]
 name = "tuxmix-sys"
 version = "0.3.12"
 dependencies = [
