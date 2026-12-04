@@ -1220,6 +1220,22 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         Message::LayoutStore,
         scale,
     ));
+    // TotalMix's Channel Layout: which strips the Mixer shows. Stored in
+    // the slot with the collapsed strips.
+    let channels = match state.hidden.len() {
+        0 => "channels".to_string(),
+        n => format!("channels \u{00b7} {n} hidden"),
+    };
+    body = body.push(
+        container(
+            button(text(channels).size(theme::TEXT_XS * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+                .style(theme::ghost_button)
+                .on_press(Message::ToggleChannelLayout),
+        )
+        .width(Length::Fill)
+        .align_x(iced::Alignment::End),
+    );
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)

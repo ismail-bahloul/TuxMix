@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- GUI: strips can be hidden from the Mixer, like TotalMix's Channel
+  Layout. "channels" in the Mixer Layout panel lists every strip with a
+  shown/hidden switch and a "show all"; the Matrix and Quick views keep
+  every channel, and the Control Room's Main cannot be hidden. Hidden strips
+  are kept across launches and stored in the Mixer Layout slots with the
+  collapsed ones; a slot stored by an older version still loads.
+
 ## 0.3.12 (2026-12-01)
 
 ### Changed

@@ -1012,6 +1012,12 @@ pub enum Message {
     /// `LayoutStore` will save into.
     LayoutClicked(u8),
     LayoutStore,
+    /// Opens or closes the Channel Layout dialog (hiding strips).
+    ToggleChannelLayout,
+    /// Hides (`true`) or shows a strip in the Mixer.
+    SetStripHidden(ChannelId, bool),
+    /// Shows every hidden strip again.
+    ShowAllStrips,
     /// Double-click on a strip's name: start typing a new one for `cid`.
     RenameStart(ChannelId),
     RenameChanged(String),
@@ -1135,6 +1141,13 @@ pub struct TuxMix {
     /// the set means collapsed. This is the *target* state; the strip may
     /// still be mid-transition, tracked separately in `collapse_anim`.
     pub collapsed: HashSet<ChannelId>,
+    /// Strips hidden from the Mixer, like TotalMix's Channel Layout: the
+    /// Matrix and Quick views still show them. Saved in the preferences
+    /// and, with `collapsed`, in the Mixer Layout slots. A linked pair is
+    /// hidden by its left channel, the one its strip stands for.
+    pub hidden: HashSet<ChannelId>,
+    /// The Channel Layout dialog is open.
+    pub show_channel_layout: bool,
     /// The low-cut frequency each input had when it was switched off, so
     /// switching it on again brings it back: off is the frequency 0, which
     /// keeps nothing to bring back.
@@ -1300,7 +1313,7 @@ pub struct TuxMix {
     /// existing membership.
     pub group_editing: bool,
     /// `None` = that slot has never been stored to.
-    pub layouts: [Option<HashSet<ChannelId>>; 6],
+    pub layouts: [Option<crate::layouts::Layout>; 6],
     pub active_layout: Option<usize>,
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
@@ -1649,6 +1662,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         playback_from_unit: false,
         output_meters: vec![MeterAnim::new(); n_outputs],
         collapsed: HashSet::new(),
+        hidden: HashSet::new(),
+        show_channel_layout: false,
         eq_low_cut_memory: HashMap::new(),
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
@@ -1799,6 +1814,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         window_size: state.window_size,
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
+        hidden: state.hidden.iter().copied().collect(),
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
@@ -1849,6 +1865,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.show_original_names = prefs.show_original_names;
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
+    state.hidden = prefs.hidden.iter().copied().collect();
     state.engine_force_rate = prefs.engine_force_rate.unwrap_or(0);
     state.engine_force_quantum = prefs.engine_force_quantum.unwrap_or(0);
     if let Some(fx) = prefs.host_fx {
@@ -1918,6 +1935,9 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ZoomOut
             | Message::ZoomReset
             | Message::SetKeepInTray(_)
+            | Message::SetStripHidden(..)
+            | Message::ShowAllStrips
+            | Message::LayoutClicked(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
@@ -2484,6 +2504,9 @@ fn is_undoable(message: &Message) -> bool {
             | Message::GroupClear
             | Message::LayoutClicked(_)
             | Message::LayoutStore
+            | Message::ToggleChannelLayout
+            | Message::SetStripHidden(..)
+            | Message::ShowAllStrips
     )
 }
 
@@ -2924,6 +2947,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.show_device_panel = false;
             } else if state.show_settings {
                 state.show_settings = false;
+            } else if state.show_channel_layout {
+                state.show_channel_layout = false;
             } else if route_popover_open(state) {
                 // The bus popover is an overlay like the panels above;
                 // Settings/Eq/Trim are inline and keep their own toggle.
@@ -3774,10 +3799,22 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.groups = Default::default();
             state.group_editing = false;
         }
+        Message::ToggleChannelLayout => {
+            state.show_channel_layout = !state.show_channel_layout;
+        }
+        Message::SetStripHidden(cid, hide) => {
+            if hide {
+                state.hidden.insert(cid);
+            } else {
+                state.hidden.remove(&cid);
+            }
+        }
+        Message::ShowAllStrips => state.hidden.clear(),
         Message::LayoutClicked(n) => {
             state.active_layout = Some(n as usize);
-            if let Some(set) = state.layouts.get((n - 1) as usize).cloned().flatten() {
-                state.collapsed = set;
+            if let Some(layout) = state.layouts.get((n - 1) as usize).cloned().flatten() {
+                state.collapsed = layout.collapsed;
+                state.hidden = layout.hidden;
                 // Bulk recall snaps instantly (matching Scene recall,
                 // which doesn't animate faders either) — clear any
                 // in-flight collapse animations so a stale one can't
@@ -3787,8 +3824,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::LayoutStore => {
             if let Some(n) = state.active_layout {
-                state.layouts[(n - 1) as usize] = Some(state.collapsed.clone());
-                if let Err(e) = crate::layouts::save_layout_file(n as u8, &state.collapsed) {
+                let layout = crate::layouts::Layout {
+                    collapsed: state.collapsed.clone(),
+                    hidden: state.hidden.clone(),
+                };
+                state.layouts[(n - 1) as usize] = Some(layout.clone());
+                if let Err(e) = crate::layouts::save_layout_file(n as u8, &layout) {
                     log::warn!("Failed to store layout {n}: {e}");
                 }
             }
@@ -4171,6 +4212,12 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
     }
     if state.show_settings {
         base = stack(vec![base, settings_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+    if state.show_channel_layout {
+        base = stack(vec![base, channel_layout_panel(state)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -4810,6 +4857,148 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
     popover(state, body.into(), Message::ToggleSettings)
+}
+
+/// A strip's name as the Mixer shows it: the user's name if any, and one
+/// name for a linked pair.
+fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
+    let name = |c: ChannelId| -> String {
+        if let Some(label) = user_label(state, c) {
+            return label.to_string();
+        }
+        match c {
+            ChannelId::Input(i) => state.device.inputs().get(i).map(|ch| ch.name.clone()),
+            ChannelId::Playback(i) => state.device.playbacks().get(i).map(|ch| ch.name.clone()),
+            ChannelId::Output(i) => state.device.outputs().get(i).map(|ch| ch.name.clone()),
+        }
+        .unwrap_or_default()
+    };
+    let (linked, right) = match cid {
+        ChannelId::Input(i) => (
+            state.device.input_pair_linked(i / 2),
+            ChannelId::Input(i + 1),
+        ),
+        ChannelId::Playback(i) => (
+            state.device.playback_linked(i / 2),
+            ChannelId::Playback(i + 1),
+        ),
+        ChannelId::Output(i) => (state.device.output_linked(i / 2), ChannelId::Output(i + 1)),
+    };
+    let left = name(cid);
+    let full = if linked {
+        pair_bus_label(&left, &name(right))
+    } else {
+        left
+    };
+    short_label(&full).to_string()
+}
+
+/// The strips the Mixer can show for each section, hidden ones included,
+/// in its order: one per linked pair, both channels of a split one.
+fn layout_sections(state: &TuxMix) -> [(&'static str, Vec<ChannelId>); 3] {
+    let d = &state.device;
+    [
+        (
+            "HARDWARE INPUTS",
+            shown_channels(
+                d.inputs().len() / 2,
+                |p| d.input_pair_linked(p),
+                ChannelId::Input,
+            ),
+        ),
+        (
+            "SOFTWARE PLAYBACK",
+            shown_channels(
+                d.playbacks().len() / 2,
+                |p| d.playback_linked(p),
+                ChannelId::Playback,
+            ),
+        ),
+        (
+            "HARDWARE OUTPUTS",
+            shown_channels(
+                d.outputs().len() / 2,
+                |p| d.output_linked(p),
+                ChannelId::Output,
+            )
+            .into_iter()
+            .filter(|&c| !is_control_room_main(state, c))
+            .collect(),
+        ),
+    ]
+}
+
+/// Whether output `cid` is drawn as the Control Room's Main strip, which
+/// the Channel Layout leaves out: like TotalMix's, it cannot be hidden.
+fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
+    let ChannelId::Output(o) = cid else {
+        return false;
+    };
+    state.device.protocol_features() && main_pair(state) == Some(o / 2)
+}
+
+/// TotalMix's Options > Channel Layout: every strip of the Mixer, with a
+/// switch to hide it there. Hidden strips stay in the Matrix and Quick.
+fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let header = row![
+        text("Channel layout")
+            .color(theme::TEXT_PRIMARY)
+            .size(theme::TEXT_MD * scale),
+        iced::widget::Space::new().width(Length::Fill),
+        button(text("Close").size(theme::TEXT_XS * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleChannelLayout),
+    ]
+    .align_y(iced::Alignment::Center);
+    let mut list = column![].spacing(theme::SPACE_SM * scale);
+    for (title, cids) in layout_sections(state) {
+        list = list.push(
+            text(title)
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_MICRO * scale),
+        );
+        for cid in cids {
+            let shown = !state.hidden.contains(&cid);
+            let visibility = button(
+                text(if shown { "shown" } else { "hidden" })
+                    .size(theme::TEXT_XS * scale)
+                    .center(),
+            )
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            .width(Length::Fixed(64.0 * scale))
+            .style(theme::toggle_button(shown, theme::ACCENT))
+            .on_press(Message::SetStripHidden(cid, shown));
+            let name = text(strip_display_name(state, cid))
+                .size(theme::TEXT_SM * scale)
+                .color(if shown {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_SEC
+                })
+                .width(Length::Fill);
+            list = list.push(
+                row![visibility, name]
+                    .spacing(theme::SPACE_MD * scale)
+                    .align_y(iced::Alignment::Center),
+            );
+        }
+    }
+    let footer = button(text("show all").size(theme::TEXT_XS * scale))
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        .style(theme::ghost_button)
+        .on_press_maybe((!state.hidden.is_empty()).then_some(Message::ShowAllStrips));
+    let body = column![
+        header,
+        scrollable(list).height(Length::Fixed(420.0 * scale)),
+        container(footer)
+            .width(Length::Fill)
+            .align_x(iced::Alignment::End),
+    ]
+    .spacing(theme::SPACE_LG * scale)
+    .width(Length::Fill);
+    popover(state, body.into(), Message::ToggleChannelLayout)
 }
 
 /// A sample rate as people say it: "48 kHz", "44.1 kHz", "176.4 kHz".
@@ -6578,16 +6767,18 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     // height is shared between, so it is worked out first, from the
     // widths alone (they do not depend on the fader height).
     let scale = state.ui_scale;
-    let input_cids = shown_channels(
+    let mut input_cids = shown_channels(
         state.device.inputs().len() / 2,
         |p| state.device.input_pair_linked(p),
         ChannelId::Input,
     );
-    let pb_cids = shown_channels(
+    let mut pb_cids = shown_channels(
         state.device.playbacks().len() / 2,
         |p| state.device.playback_linked(p),
         ChannelId::Playback,
     );
+    input_cids.retain(|c| !state.hidden.contains(c));
+    pb_cids.retain(|c| !state.hidden.contains(c));
     // `page_frame`'s own horizontal padding, plus a small safety margin so a
     // borderline-fitting row biases toward scrolling instead of clipping.
     // The sidebar's width comes off too: the mixer only gets what is left
@@ -6643,6 +6834,9 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Input(ch_idx);
+            if state.hidden.contains(&cid) {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -6742,6 +6936,9 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Playback(ch_idx);
+            if state.hidden.contains(&cid) {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -6808,6 +7005,10 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Output(ch_idx);
+            // The Main strip lives in the Control Room, which cannot hide.
+            if state.hidden.contains(&cid) && !is_main {
+                continue;
+            }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
             if linked {
@@ -9394,10 +9595,79 @@ mod tests {
     fn layout_clicked_recalls_the_stored_collapsed_set() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(0);
-        state.layouts[0] = Some(HashSet::from([cid]));
+        state.layouts[0] = Some(crate::layouts::Layout {
+            collapsed: HashSet::from([cid]),
+            hidden: HashSet::from([ChannelId::Output(4)]),
+        });
         let _ = update(&mut state, Message::LayoutClicked(1));
         assert_eq!(state.active_layout, Some(1));
         assert!(state.collapsed.contains(&cid));
+        assert!(
+            state.hidden.contains(&ChannelId::Output(4)),
+            "hidden strips too"
+        );
+    }
+
+    /// Hiding a strip is GUI state: saved in the preferences, kept off the
+    /// undo stack, and shown again by "show all".
+    #[test]
+    fn a_hidden_strip_is_saved_and_shown_again() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Playback(2);
+        let _ = update(&mut state, Message::SetStripHidden(cid, true));
+        assert!(state.hidden.contains(&cid));
+        assert!(super::changes_prefs(&Message::SetStripHidden(cid, true)));
+        assert!(!is_undoable(&Message::SetStripHidden(cid, true)));
+        let prefs = prefs_of(&state);
+        assert_eq!(prefs.hidden, vec![cid]);
+        let mut fresh = new(true, None, None);
+        apply_prefs(&mut fresh, prefs);
+        assert!(fresh.hidden.contains(&cid));
+        let _ = update(&mut fresh, Message::ShowAllStrips);
+        assert!(fresh.hidden.is_empty());
+    }
+
+    #[test]
+    fn escape_closes_the_channel_layout() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleChannelLayout);
+        assert!(state.show_channel_layout);
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.show_channel_layout);
+    }
+
+    /// A stored layout carries the hidden strips with the collapsed ones.
+    #[test]
+    fn layout_store_saves_the_hidden_strips() {
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Input(4), true),
+        );
+        state.active_layout = Some(6);
+        let _ = update(&mut state, Message::LayoutStore);
+        let stored = state.layouts[5].clone().expect("stored");
+        assert!(stored.hidden.contains(&ChannelId::Input(4)));
+    }
+
+    /// The Channel Layout dialog lists every strip of a section, hidden
+    /// ones included, one per linked pair.
+    #[test]
+    fn the_channel_layout_lists_hidden_strips_too() {
+        let mut state = new(true, None, None);
+        let before = super::layout_sections(&state)[1].1.clone();
+        let _ = update(&mut state, Message::SetStripHidden(before[0], true));
+        assert_eq!(super::layout_sections(&state)[1].1, before);
+        assert!(
+            !before.contains(&ChannelId::Playback(1)),
+            "a linked pair is one strip"
+        );
+        let main = super::main_pair(&state).expect("the mock has a Main pair");
+        let outputs = &super::layout_sections(&state)[2].1;
+        assert!(
+            !outputs.contains(&ChannelId::Output(main * 2)),
+            "the Main stays"
+        );
     }
 
     #[test]
