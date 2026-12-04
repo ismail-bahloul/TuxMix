@@ -466,19 +466,14 @@ fn header_row<'a>(
     // matching `.wrapping(None)` added to every other `text()` in
     // `full_strip` below for the same reason.
     let mut header = row![].spacing(theme::SPACE_HAIRLINE);
-    let name_text = text(short_label(name).to_string())
+    let mut name_text = text(short_label(name).to_string())
         .size(theme::TEXT_MD * scale)
         .wrapping(advanced_text::Wrapping::None);
-    // A colour fills the name field, as in TotalMix; no vertical padding,
-    // so the row keeps the height of its neighbours.
-    header = match tag_color {
-        Some(color) => header.push(
-            container(name_text)
-                .padding([0.0, theme::SPACE_TIGHT * scale])
-                .style(theme::tag_name(color)),
-        ),
-        None => header.push(name_text),
-    };
+    // A coloured strip writes its name in its colour too.
+    if let Some(color) = tag_color {
+        name_text = name_text.color(color);
+    }
+    header = header.push(name_text);
     // The tag says what kind of channel this is; when the name already
     // starts with it ("ADAT3/4" + "ADAT") it only takes room.
     let label = short_label(name);

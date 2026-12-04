@@ -4774,23 +4774,26 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         );
     }
 
-    popover(state, body.into(), Message::ToggleDevicePanel)
+    popover(state, body.into(), Message::ToggleDevicePanel, POPOVER_W)
 }
 
 /// The card of a popover docked beside the sidebar, closing on `close` when
 /// a click lands outside it.
+/// The width of the device and settings popovers.
+const POPOVER_W: f32 = 320.0;
+
 fn popover<'a>(
     state: &'a TuxMix,
     body: Element<'a, Message>,
     close: Message,
+    card_w: f32,
 ) -> Element<'a, Message> {
     let scale = state.ui_scale;
-    const CARD_W: f32 = 320.0;
     let card = opaque(
         container(body)
             .style(theme::dialog)
             .padding(theme::SPACE_XL * scale)
-            .width(Length::Fixed(CARD_W * scale)),
+            .width(Length::Fixed(card_w * scale)),
     );
 
     // One layer, not a catcher stacked under the card: in a `stack`, the
@@ -4892,7 +4895,7 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
     let body = column![header, background]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
-    popover(state, body.into(), Message::ToggleSettings)
+    popover(state, body.into(), Message::ToggleSettings, POPOVER_W)
 }
 
 /// A strip's colour tag, if the user gave it one.
@@ -5057,43 +5060,75 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
             .on_press(Message::ToggleChannelLayout),
     ]
     .align_y(iced::Alignment::Center);
-    let mut list = column![].spacing(theme::SPACE_SM * scale);
+    // Three columns, as in TotalMix's dialog: the channel, its hide box
+    // and its colour. Fixed widths for the last two keep every row aligned.
+    const HIDE_W: f32 = 36.0;
+    const COLOUR_W: f32 = 96.0;
+    let caption = |label: &'static str| {
+        text(label)
+            .color(theme::TEXT_SEC)
+            .size(theme::TEXT_MICRO * scale)
+    };
+    let columns = row![
+        caption("CHANNEL").width(Length::Fill),
+        container(caption("HIDE"))
+            .width(Length::Fixed(HIDE_W * scale))
+            .center_x(Length::Fixed(HIDE_W * scale)),
+        container(caption("COLOUR")).width(Length::Fixed(COLOUR_W * scale)),
+    ]
+    .padding([0.0, theme::SPACE_SM * scale]);
+    let mut list = column![].spacing(theme::SPACE_HAIRLINE * scale);
     for (title, cids) in layout_sections(state) {
         list = list.push(
-            text(title)
-                .color(theme::TEXT_SEC)
-                .size(theme::TEXT_MICRO * scale),
+            row![
+                caption(title),
+                iced::widget::rule::horizontal(1),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .padding(iced::Padding {
+                top: theme::SPACE_LG * scale,
+                bottom: theme::SPACE_TIGHT * scale,
+                left: theme::SPACE_SM * scale,
+                right: 0.0,
+            }),
         );
         for cid in cids {
-            let shown = !state.hidden.contains(&cid);
-            let visibility = button(
-                text(if shown { "shown" } else { "hidden" })
-                    .size(theme::TEXT_XS * scale)
-                    .center(),
-            )
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-            .width(Length::Fixed(64.0 * scale))
-            .style(theme::toggle_button(shown, theme::ACCENT))
-            .on_press(Message::SetStripHidden(cid, shown));
-            let name = text(strip_display_name(state, cid))
-                .size(theme::TEXT_SM * scale)
-                .color(if shown {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_SEC
-                })
-                .width(Length::Fill);
-            let line = row![visibility, name, tag_swatches(state, cid)]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center);
+            let hidden = state.hidden.contains(&cid);
+            let d = 12.0 * scale;
+            let hide = hint(
+                button(
+                    container(iced::widget::Space::new().width(d).height(d))
+                        .style(theme::hide_box(hidden)),
+                )
+                .padding(theme::SPACE_TIGHT * scale)
+                .style(theme::ghost_button)
+                .on_press(Message::SetStripHidden(cid, !hidden)),
+                if hidden { "show in the Mixer and Matrix" } else { "hide from the Mixer and Matrix" },
+                scale,
+            );
+            let name_color = match (hidden, strip_tag_color(state, cid)) {
+                (true, _) => theme::TEXT_SEC,
+                (false, Some(c)) => c,
+                (false, None) => theme::TEXT_PRIMARY,
+            };
+            let line = row![
+                text(strip_display_name(state, cid))
+                    .size(theme::TEXT_SM * scale)
+                    .color(name_color)
+                    .width(Length::Fill),
+                container(hide).center_x(Length::Fixed(HIDE_W * scale)),
+                container(tag_swatches(state, cid)).width(Length::Fixed(COLOUR_W * scale)),
+            ]
+            .align_y(iced::Alignment::Center);
             // The strip it was opened on (right-click) stands out.
             let focused = state.channel_layout_focus == Some(cid);
             list = list.push(
                 container(line)
-                    .padding([theme::SPACE_HAIRLINE * scale, theme::SPACE_TIGHT * scale])
+                    .padding([theme::SPACE_HAIRLINE * scale, theme::SPACE_SM * scale])
                     .style(move |t: &iced::Theme| {
                         if focused {
-                            theme::strip_panel(true, false, false, None)(t)
+                            theme::layout_row_focus(t)
                         } else {
                             container::Style::default()
                         }
@@ -5107,14 +5142,22 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
         .on_press_maybe((!state.hidden.is_empty()).then_some(Message::ShowAllStrips));
     let body = column![
         header,
-        scrollable(list).height(Length::Fixed(420.0 * scale)),
+        columns,
+        // Room on the right for the scrollbar, so it never covers a swatch.
+        scrollable(container(list).padding(iced::Padding {
+            right: theme::SPACE_LG * scale,
+            ..iced::Padding::ZERO
+        }))
+        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .style(theme::scrollable)
+        .height(Length::Fixed(420.0 * scale)),
         container(footer)
             .width(Length::Fill)
             .align_x(iced::Alignment::End),
     ]
-    .spacing(theme::SPACE_LG * scale)
+    .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
-    popover(state, body.into(), Message::ToggleChannelLayout)
+    popover(state, body.into(), Message::ToggleChannelLayout, 380.0)
 }
 
 /// A sample rate as people say it: "48 kHz", "44.1 kHz", "176.4 kHz".

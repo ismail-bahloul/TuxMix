@@ -247,11 +247,24 @@ pub fn tag_dot(color: Color, ring: bool) -> impl Fn(&iced::Theme) -> container::
     }
 }
 
-/// A strip's name on its colour, as TotalMix fills the name field.
-pub fn tag_name(color: Color) -> impl Fn(&iced::Theme) -> container::Style {
+/// The Channel Layout's "hide" box: an empty square, filled when the
+/// channel is hidden.
+pub fn hide_box(checked: bool) -> impl Fn(&iced::Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(color)),
-        text_color: Some(BG_DEEP),
+        background: checked.then_some(Background::Color(TEXT_PRIMARY)),
+        border: Border {
+            color: if checked { TEXT_PRIMARY } else { TEXT_SEC },
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The Channel Layout row of the strip it was opened on.
+pub fn layout_row_focus(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SURFACE_HI)),
         border: Border {
             radius: RADIUS_SM.into(),
             ..Border::default()

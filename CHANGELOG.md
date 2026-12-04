@@ -12,8 +12,9 @@
   are kept across launches and stored in the Mixer Layout slots with the
   collapsed ones; a slot stored by an older version still loads.
 - GUI: strips can carry a colour, picked in the same Channel Layout
-  dialog. As in TotalMix it tints the whole strip and fills its name field
-  (a collapsed strip shows a dot over its top).
+  dialog. As in TotalMix it tints the whole strip and its name (a collapsed
+  strip shows a dot over its top). The dialog is a table like TotalMix's:
+  channel, hide box, colour.
   Five tags (violet, magenta, rose, sand, slate) that stay clear of every
   hue the mixer already gives a meaning; kept across launches.
 
