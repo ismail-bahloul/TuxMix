@@ -11,6 +11,15 @@
 - The WirePlumber rules advertise the nine rates the card runs instead of
   a 32-192 kHz range, so applications only offer real rates.
 
+### Fixed
+- A linked stereo pair moved by another mixer (alsamixer, QasMixer, the
+  front panel) now updates its fader when only the right side changed.
+  The re-read tested each side on its own and skipped the left strip,
+  which is the one the fader shows (#113).
+- Class compliant mode: a level that reads back as 1 (a crosspoint the
+  kernel bug has stranded, or a `Main-Out` nothing wrote since the module
+  loaded) shows as off instead of -90.3 dB (#115).
+
 ## 0.3.12 (2026-12-01)
 
 ### Changed
