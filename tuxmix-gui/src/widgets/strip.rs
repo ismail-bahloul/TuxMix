@@ -264,6 +264,9 @@ pub struct StripParams<'a> {
     /// matches `cid`'s kind) — TotalMix's default, shown/toggled from
     /// the Settings flyout for every channel kind.
     pub stereo_linked: bool,
+    /// An output pair with a balance (`RmeDevice::has_output_balance`):
+    /// its pan knob is live. Other outputs show it inert.
+    pub has_balance: bool,
     /// Which flyout (if any) is currently open *for this strip* — lights
     /// up the matching trigger (gear icon for `Settings`, the route
     /// button for `Route`); `app.rs` owns the actual popover content.
@@ -759,36 +762,19 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // route picker (below) after it, the fader ends up vertically
     // centered in the strip's own flow instead of front-loaded.
     //
-    // Outputs get this row too now, even though there's nothing real to
-    // back it with yet — the user caught that skipping it made Output
-    // strips visibly *shorter* than Input/Playback ones (confirmed via a
-    // live screenshot: ~257px vs ~307px), when the real TotalMix
-    // reference shows every strip, outputs included, at the exact same
-    // height *and* with a knob in this exact spot (labeled "C", same as
-    // an input's pan). That knob is very likely a real output-bus
-    // **balance** control, not pan-into-a-bus (which wouldn't make sense
-    // for an output) — but `RmeDevice::set_pan`'s signature is
-    // `(channel, output)`, built for routing a channel's signal *into* a
-    // submix, and neither `tuxmix-core` nor `tuxmix-usb`'s protocol layer
-    // has anything resembling an output-master balance register (checked
-    // both before writing this).
-    //
-    // First attempt reserved a blank `Space` here instead of a knob — the
-    // user pointed out that read as the control being entirely missing,
-    // not "present but not applicable yet." A dimmed, non-interactive
-    // knob (`Knob::interactive: false`, see its own doc comment) reads
-    // correctly as the latter — same footprint, same "C" TotalMix shows,
-    // just visibly inert — without shipping a knob that would silently
-    // do nothing if someone tried to drag it. `on_change`/`on_reset` are
-    // genuinely unreachable: `interactive: false` makes `Knob::update`
-    // return early before either could ever be invoked.
+    // Outputs get this row too, as in TotalMix: on a linked output pair
+    // it is the balance (TotalMix FX lowers the far side's master, see
+    // `RmeDevice::set_output_balance`). An output without one (a split
+    // pair, or the USB backend's one channel per pair) shows the knob
+    // dimmed and inert (`Knob::interactive: false`): same footprint, same
+    // "C", nothing to drag.
     let pan_str = match p.pan.cmp(&0) {
         std::cmp::Ordering::Less => format!("L{}", -p.pan),
         std::cmp::Ordering::Greater => format!("R{}", p.pan),
         std::cmp::Ordering::Equal => "C".to_string(),
     };
     let is_output = matches!(cid, ChannelId::Output(_));
-    let pan_knob = if is_output {
+    let pan_knob = if is_output && !p.has_balance {
         Knob {
             tint: None,
             value: 0.0,
@@ -817,8 +803,10 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             on_reset: Box::new(move || Message::PanReset(cid, out)),
         }
     };
-    let pan_hint = if is_output {
-        "Output balance — not yet implemented (no known hardware register)"
+    let pan_hint = if is_output && p.has_balance {
+        "Balance — drag, scroll, or double-click to reset"
+    } else if is_output {
+        "No balance on a split output"
     } else {
         "Pan — drag, scroll, or double-click to reset"
     };

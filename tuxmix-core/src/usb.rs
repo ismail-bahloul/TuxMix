@@ -148,7 +148,7 @@ impl StereoMix {
 /// the far side drops, linearly (TotalMix FX, usbmon 2026-11-26: R50 puts
 /// the left side at half and leaves the right one).
 fn balanced_raw(raw: u16, pan: i8) -> (u16, u16) {
-    let (gl, gr) = crate::babyface::balance_gains(pan);
+    let (gl, gr) = crate::device::balance_gains(pan);
     let side = |g: f32| (f32::from(raw) * g).round() as u16;
     (side(gl), side(gr))
 }

@@ -10,7 +10,7 @@ use log::info;
 use crate::channel::OutputChannel;
 use crate::channel::*;
 use crate::curves::{fader_db_to_raw, fader_raw_to_db};
-use crate::device::{DeviceSettings, RmeDevice, FX_LEVEL_OFF_DB};
+use crate::device::{balance_gains, balance_join, DeviceSettings, RmeDevice, FX_LEVEL_OFF_DB};
 use crate::error::Error;
 use crate::mixer::AlsaMixer;
 use crate::profile::DeviceProfile;
@@ -356,17 +356,6 @@ fn is_cc_crosspoint(name: &str) -> bool {
         && name.matches('-').count() == 2
 }
 
-/// The inverse of [`pan_split`]: the volume is the power sum of the two
-/// sides and the pan is their angle.
-/// The share of a stereo strip's level each side keeps at balance `pan`
-/// (-100..=100), as TotalMix FX writes it: only the far side drops, and
-/// linearly. R50 halves the left side and leaves the right one alone
-/// (usbmon on TotalMix FX, 2026-11-26).
-pub(crate) fn balance_gains(pan: i8) -> (f32, f32) {
-    let p = f32::from(pan.clamp(-100, 100)) / 100.0;
-    (1.0 - p.max(0.0), 1.0 - (-p).max(0.0))
-}
-
 /// The share `side` keeps, see [`balance_gains`].
 fn balance_gain(pan: i8, side: SelemChannelId) -> f32 {
     let (l, r) = balance_gains(pan);
@@ -377,21 +366,8 @@ fn balance_gain(pan: i8, side: SelemChannelId) -> f32 {
     }
 }
 
-/// A stereo strip's (level, balance) back from its two sides: the louder
-/// side is the level, the quieter one tells the balance.
-fn balance_join(l: f32, r: f32) -> (f32, i8) {
-    let level = l.max(r);
-    if level <= 0.0 {
-        return (0.0, 0);
-    }
-    let pan = if l < r {
-        (1.0 - l / r) * 100.0
-    } else {
-        -(1.0 - r / l) * 100.0
-    };
-    (level, pan.round().clamp(-100.0, 100.0) as i8)
-}
-
+/// The inverse of [`pan_split`]: the volume is the power sum of the two
+/// sides and the pan is their angle.
 fn pan_join(l: f32, r: f32) -> (f32, i8) {
     let volume = l.hypot(r);
     let pan = if volume > 0.0 {
