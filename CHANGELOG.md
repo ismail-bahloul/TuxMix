@@ -19,6 +19,10 @@
   the Main at its own gain and cuts everything else; Talkback dims every
   source into the Main (-20 dB by default) and mutes its FX return. Off,
   or a CUE, puts the Main's mix back as it was.
+- GUI: with kernel driver 0.2.7 (its new "Main Out" control), the unit's
+  own Dim, Mono and CUE follow the Main to any output: TuxMix points the
+  driver at the Main picked in the Control Room, and Mono is no longer
+  greyed out there. Older drivers keep TuxMix doing Dim and CUE itself.
 
 ### Changed
 - GUI: the Channel Layout lists the Control Room's Main with the outputs,

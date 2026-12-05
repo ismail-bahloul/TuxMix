@@ -60,6 +60,9 @@ pub struct MockBabyfacePro {
     /// `TUXMIX_MOCK_DISCONNECT` so the disconnected chip can be looked at
     /// without unplugging anything, and flippable at runtime for tests.
     connected: bool,
+    /// A driver's `Main Out` (see `RmeDevice::main_out`): `None` for the
+    /// older drivers, which is what the mock is unless a test says so.
+    main_out: Option<usize>,
     /// Crosspoints written with `write_crosspoint_raw`: the hardware side,
     /// keyed by (source channel, output pair). A model write (`set_volume`,
     /// `set_pan`) rewrites the real crosspoint, so it drops the cell here;
@@ -159,6 +162,7 @@ impl MockBabyfacePro {
             // disconnected chip is screenshotted without unplugging
             // anything.
             connected: std::env::var_os("TUXMIX_MOCK_DISCONNECT").is_none(),
+            main_out: None,
         })
     }
 
@@ -208,6 +212,12 @@ impl MockBabyfacePro {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// Give this mock a driver whose Main can move (see
+    /// `RmeDevice::main_out`), on the profile's Main, or take it away.
+    pub fn set_driver_main_out(&mut self, on: bool) {
+        self.main_out = on.then_some(self.profile().main_pair).flatten();
     }
 
     fn update_meters(&mut self) {
@@ -624,6 +634,21 @@ impl RmeDevice for MockBabyfacePro {
 
     fn has_main_mono(&self) -> bool {
         true
+    }
+
+    fn main_out(&self) -> Option<usize> {
+        self.main_out
+    }
+
+    fn set_main_out(&mut self, pair: usize) -> Result<(), Error> {
+        if self.main_out.is_none() {
+            return Err(Error::InvalidChannel("No Main Out".into()));
+        }
+        if pair >= self.output_pair_count() {
+            return Err(Error::InvalidChannel(format!("Output {pair}")));
+        }
+        self.main_out = Some(pair);
+        Ok(())
     }
 
     fn set_main_mono(&mut self, on: bool) -> Result<(), Error> {
