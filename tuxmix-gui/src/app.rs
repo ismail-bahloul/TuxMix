@@ -335,6 +335,8 @@ pub struct TakeoverState {
     pub main: usize,
     pub saved: SubmixSends,
     pub fx_return: Option<f32>,
+    /// Talkback with Phones assigned: the Phones pair and its own submix.
+    pub phones: Option<(usize, SubmixSends)>,
 }
 
 /// Starts takeover `kind` on the Main (`None` ends the one in place).
@@ -347,6 +349,9 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
         if let Some(db) = t.fx_return {
             state.device.set_fx_return(t.main, db)?;
         }
+        if let Some((pair, saved)) = t.phones {
+            write_submix(state, pair, &saved)?;
+        }
     }
     let Some(kind) = kind else {
         return Ok(());
@@ -355,6 +360,10 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
         return Ok(());
     };
     if kind == Takeover::ExtInput && state.ext_input.is_none() {
+        return Ok(());
+    }
+    // TotalMix's Talkback does nothing without a talkback input.
+    if kind == Takeover::Talkback && state.talkback_input.is_none() {
         return Ok(());
     }
     end_cue(state)?;
@@ -393,11 +402,39 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
     } else {
         None
     };
+    // Talkback with Phones assigned also talks into the Phones: their
+    // mix drops by the same cut and the talkback input comes in at 0 dB,
+    // a mono one in the centre (TotalMix FX 2.10, usbmon 2026-12-05).
+    let phones = match (kind, state.phones, state.talkback_input) {
+        (Takeover::Talkback, Some(pair), Some(input)) if pair != main => {
+            if state.soft_cue.is_some() {
+                set_soft_cue(state, 0, false)?;
+            }
+            let own = submix_of(state, pair);
+            let cut = 10f32.powf(state.talkback_dim_db / 20.0);
+            let mono = state
+                .device
+                .inputs()
+                .get(input)
+                .is_some_and(|c| c.is_mono());
+            let sends: SubmixSends = own
+                .iter()
+                .map(|&(c, v, pan)| match c {
+                    ChannelId::Input(i) if i == input => (c, 1.0, if mono { 0 } else { pan }),
+                    _ => (c, v * cut, pan),
+                })
+                .collect();
+            write_submix(state, pair, &sends)?;
+            Some((pair, own))
+        }
+        _ => None,
+    };
     state.takeover = Some(TakeoverState {
         kind,
         main,
         saved,
         fx_return,
+        phones,
     });
     Ok(())
 }
@@ -1438,6 +1475,8 @@ pub enum Message {
     SetPhones(Option<usize>),
     /// TotalMix's "Cue/PFL to": `true` for the Phones.
     SetCueToPhones(bool),
+    /// The talkback mic's input channel (Mixer Settings > Talkback).
+    SetTalkbackInput(Option<usize>),
     /// Control Room: Ext. Input on or off (`Takeover::ExtInput`).
     ExtInputToggle,
     /// Control Room: Talkback on or off (`Takeover::Talkback`).
@@ -1699,6 +1738,9 @@ pub struct TuxMix {
     /// Talkback's cut on the Main (TotalMix's default: -20 dB). Saved in
     /// the prefs.
     pub talkback_dim_db: f32,
+    /// TotalMix's Mixer Settings > Talkback > Input: the input channel the
+    /// talkback mic is on. Talkback does nothing without one.
+    pub talkback_input: Option<usize>,
     /// Manual UI zoom for the mixer/matrix views — every text size and
     /// widget dimension there is multiplied by this. Changed only by
     /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
@@ -2220,6 +2262,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         ext_input: None,
         ext_gain_db: -3.0,
         talkback_dim_db: -20.0,
+        talkback_input: None,
         ui_scale: theme::SCALE_DEFAULT,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
@@ -2376,6 +2419,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         ext_input: state.ext_input,
         ext_gain_db: Some(state.ext_gain_db),
         talkback_dim_db: Some(state.talkback_dim_db),
+        talkback_input: state.talkback_input,
         main_b: state.main_b,
         speaker_b: state.speaker_b,
         phones: state.phones,
@@ -2443,6 +2487,9 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         .filter(|&p| p < state.device.inputs().len() / 2);
     state.ext_gain_db = prefs.ext_gain_db.unwrap_or(-3.0).clamp(-65.0, 6.0);
     state.talkback_dim_db = prefs.talkback_dim_db.unwrap_or(-20.0).clamp(-65.0, 0.0);
+    state.talkback_input = prefs
+        .talkback_input
+        .filter(|&i| i < state.device.inputs().len());
     // B as it was left on the unit (muted, or playing with Speaker B).
     let pairs = state.device.output_pair_count();
     state.main_b = prefs
@@ -2635,6 +2682,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetMainB(_)
             | Message::SetPhones(_)
             | Message::SetCueToPhones(_)
+            | Message::SetTalkbackInput(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
@@ -3323,6 +3371,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SpeakerBToggle
             | Message::SetPhones(_)
             | Message::SetCueToPhones(_)
+            | Message::SetTalkbackInput(_)
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
@@ -3410,6 +3459,7 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::SpeakerBToggle
             | Message::SetPhones(_)
             | Message::SetCueToPhones(_)
+            | Message::SetTalkbackInput(_)
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
@@ -4676,6 +4726,15 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::SetTalkbackInput(input) => {
+            state.talkback_input = input.filter(|&i| i < state.device.inputs().len());
+            if takeover_on(state, Takeover::Talkback) {
+                let next = state.talkback_input.map(|_| Takeover::Talkback);
+                if let Err(e) = set_takeover(state, next) {
+                    fail(state, "talkback", &e);
+                }
+            }
+        }
         Message::TalkbackDimChanged(db) => {
             state.talkback_dim_db = db.clamp(-65.0, 0.0).round();
             if takeover_on(state, Takeover::Talkback) {
@@ -5915,6 +5974,21 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             let cue_to = list(cue_choices, cue_now, |p| {
                 Message::SetCueToPhones(p.is_some())
             });
+            // Mixer Settings > Talkback > Input: one input channel.
+            let talk_choices: Vec<ExtChoice> = std::iter::once(ExtChoice {
+                pair: None,
+                label: "none".to_string(),
+            })
+            .chain(inputs.iter().enumerate().map(|(i, c)| ExtChoice {
+                pair: Some(i),
+                label: c.name.clone(),
+            }))
+            .collect();
+            let talk = list(
+                talk_choices,
+                state.talkback_input,
+                Message::SetTalkbackInput,
+            );
             let room_knobs = row![
                 knob_cell(
                     "ext. gain",
@@ -5960,6 +6034,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                     labelled("Phones", phones.into()),
                     labelled("Cue to", cue_to.into()),
                     labelled("Ext. input", ext.into()),
+                    labelled("Talkback in", talk.into()),
                     room_knobs,
                 ]
                 .spacing(theme::SPACE_MD * scale),
@@ -8891,7 +8966,9 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
                 takeover_on(state, Takeover::Talkback),
                 theme::ACCENT,
             ))
-            .on_press(Message::TalkbackToggle),
+            // Pressable once a talkback input is picked in the device
+            // panel, as TotalMix's does nothing without one.
+            .on_press_maybe(state.talkback_input.map(|_| Message::TalkbackToggle)),
         cell("mute FX")
             .style(theme::toggle_button(state.mute_fx.is_some(), theme::ACCENT))
             // Only where the driver has FX returns.
@@ -9970,6 +10047,10 @@ mod tests {
             .set_volume(ChannelId::Playback(2), main, 1.0)
             .unwrap();
         let before = super::submix_of(&state, main);
+        // No talkback input, no Talkback (as TotalMix).
+        let _ = update(&mut state, Message::TalkbackToggle);
+        assert!(state.takeover.is_none());
+        let _ = update(&mut state, Message::SetTalkbackInput(Some(1)));
         let _ = update(&mut state, Message::TalkbackToggle);
         let cut = 10f32.powf(-20.0 / 20.0);
         let pb = |st: &TuxMix| {
@@ -9987,6 +10068,43 @@ mod tests {
         assert!(state.takeover.is_none());
         let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), false));
         assert_eq!(super::submix_of(&state, main), before);
+    }
+
+    /// Talkback with Phones assigned: the talkback input goes into the
+    /// Phones at 0 dB, centred, the Phones' own sources are cut like the
+    /// Main, and Off puts both back.
+    #[test]
+    fn talkback_goes_into_the_phones() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        let phones = 2;
+        state
+            .device
+            .set_volume(ChannelId::Playback(2), phones, 1.0)
+            .unwrap();
+        let _ = update(&mut state, Message::SetPhones(Some(phones)));
+        let _ = update(&mut state, Message::SetTalkbackInput(Some(1)));
+        let main_before = super::submix_of(&state, main);
+        let phones_before = super::submix_of(&state, phones);
+        let _ = update(&mut state, Message::TalkbackToggle);
+        let cut = 10f32.powf(-20.0 / 20.0);
+        let send = |st: &TuxMix, pair, ch| {
+            super::submix_of(st, pair)
+                .into_iter()
+                .find(|&(c, _, _)| c == ch)
+                .map(|(_, v, p)| (v, p))
+        };
+        let (v, pan) = send(&state, phones, ChannelId::Input(1)).unwrap();
+        assert!((v - 1.0).abs() < 1e-6);
+        assert_eq!(pan, 0);
+        let (pb, _) = send(&state, phones, ChannelId::Playback(2)).unwrap();
+        assert!((pb - cut).abs() < 1e-6);
+        assert_ne!(super::submix_of(&state, main), main_before);
+        let _ = update(&mut state, Message::TalkbackToggle);
+        assert!(state.takeover.is_none());
+        assert_eq!(super::submix_of(&state, main), main_before);
+        assert_eq!(super::submix_of(&state, phones), phones_before);
+        assert_eq!(super::prefs_of(&state).talkback_input, Some(1));
     }
 
     /// Mute FX takes the Main's FX return off and puts it back; the knob

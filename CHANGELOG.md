@@ -3,11 +3,19 @@
 ## Unreleased
 
 ### Added
+- GUI: Talkback reaches the Phones, as in TotalMix. With a Phones pair
+  assigned, the talkback input plays there at 0 dB, centred, and the
+  Phones' own sources are cut by the talkback dim like the Main. Off puts
+  both mixes back.
 - GUI: the pan knob of a hardware output is its balance, as in TotalMix.
   The unit has no balance register: like TotalMix FX (usbmon), TuxMix
   lowers the far side's master, linearly (R50 halves the left side), and
   the fader moves both sides and keeps the balance. A split output pair
   has none, and keeps the knob dimmed.
+
+### Changed
+- GUI: Talkback needs a talkback input (device panel, Control Room), as in
+  TotalMix: without one the button is greyed out.
 
 ### Fixed
 - Core: with the kernel driver, the mono inputs (AN1 to AN4) sat 3 dB too
