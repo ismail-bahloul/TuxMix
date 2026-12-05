@@ -23,6 +23,12 @@
   own Dim, Mono and CUE follow the Main to any output: TuxMix points the
   driver at the Main picked in the Control Room, and Mono is no longer
   greyed out there. Older drivers keep TuxMix doing Dim and CUE itself.
+- GUI: Main Out B, Speaker B, Phones and "Cue to" in the Control Room, as
+  in TotalMix. Main Out B (device panel) carries the Main's mix and FX
+  return and stays muted; the new "speaker B" button mutes the Main and
+  plays B at the Main's level, Dim included, then gives B its own level
+  back. With "Cue to" set to Phones, a CUE plays on the Phones pair and
+  leaves the Main alone.
 
 ### Changed
 - GUI: the Channel Layout lists the Control Room's Main with the outputs,

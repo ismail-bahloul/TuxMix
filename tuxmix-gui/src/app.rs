@@ -118,21 +118,144 @@ fn set_soft_dim(state: &mut TuxMix, on: bool) -> Result<(), tuxmix_core::Error> 
     Ok(())
 }
 
-/// CUE on a Main the unit's own CUE does not reach: the Main plays the
-/// submix of output pair `pair` until CUE goes off, as TotalMix does by
-/// rewriting the Main's crosspoints. One CUE at a time.
+/// CUE the unit's own CUE does not reach: on a moved Main, or to the
+/// Phones ("Cue/PFL to"). The target plays the submix of output pair
+/// `pair` until CUE goes off, as TotalMix does by rewriting the target's
+/// crosspoints (captured for the Main and for Phones 1). One CUE at a
+/// time.
 fn set_soft_cue(state: &mut TuxMix, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-    let Some(main) = main_pair(state) else {
+    if let Some(cue) = state.soft_cue.take() {
+        write_submix(state, cue.target, &cue.saved)?;
+    }
+    let Some(target) = cue_target(state) else {
         return Ok(());
     };
-    if let Some((_, saved)) = state.soft_cue.take() {
-        write_submix(state, main, &saved)?;
-    }
-    if on && pair != main {
-        let saved = submix_of(state, main);
+    if on && pair != target {
+        let saved = submix_of(state, target);
         let cued = submix_of(state, pair);
-        write_submix(state, main, &cued)?;
-        state.soft_cue = Some((pair, saved));
+        write_submix(state, target, &cued)?;
+        state.soft_cue = Some(SoftCue {
+            cued: pair,
+            target,
+            saved,
+        });
+    }
+    Ok(())
+}
+
+/// A CUE TuxMix does itself: the cued pair, the pair that plays it, and
+/// that pair's own submix to put back.
+#[derive(Debug, Clone)]
+pub struct SoftCue {
+    pub cued: usize,
+    pub target: usize,
+    pub saved: SubmixSends,
+}
+
+/// Where a CUE plays: the Phones when "Cue/PFL to" names them and they
+/// are assigned, else the Main.
+fn cue_target(state: &TuxMix) -> Option<usize> {
+    state
+        .phones
+        .filter(|_| state.cue_to_phones)
+        .or_else(|| main_pair(state))
+}
+
+/// Main Out B (TotalMix's "assign > Main Out B"): B carries the Main's
+/// submix and FX return, kept in step on every tick, and its own level
+/// stays muted until Speaker B. With Speaker B, A is muted and B plays at
+/// the Main's level (Dim included). From a capture of TotalMix FX 2.10:
+/// assigning B mutes B's master and writes the Main's crosspoints and FX
+/// return into B's; Speaker B mutes A's master and sets B's to the Main's.
+fn sync_main_b(state: &mut TuxMix) {
+    let (Some(b), Some(main)) = (state.main_b, main_pair(state)) else {
+        return;
+    };
+    if b == main {
+        return;
+    }
+    let sends = submix_of(state, main);
+    let mut result = write_submix(state, b, &sends);
+    if result.is_ok() && state.device.has_fx_levels() {
+        let db = state.device.fx_return(main);
+        if state.device.fx_return(b) != db {
+            result = state.device.set_fx_return(b, db);
+        }
+    }
+    if result.is_ok() && state.speaker_b.is_some() {
+        let cut = if main_is_native(state) && state.device.settings().dim {
+            10f32.powf(state.device.settings().dim_level_db / 20.0)
+        } else {
+            1.0
+        };
+        for k in 0..2 {
+            let level = |c: usize| state.device.outputs().get(c).map_or(0.0, |o| o.volume);
+            let v = level(main * 2 + k) * cut;
+            if level(b * 2 + k) != v {
+                result = state.device.set_volume(ChannelId::Output(b * 2 + k), 0, v);
+            }
+        }
+    }
+    if let Err(e) = result {
+        state.main_b = None;
+        state.speaker_b = None;
+        fail(state, "main out B", &e);
+    }
+}
+
+/// Mutes or unmutes both channels of output pair `pair`.
+fn mute_pair(state: &mut TuxMix, pair: usize, mute: bool) -> Result<(), tuxmix_core::Error> {
+    for k in 0..2 {
+        state
+            .device
+            .set_mute(ChannelId::Output(pair * 2 + k), mute)?;
+    }
+    Ok(())
+}
+
+/// Assigns Main Out B, or none. The old B gets its level back (as
+/// TotalMix: its crosspoints keep the Main's mix); the new one is muted.
+fn set_main_b(state: &mut TuxMix, pair: Option<usize>) -> Result<(), tuxmix_core::Error> {
+    let pair =
+        pair.filter(|&p| p < state.device.output_pair_count() && Some(p) != main_pair(state));
+    if pair == state.main_b {
+        return Ok(());
+    }
+    set_speaker_b(state, false)?;
+    if let Some(old) = state.main_b.take() {
+        mute_pair(state, old, false)?;
+    }
+    if let Some(b) = pair {
+        mute_pair(state, b, true)?;
+        state.main_b = Some(b);
+        sync_main_b(state);
+    }
+    Ok(())
+}
+
+/// Speaker B: the Main plays out of B instead of A. B's own levels are
+/// put back when it goes off.
+fn set_speaker_b(state: &mut TuxMix, on: bool) -> Result<(), tuxmix_core::Error> {
+    let (Some(b), Some(main)) = (state.main_b, main_pair(state)) else {
+        return Ok(());
+    };
+    if on && state.speaker_b.is_none() {
+        let level = |c: usize| state.device.outputs().get(c).map_or(0.0, |o| o.volume);
+        let saved = [level(b * 2), level(b * 2 + 1)];
+        mute_pair(state, main, true)?;
+        state.speaker_b = Some(saved);
+        sync_main_b(state);
+        mute_pair(state, b, false)?;
+    } else if !on {
+        if let Some(saved) = state.speaker_b.take() {
+            mute_pair(state, b, true)?;
+            for (k, &v) in saved.iter().enumerate() {
+                state
+                    .device
+                    .set_volume(ChannelId::Output(b * 2 + k), 0, v)?;
+            }
+            mute_pair(state, main, false)?;
+        }
     }
     Ok(())
 }
@@ -152,8 +275,9 @@ fn release_main(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
         }
     } else {
         set_soft_dim(state, false)?;
-        set_soft_cue(state, 0, false)?;
     }
+    set_soft_cue(state, 0, false)?;
+    set_speaker_b(state, false)?;
     set_takeover(state, None)?;
     set_mute_fx(state, false)
 }
@@ -280,9 +404,23 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
 
 /// Ends a CUE, the unit's or TuxMix's own.
 fn end_cue(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
-    if state.soft_cue.is_some() {
+    // Only a CUE on the Main: one to the Phones leaves the Main alone.
+    if state
+        .soft_cue
+        .as_ref()
+        .is_some_and(|c| Some(c.target) == main_pair(state))
+    {
         set_soft_cue(state, 0, false)?;
     }
+    if let Some(i) = state.device.outputs().iter().position(|o| o.cue) {
+        state.device.set_cue(i / 2, false)?;
+    }
+    Ok(())
+}
+
+/// Ends whatever CUE is on, the unit's or TuxMix's, wherever it plays.
+fn end_any_cue(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
+    set_soft_cue(state, 0, false)?;
     if let Some(i) = state.device.outputs().iter().position(|o| o.cue) {
         state.device.set_cue(i / 2, false)?;
     }
@@ -1292,6 +1430,14 @@ pub enum Message {
     SetMainOut(usize),
     /// Control Room: the Main's FX return off, and back (`set_mute_fx`).
     MuteFxToggle,
+    /// TotalMix's "assign > Main Out B" (`set_main_b`).
+    SetMainB(Option<usize>),
+    /// Speaker B: the Main out of B instead of A.
+    SpeakerBToggle,
+    /// TotalMix's "assign > Phones 1".
+    SetPhones(Option<usize>),
+    /// TotalMix's "Cue/PFL to": `true` for the Phones.
+    SetCueToPhones(bool),
     /// Control Room: Ext. Input on or off (`Takeover::ExtInput`).
     ExtInputToggle,
     /// Control Room: Talkback on or off (`Takeover::Talkback`).
@@ -1533,7 +1679,15 @@ pub struct TuxMix {
     pub soft_dim: Option<(usize, [f32; 2])>,
     /// CUE done by TuxMix on a Main elsewhere than the profile's: the
     /// cued pair and the Main's own submix to put back (`set_soft_cue`).
-    pub soft_cue: Option<(usize, SubmixSends)>,
+    pub soft_cue: Option<SoftCue>,
+    /// Main Out B (`sync_main_b`).
+    pub main_b: Option<usize>,
+    /// Speaker B on: B's own levels to put back.
+    pub speaker_b: Option<[f32; 2]>,
+    /// TotalMix's "assign > Phones 1".
+    pub phones: Option<usize>,
+    /// TotalMix's "Cue/PFL to": the Phones instead of the Main.
+    pub cue_to_phones: bool,
     /// Mute FX: the Main pair and the FX return it goes back to.
     pub mute_fx: Option<(usize, f32)>,
     /// Ext. Input or Talkback in place, see `set_takeover`.
@@ -2057,6 +2211,10 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         main_out: None,
         soft_dim: None,
         soft_cue: None,
+        main_b: None,
+        speaker_b: None,
+        phones: None,
+        cue_to_phones: false,
         mute_fx: None,
         takeover: None,
         ext_input: None,
@@ -2218,6 +2376,10 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         ext_input: state.ext_input,
         ext_gain_db: Some(state.ext_gain_db),
         talkback_dim_db: Some(state.talkback_dim_db),
+        main_b: state.main_b,
+        speaker_b: state.speaker_b,
+        phones: state.phones,
+        cue_to_phones: state.cue_to_phones.then_some(true),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
@@ -2281,6 +2443,14 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         .filter(|&p| p < state.device.inputs().len() / 2);
     state.ext_gain_db = prefs.ext_gain_db.unwrap_or(-3.0).clamp(-65.0, 6.0);
     state.talkback_dim_db = prefs.talkback_dim_db.unwrap_or(-20.0).clamp(-65.0, 0.0);
+    // B as it was left on the unit (muted, or playing with Speaker B).
+    let pairs = state.device.output_pair_count();
+    state.main_b = prefs
+        .main_b
+        .filter(|&p| p < pairs && Some(p) != main_pair(state));
+    state.speaker_b = prefs.speaker_b.filter(|_| state.main_b.is_some());
+    state.phones = prefs.phones.filter(|&p| p < pairs);
+    state.cue_to_phones = prefs.cue_to_phones.unwrap_or(false);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
@@ -2462,6 +2632,9 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
+            | Message::SetMainB(_)
+            | Message::SetPhones(_)
+            | Message::SetCueToPhones(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
@@ -3143,6 +3316,10 @@ fn is_undoable(message: &Message) -> bool {
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
+            | Message::SetMainB(_)
+            | Message::SpeakerBToggle
+            | Message::SetPhones(_)
+            | Message::SetCueToPhones(_)
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
@@ -3226,6 +3403,10 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
+            | Message::SetMainB(_)
+            | Message::SpeakerBToggle
+            | Message::SetPhones(_)
+            | Message::SetCueToPhones(_)
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
@@ -3313,6 +3494,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             flush_prefs(state);
             sync_mirrors(state);
+            sync_main_b(state);
             crate::fx_panel::tick(state);
             // Resize coalescing: if the last `Resized` of a drag landed
             // inside the throttle window, flush it here so the width always
@@ -3982,7 +4164,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                         fail(state, "set_cue", &e);
                     }
                 }
-                let result = if main_is_native(state) {
+                // The unit's CUE plays on its own Main only.
+                let native = main_is_native(state) && cue_target(state) == main_pair(state);
+                let result = if native {
                     state.device.set_cue(idx / 2, on)
                 } else {
                     set_soft_cue(state, idx / 2, on)
@@ -4503,6 +4687,33 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "mute FX", &e);
             }
         }
+        Message::SetMainB(pair) => {
+            if let Err(e) = set_main_b(state, pair) {
+                fail(state, "main out B", &e);
+            }
+        }
+        Message::SpeakerBToggle => {
+            let on = state.speaker_b.is_none();
+            if let Err(e) = set_speaker_b(state, on) {
+                fail(state, "speaker B", &e);
+            }
+        }
+        Message::SetPhones(_) | Message::SetCueToPhones(_) => {
+            // A CUE going to the old target ends first.
+            let cued = state.soft_cue.is_some() || state.device.outputs().iter().any(|o| o.cue);
+            if cued {
+                if let Err(e) = end_any_cue(state) {
+                    fail(state, "cue", &e);
+                }
+            }
+            match message {
+                Message::SetPhones(pair) => {
+                    state.phones = pair.filter(|&p| p < state.device.output_pair_count());
+                }
+                Message::SetCueToPhones(on) => state.cue_to_phones = on,
+                _ => {}
+            }
+        }
         Message::SetMainOut(pair) => {
             if pair < state.device.output_pair_count() && main_pair(state) != Some(pair) {
                 if let Err(e) = release_main(state) {
@@ -4513,6 +4724,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 // Store kept a level of the old Main.
                 state.main_recall = None;
                 sync_main_out(state);
+                if state.main_b == Some(pair) {
+                    state.main_b = None;
+                    if let Err(e) = mute_pair(state, pair, false) {
+                        fail(state, "main out B", &e);
+                    }
+                }
             }
         }
         Message::MonoToggle => {
@@ -5650,6 +5867,51 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .text_size(theme::TEXT_MD * scale)
             .width(Length::Fill);
+            // TotalMix's assign menu: Main Out B and Phones 1, then where
+            // a CUE plays.
+            let main = main_pair(state);
+            let outputs = |skip: Option<usize>| {
+                std::iter::once(ExtChoice {
+                    pair: None,
+                    label: "none".to_string(),
+                })
+                .chain(
+                    (0..state.device.output_pair_count())
+                        .filter(move |&p| Some(p) != skip)
+                        .map(|p| ExtChoice {
+                            pair: Some(p),
+                            label: out_label(state, p).to_string(),
+                        }),
+                )
+                .collect::<Vec<_>>()
+            };
+            let list =
+                |choices: Vec<ExtChoice>, now: Option<usize>, on: fn(Option<usize>) -> Message| {
+                    let current = choices.iter().find(|c| c.pair == now).cloned();
+                    pick_list(choices, current, move |c: ExtChoice| on(c.pair))
+                        .style(theme::pick_list)
+                        .menu_style(theme::menu)
+                        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                        .text_size(theme::TEXT_MD * scale)
+                        .width(Length::Fill)
+                };
+            let main_b = list(outputs(main), state.main_b, Message::SetMainB);
+            let phones = list(outputs(None), state.phones, Message::SetPhones);
+            // "none" stands for the Main here.
+            let cue_choices = vec![
+                ExtChoice {
+                    pair: None,
+                    label: "Main".to_string(),
+                },
+                ExtChoice {
+                    pair: Some(0),
+                    label: "Phones".to_string(),
+                },
+            ];
+            let cue_now = state.cue_to_phones.then_some(0);
+            let cue_to = list(cue_choices, cue_now, |p| {
+                Message::SetCueToPhones(p.is_some())
+            });
             let room_knobs = row![
                 knob_cell(
                     "ext. gain",
@@ -5691,6 +5953,9 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             body = body.push(
                 column![
                     section("CONTROL ROOM"),
+                    labelled("Main Out B", main_b.into()),
+                    labelled("Phones", phones.into()),
+                    labelled("Cue to", cue_to.into()),
                     labelled("Ext. input", ext.into()),
                     room_knobs,
                 ]
@@ -7008,7 +7273,7 @@ fn strip_params<'a>(
                 // CUE is RME's own protocol (`set_cue`); a
                 // class-compliant card has no such control.
                 has_cue: state.device.protocol_features(),
-                cue: ch.cue || state.soft_cue.as_ref().is_some_and(|&(p, _)| p == i / 2),
+                cue: ch.cue || state.soft_cue.as_ref().is_some_and(|c| c.cued == i / 2),
                 default_vol: 1.0,
                 ..base
             }
@@ -8596,6 +8861,13 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
             // Dimmed, not pressable, on a driver without a Main Mono
             // Switch, or with the Main away from the profile's pair.
             .on_press_maybe(has_mono.then_some(Message::MonoToggle)),
+        cell("speaker B")
+            .style(theme::toggle_button(
+                state.speaker_b.is_some(),
+                theme::ACCENT
+            ))
+            // Pressable once a Main Out B is assigned in the device panel.
+            .on_press_maybe(state.main_b.map(|_| Message::SpeakerBToggle)),
         cell("ext. input")
             .style(theme::toggle_button(
                 takeover_on(state, Takeover::ExtInput),
@@ -9783,6 +10055,90 @@ mod tests {
         let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), false));
         assert_eq!(super::submix_of(&state, 0), main_before);
         assert!(!super::strip_params(&state, ChannelId::Output(4), state.sel_out).cue);
+    }
+
+    /// Main Out B copies the Main's submix and FX return and stays muted;
+    /// Speaker B mutes A and plays B at the Main's level, then gives B
+    /// its own level back.
+    #[test]
+    fn main_out_b_follows_the_main_and_speaker_b_swaps() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        let b = 0;
+        for c in [b * 2, b * 2 + 1] {
+            state
+                .device
+                .set_volume(ChannelId::Output(c), 0, 0.5)
+                .unwrap();
+        }
+        for c in [main * 2, main * 2 + 1] {
+            state
+                .device
+                .set_volume(ChannelId::Output(c), 0, 0.8)
+                .unwrap();
+        }
+        state
+            .device
+            .set_volume(ChannelId::Playback(2), main, 0.7)
+            .unwrap();
+        let _ = update(&mut state, Message::FxReturnChanged(main, -12.0));
+        let _ = update(&mut state, Message::SetMainB(Some(b)));
+        assert_eq!(state.main_b, Some(b));
+        assert!(state.device.outputs()[b * 2].mute && state.device.outputs()[b * 2 + 1].mute);
+        assert_eq!(super::submix_of(&state, b), super::submix_of(&state, main));
+        assert_eq!(state.device.fx_return(b), -12.0);
+        // The Main moves on, B follows on the next tick.
+        state
+            .device
+            .set_volume(ChannelId::Input(0), main, 0.3)
+            .unwrap();
+        super::sync_main_b(&mut state);
+        assert_eq!(super::submix_of(&state, b), super::submix_of(&state, main));
+
+        let _ = update(&mut state, Message::SpeakerBToggle);
+        assert!(state.device.outputs()[main * 2].mute);
+        assert!(!state.device.outputs()[b * 2].mute);
+        assert_eq!(state.device.outputs()[b * 2].volume, 0.8);
+        let _ = update(&mut state, Message::SpeakerBToggle);
+        assert!(state.speaker_b.is_none());
+        assert!(!state.device.outputs()[main * 2].mute);
+        assert!(state.device.outputs()[b * 2].mute);
+        assert_eq!(state.device.outputs()[b * 2].volume, 0.5);
+
+        let _ = update(&mut state, Message::SetMainB(None));
+        assert!(!state.device.outputs()[b * 2].mute, "B back to its level");
+        assert!(super::changes_prefs(&Message::SetMainB(None)));
+        assert!(!is_undoable(&Message::SpeakerBToggle));
+    }
+
+    /// "Cue/PFL to" Phones: a CUE plays on the Phones pair, the Main and
+    /// the unit's own CUE stay out of it.
+    #[test]
+    fn cue_to_phones_plays_on_the_phones() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        let phones = 2;
+        state
+            .device
+            .set_volume(ChannelId::Input(0), 4, 0.75)
+            .unwrap();
+        let _ = update(&mut state, Message::SetPhones(Some(phones)));
+        let _ = update(&mut state, Message::SetCueToPhones(true));
+        let main_before = super::submix_of(&state, main);
+        let phones_before = super::submix_of(&state, phones);
+        let cued = super::submix_of(&state, 4);
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(8), true));
+        assert_eq!(super::submix_of(&state, phones), cued);
+        assert_eq!(super::submix_of(&state, main), main_before);
+        assert!(state.device.outputs().iter().all(|o| !o.cue));
+        assert!(super::strip_params(&state, ChannelId::Output(8), state.sel_out).cue);
+        // Changing the target ends the CUE first.
+        let _ = update(&mut state, Message::SetCueToPhones(false));
+        assert!(state.soft_cue.is_none());
+        assert_eq!(super::submix_of(&state, phones), phones_before);
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.phones, Some(phones));
+        assert_eq!(prefs.cue_to_phones, None);
     }
 
     /// With a driver whose Main moves (`Main Out`), the unit's own Dim,
