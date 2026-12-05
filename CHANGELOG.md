@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.15 (2026-12-05)
 
 ### Added
 - GUI: Talkback reaches the Phones, as in TotalMix. With a Phones pair
