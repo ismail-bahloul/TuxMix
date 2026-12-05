@@ -935,9 +935,9 @@ fn store_row(
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) are real.
 /// The rest of TotalMix's panel was dropped rather than shown as dead
 /// switches: "routing: free" (editing several submixes at once) and
-/// "show: trim" have no counterpart here, and "RMS" needs a numeric level
-/// readout the strips do not have. "meters" (TotalMix's "post FX") shows
-/// when the driver can switch the unit's meters.
+/// "show: trim" have no counterpart here. "meters" (TotalMix's "post FX")
+/// shows when the driver can switch the unit's meters, "level" (its
+/// "RMS") when the unit reports RMS levels.
 fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -1012,6 +1012,22 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 !state.meter_post_fx,
                 Some(Message::SetMeterPostFx(false)),
                 Some(Message::SetMeterPostFx(true)),
+                scale,
+            ),
+            scale,
+        ));
+    }
+
+    // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
+    if state.device.rms_levels().is_some() {
+        body = body.push(options_row(
+            Some("level"),
+            segmented_row(
+                "peak",
+                "rms",
+                !state.meter_rms,
+                Some(Message::SetMeterRms(false)),
+                Some(Message::SetMeterRms(true)),
                 scale,
             ),
             scale,

@@ -671,6 +671,21 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
+    /// A sine's RMS under the simulated peaks; the outputs are left to
+    /// the caller, as their peaks are.
+    fn rms_levels(&self) -> Option<crate::device::RmsLevels> {
+        let rms = |v: &[f32]| {
+            v.iter()
+                .map(|p| p * std::f32::consts::FRAC_1_SQRT_2)
+                .collect()
+        };
+        Some(crate::device::RmsLevels {
+            inputs: rms(&self.input_meters),
+            playbacks: rms(&self.playback_meters),
+            outputs: Vec::new(),
+        })
+    }
+
     fn meter_post_fx(&self) -> Option<bool> {
         Some(self.meter_post_fx)
     }

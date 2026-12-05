@@ -562,6 +562,9 @@ pub struct BabyfacePro {
     /// output levels that `meters` does not return.
     #[cfg(feature = "usb")]
     hw_last: std::sync::Mutex<[u32; crate::babyface_meters::SLOTS]>,
+    /// The raw RMS powers of the last hardware drain.
+    #[cfg(feature = "usb")]
+    hw_last_rms: std::sync::Mutex<[u64; crate::babyface_meters::SLOTS]>,
     /// The driver's "DIM Button Press Count" as last seen, `None` when the
     /// control does not exist (an older driver that applied DIM itself,
     /// or the class-compliant mode).  Since `babyface-pro-linux` 1597d28
@@ -1718,6 +1721,8 @@ impl RmeDevice for BabyfacePro {
             hw_meters,
             #[cfg(feature = "usb")]
             hw_last: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
+            #[cfg(feature = "usb")]
+            hw_last_rms: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
             linked: true,
             dim_press_count: None,
             panel: None,
@@ -3011,6 +3016,9 @@ impl RmeDevice for BabyfacePro {
             if let Ok(mut last) = self.hw_last.lock() {
                 *last = raw;
             }
+            if let Ok(mut last) = self.hw_last_rms.lock() {
+                *last = hw.drain_rms();
+            }
             let mut levels = vec![0.0; self.inputs.len()];
             for (i, level) in levels.iter_mut().enumerate() {
                 if let Some(&v) = raw.get(crate::babyface_meters::INPUTS.start + i) {
@@ -3054,6 +3062,31 @@ impl RmeDevice for BabyfacePro {
     #[cfg(feature = "usb")]
     fn output_levels(&self) -> Option<Vec<f32>> {
         self.hw_slice(crate::babyface_meters::OUTPUTS, self.outputs.len())
+    }
+
+    #[cfg(feature = "usb")]
+    fn rms_levels(&self) -> Option<crate::device::RmsLevels> {
+        use crate::babyface_meters::{INPUTS, OUTPUTS, PLAYBACK};
+        if !self.hw_meters.as_ref()?.is_live() {
+            return None;
+        }
+        let last = self.hw_last_rms.lock().ok()?;
+        let bank = |slots: std::ops::Range<usize>, n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    slots
+                        .clone()
+                        .nth(i)
+                        .and_then(|s| last.get(s))
+                        .map_or(0.0, |&p| crate::babyface_meters::rms_amplitude(p))
+                })
+                .collect()
+        };
+        Some(crate::device::RmsLevels {
+            inputs: bank(INPUTS, self.inputs.len()),
+            playbacks: bank(PLAYBACK, self.playbacks.len()),
+            outputs: bank(OUTPUTS, self.outputs.len()),
+        })
     }
 }
 

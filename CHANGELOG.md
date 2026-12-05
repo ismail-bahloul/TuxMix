@@ -16,6 +16,11 @@
   "post FX": the unit's input meters show the level after the EQ. Needs
   kernel driver 0.2.8 (its new "Meter Post FX Switch"); the row only
   shows with it. Kept across launches.
+- GUI: meters "level: peak / rms" in the Options panel, as TotalMix's
+  "RMS": the meter bars and the numbers over them show the RMS levels the
+  unit measures (a sine reads 3 dB under its peak), and OVR still lights on
+  the peaks. Shown when the unit's own meters are read. Kept across
+  launches.
 
 ### Changed
 - GUI: Talkback needs a talkback input (device panel, Control Room), as in

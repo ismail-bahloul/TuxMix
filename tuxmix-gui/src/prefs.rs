@@ -75,6 +75,8 @@ pub struct Prefs {
     /// The meters after the inputs' EQ ("post FX"). Only an opt-in is
     /// written.
     pub meter_post_fx: Option<bool>,
+    /// The meters on RMS rather than peak. Only an opt-in is written.
+    pub meter_rms: Option<bool>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,
     /// Strips hidden from the Mixer (see `TuxMix::hidden`).
@@ -161,6 +163,7 @@ mod tests {
             cue_to_phones: Some(true),
             keep_cpu_awake: Some(true),
             meter_post_fx: Some(true),
+            meter_rms: Some(true),
             remote_server: Some(true),
             hidden: vec![ChannelId::Playback(4)],
             strip_colors: vec![(ChannelId::Input(0), 3)],
