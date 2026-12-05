@@ -572,8 +572,10 @@ pub trait RmeDevice {
     fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
         let (l, r) = (pair * 2, pair * 2 + 1);
         if self.output_linked(pair) {
-            self.set_volume(ChannelId::Output(l), 0, volume)?;
-            self.set_volume(ChannelId::Output(r), 0, volume)?;
+            // The pair's balance stays where it is.
+            let (gl, gr) = balance_gains(self.output_balance(pair));
+            self.set_volume(ChannelId::Output(l), 0, volume * gl)?;
+            self.set_volume(ChannelId::Output(r), 0, volume * gr)?;
         } else {
             self.set_volume(ChannelId::Output(if which == 0 { l } else { r }), 0, volume)?;
         }
@@ -614,6 +616,52 @@ pub trait RmeDevice {
             card: self.model_name().to_string(),
             missing: "raw crosspoint writes".into(),
         })
+    }
+
+    /// Whether output pair `pair` has a balance: a linked pair with a
+    /// master per side. The USB backend's one-channel-per-pair outputs have
+    /// none.
+    fn has_output_balance(&self, pair: usize) -> bool {
+        self.output_linked(pair)
+            && pair < self.output_pair_count()
+            && self.outputs().len() == self.output_pair_count() * 2
+    }
+
+    /// Output pair `pair`'s level and balance (-100..=100), from its two
+    /// masters (see [`balance_join`]). The unit has no balance register:
+    /// TotalMix FX sets the two masters apart (usbmon, 2026-12-05), and
+    /// so does the front panel's balance wheel.
+    fn output_level_balance(&self, pair: usize) -> (f32, i8) {
+        let side = |c: usize| self.outputs().get(c).map_or(0.0, |o| o.volume);
+        if !self.has_output_balance(pair) {
+            return (side(pair * 2), 0);
+        }
+        balance_join(side(pair * 2), side(pair * 2 + 1))
+    }
+
+    /// Output pair `pair`'s balance, see [`Self::output_level_balance`].
+    fn output_balance(&self, pair: usize) -> i8 {
+        self.output_level_balance(pair).1
+    }
+
+    /// Sets output pair `pair`'s balance: the far side drops, linearly,
+    /// the near one keeps the pair's level (TotalMix FX's output pan knob,
+    /// [`balance_gains`]).
+    fn set_output_balance(&mut self, pair: usize, pan: i8) -> Result<(), Error> {
+        if !self.has_output_balance(pair) {
+            return Err(Error::InvalidChannel(format!(
+                "Output pair {pair} has no balance"
+            )));
+        }
+        let (level, _) = self.output_level_balance(pair);
+        let (gl, gr) = balance_gains(pan);
+        // Only the side that moves is written, as TotalMix does.
+        for (c, v) in [(pair * 2, level * gl), (pair * 2 + 1, level * gr)] {
+            if self.outputs().get(c).map(|o| o.volume) != Some(v) {
+                self.set_volume(ChannelId::Output(c), 0, v)?;
+            }
+        }
+        Ok(())
     }
 
     /// Sets output pair `pair`'s mute, respecting its link state — same
@@ -1059,6 +1107,31 @@ pub trait RmeDevice {
     fn output_levels(&self) -> Option<Vec<f32>> {
         None
     }
+}
+
+/// The share of a stereo strip's level each side keeps at balance `pan`
+/// (-100..=100), as TotalMix FX writes it: only the far side drops, and
+/// linearly. R50 halves the left side and leaves the right one alone
+/// (usbmon on TotalMix FX, 2026-11-26, for a stereo input; the same law
+/// on an output's two masters, 2026-12-05).
+pub fn balance_gains(pan: i8) -> (f32, f32) {
+    let p = f32::from(pan.clamp(-100, 100)) / 100.0;
+    (1.0 - p.max(0.0), 1.0 - (-p).max(0.0))
+}
+
+/// A stereo strip's (level, balance) back from its two sides: the louder
+/// side is the level, the quieter one tells the balance.
+pub fn balance_join(l: f32, r: f32) -> (f32, i8) {
+    let level = l.max(r);
+    if level <= 0.0 {
+        return (0.0, 0);
+    }
+    let pan = if l < r {
+        (1.0 - l / r) * 100.0
+    } else {
+        -(1.0 - r / l) * 100.0
+    };
+    (level, pan.round().clamp(-100.0, 100.0) as i8)
 }
 
 /// The two channel pans of a linked pair panned to `pan`: see

@@ -3094,6 +3094,7 @@ fn strip_pan(state: &TuxMix, cid: ChannelId, out: usize) -> Option<i8> {
         ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
             Some(state.device.input_pair_pan(i / 2, out))
         }
+        ChannelId::Output(o) => Some(state.device.output_balance(o / 2)),
         _ => state.device.pan(cid, out).ok(),
     }
 }
@@ -3108,6 +3109,8 @@ fn set_strip_pan(
         ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
             state.device.set_input_pair_pan(i / 2, out, pan)
         }
+        // An output's pan is its balance.
+        ChannelId::Output(o) => state.device.set_output_balance(o / 2, pan),
         _ => state.device.set_pan(cid, out, pan),
     }
 }
@@ -7234,6 +7237,7 @@ fn strip_params<'a>(
         phase: false,
         loopback: false,
         stereo_linked: false,
+        has_balance: false,
         open_flyout: state
             .flyout_open
             .iter()
@@ -7329,8 +7333,15 @@ fn strip_params<'a>(
             strip::StripParams {
                 name: ch.name.clone(),
                 type_tag: Some(("OUT", OUT_TAG)),
-                vol: ch.volume,
-                pan: 0,
+                // A linked pair's fader is its level, the louder side
+                // under a balance.
+                vol: if state.device.has_output_balance(i / 2) {
+                    state.device.output_level_balance(i / 2).0
+                } else {
+                    ch.volume
+                },
+                pan: state.device.output_balance(i / 2),
+                has_balance: state.device.has_output_balance(i / 2),
                 meter: state
                     .output_meters
                     .get(i)
@@ -9589,6 +9600,39 @@ mod tests {
     // `project_bus_redesign_2026_09` memory. These exercise the same
     // `update()` codepath a real click would, directly, which needs no
     // window/focus/click-coordinate cooperation from the environment.
+
+    /// An output's pan knob is its balance: the far side drops linearly
+    /// (TotalMix FX writes the far master only, 2026-12-05), the fader
+    /// keeps it, and undo and reset take it back.
+    #[test]
+    fn an_output_pan_is_its_balance() {
+        let mut state = new(true, None, None);
+        let out = ChannelId::Output(0);
+        let _ = update(&mut state, Message::VolumeChanged(out, 0, 0.8));
+        let _ = update(&mut state, Message::PanChanged(out, 0, 50));
+        let side = |s: &TuxMix, c: usize| s.device.outputs()[c].volume;
+        assert!((side(&state, 0) - 0.4).abs() < 1e-6);
+        assert!((side(&state, 1) - 0.8).abs() < 1e-6);
+        let p = super::strip_params(&state, out, 0);
+        assert_eq!(p.pan, 50);
+        assert!(p.has_balance);
+        assert!((p.vol - 0.8).abs() < 1e-6, "the fader shows the level");
+        // The fader moves both sides and keeps the balance.
+        let _ = update(&mut state, Message::VolumeChanged(out, 0, 0.5));
+        assert!((side(&state, 0) - 0.25).abs() < 1e-6);
+        assert!((side(&state, 1) - 0.5).abs() < 1e-6);
+        assert_eq!(state.device.output_balance(0), 50);
+        let _ = update(&mut state, Message::Undo);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.output_balance(0), 0);
+        let _ = update(&mut state, Message::PanChanged(out, 0, -100));
+        assert_eq!(side(&state, 1), 0.0);
+        let _ = update(&mut state, Message::PanReset(out, 0));
+        assert_eq!(side(&state, 0), side(&state, 1));
+        // A split pair has none.
+        state.device.set_output_linked(0, false).unwrap();
+        assert!(!super::strip_params(&state, out, 0).has_balance);
+    }
 
     #[test]
     fn undo_reverts_a_mute() {
