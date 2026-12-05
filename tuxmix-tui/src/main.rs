@@ -185,6 +185,12 @@ impl RmeDevice for DeviceHandle {
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_eq_for_record(on))
     }
+    fn meter_post_fx(&self) -> Option<bool> {
+        delegate!(self, meter_post_fx())
+    }
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_meter_post_fx(on))
+    }
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
     }

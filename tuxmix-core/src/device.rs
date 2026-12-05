@@ -467,6 +467,21 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Whether the unit's meters show the inputs after their EQ (TotalMix
+    /// FX's "post FX" meter option): `None` when the backend cannot say
+    /// or set it (kernel driver 0.2.8's `Meter Post FX Switch`).
+    fn meter_post_fx(&self) -> Option<bool> {
+        None
+    }
+
+    /// Sets the meters before (`false`) or after (`true`) the inputs' EQ.
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "Post FX meters are not supported on this backend".into(),
+        ))
+    }
+
     /// Whether the driver has a Dim Level. The Dim knob is hidden without
     /// it.
     fn has_dim_level(&self) -> bool {

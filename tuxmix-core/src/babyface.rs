@@ -2656,6 +2656,24 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
+    fn meter_post_fx(&self) -> Option<bool> {
+        if self.grammar != ControlGrammar::Proprietary {
+            return None;
+        }
+        // Kernel driver 0.2.8's "Meter Post FX Switch".
+        let selem = self.mixer.find_selem("Meter Post FX", 0)?;
+        Some(selem.get_playback_switch(SelemChannelId::mono()).ok()? != 0)
+    }
+
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.require_proprietary("Post FX meters")?;
+        let selem = self.mixer.find_selem("Meter Post FX", 0).ok_or_else(|| {
+            Error::InvalidChannel("The driver has no Meter Post FX Switch".into())
+        })?;
+        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        Ok(())
+    }
+
     fn set_dim_level(&mut self, db: f32) -> Result<(), Error> {
         self.require_proprietary("Dim level")?;
         let db = db.clamp(-65.0, 0.0).round();

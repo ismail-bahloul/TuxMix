@@ -935,8 +935,9 @@ fn store_row(
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) are real.
 /// The rest of TotalMix's panel was dropped rather than shown as dead
 /// switches: "routing: free" (editing several submixes at once) and
-/// "show: trim" have no counterpart here, "meters: post FX" is moot without an FX
-/// engine and "RMS" needs a numeric level readout the strips do not have.
+/// "show: trim" have no counterpart here, and "RMS" needs a numeric level
+/// readout the strips do not have. "meters" (TotalMix's "post FX") shows
+/// when the driver can switch the unit's meters.
 fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -999,6 +1000,23 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         },
         scale,
     ));
+
+    // TotalMix's meters "post FX": the unit's input meters before or after
+    // the EQ. Only with a driver that can switch it.
+    if state.device.meter_post_fx().is_some() {
+        body = body.push(options_row(
+            Some("meters"),
+            segmented_row(
+                "pre fx",
+                "post fx",
+                !state.meter_post_fx,
+                Some(Message::SetMeterPostFx(false)),
+                Some(Message::SetMeterPostFx(true)),
+                scale,
+            ),
+            scale,
+        ));
+    }
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)

@@ -72,6 +72,9 @@ pub struct Prefs {
     /// Hold a CPU latency request while the card plays. Only an opt-in is
     /// written.
     pub keep_cpu_awake: Option<bool>,
+    /// The meters after the inputs' EQ ("post FX"). Only an opt-in is
+    /// written.
+    pub meter_post_fx: Option<bool>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,
     /// Strips hidden from the Mixer (see `TuxMix::hidden`).
@@ -157,6 +160,7 @@ mod tests {
             phones: Some(2),
             cue_to_phones: Some(true),
             keep_cpu_awake: Some(true),
+            meter_post_fx: Some(true),
             remote_server: Some(true),
             hidden: vec![ChannelId::Playback(4)],
             strip_colors: vec![(ChannelId::Input(0), 3)],

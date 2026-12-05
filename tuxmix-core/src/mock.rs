@@ -63,6 +63,7 @@ pub struct MockBabyfacePro {
     /// A driver's `Main Out` (see `RmeDevice::main_out`): `None` for the
     /// older drivers, which is what the mock is unless a test says so.
     main_out: Option<usize>,
+    meter_post_fx: bool,
     /// Crosspoints written with `write_crosspoint_raw`: the hardware side,
     /// keyed by (source channel, output pair). A model write (`set_volume`,
     /// `set_pan`) rewrites the real crosspoint, so it drops the cell here;
@@ -163,6 +164,7 @@ impl MockBabyfacePro {
             // anything.
             connected: std::env::var_os("TUXMIX_MOCK_DISCONNECT").is_none(),
             main_out: None,
+            meter_post_fx: false,
         })
     }
 
@@ -666,6 +668,15 @@ impl RmeDevice for MockBabyfacePro {
 
     fn set_host_fx(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
+        Ok(())
+    }
+
+    fn meter_post_fx(&self) -> Option<bool> {
+        Some(self.meter_post_fx)
+    }
+
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.meter_post_fx = on;
         Ok(())
     }
 
