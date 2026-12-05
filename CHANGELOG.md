@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Core: with the kernel driver, the mono inputs (AN1 to AN4) sat 3 dB too
+  low in every mix, at any pan: a centred input at 0 dB went out at 0x1000
+  per side where TotalMix FX writes 0x16a0. They now get TotalMix's levels,
+  and a mix made with an older TuxMix reads back 3 dB lower than it showed.
+
 ## 0.3.14 (2026-12-05)
 
 ### Added

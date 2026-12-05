@@ -405,6 +405,23 @@ fn pan_join(l: f32, r: f32) -> (f32, i8) {
     (volume, pan)
 }
 
+/// A mono source's two sides on the driver's crosspoint control, from the
+/// model's `volume` and `pan`.  That control's 0 dB is the pan law's
+/// centre (`0x16a0`, a centred mono source at 0 dB), not a side at 0 dB
+/// (`0x2000`), so each side of [`pan_split`] is `sqrt(2)` louder there:
+/// centred at 0 dB is 0 dB on both sides, hard-panned it is +3 dB
+/// (`0x2000`) on one side, as TotalMix FX writes.
+fn mono_sides(volume: f32, pan: i8) -> (f32, f32) {
+    let (l, r) = pan_split(volume, pan);
+    (l * std::f32::consts::SQRT_2, r * std::f32::consts::SQRT_2)
+}
+
+/// The inverse of [`mono_sides`]: (volume, pan) from the two sides read on
+/// the driver's crosspoint control.
+fn mono_join(l: f32, r: f32) -> (f32, i8) {
+    pan_join(l / std::f32::consts::SQRT_2, r / std::f32::consts::SQRT_2)
+}
+
 /// A level control's value as the model's linear volume (1.0 = 0 dB,
 /// 2.0 = +6 dB), read through the control's own dB scale (its TLV) rather
 /// than as a share of its raw range.  The driver's raw ranges are not all
@@ -705,7 +722,7 @@ impl BabyfacePro {
         };
         let volume = volume.clamp(0.0, 2.0);
         if is_mono {
-            let (l, r) = pan_split(volume, pan);
+            let (l, r) = mono_sides(volume, pan);
             set_tlv_volume(&selem, SelemChannelId::FrontLeft, l)?;
             set_tlv_volume(&selem, SelemChannelId::FrontRight, r)?;
         } else {
@@ -854,7 +871,7 @@ impl BabyfacePro {
         };
         let volume = model_volume.clamp(0.0, 2.0);
         if is_mono {
-            let (l, r) = pan_split(volume, model_pan);
+            let (l, r) = mono_sides(volume, model_pan);
             tlv_matches(&selem, SelemChannelId::FrontLeft, l)
                 && tlv_matches(&selem, SelemChannelId::FrontRight, r)
         } else {
@@ -924,7 +941,7 @@ impl BabyfacePro {
             if is_mono {
                 let l = tlv_volume(&selem, SelemChannelId::FrontLeft)?;
                 let r = tlv_volume(&selem, SelemChannelId::FrontRight)?;
-                Some(pan_join(l, r))
+                Some(mono_join(l, r))
             } else {
                 Some((tlv_volume(&selem, ch)?, 0))
             }
@@ -3124,6 +3141,28 @@ mod tests {
         assert!((raw(l) - 0x1e1b).abs() <= 3 && (raw(r) - 0x0ad7).abs() <= 3);
         let (l, r) = pan_split(1.0, 100);
         assert!(l.abs() < 1e-6 && (r - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mono_source_on_the_driver_control_writes_what_totalmix_does() {
+        // The driver's crosspoint is linear with 0 dB = 0x16a0 for a mono
+        // source, so its raw value is the side's level times 0x16a0.
+        // TotalMix FX: centred at 0 dB 0x16a0 each side, hard-panned 0x2000.
+        let raw = |x: f32| (x * f32::from(0x16a0u16)).round() as i32;
+        let (l, r) = mono_sides(1.0, 0);
+        assert!((raw(l) - 0x16a0).abs() <= 1 && (raw(r) - 0x16a0).abs() <= 1);
+        let (l, r) = mono_sides(1.0, -100);
+        assert!((raw(l) - 0x2000).abs() <= 1 && raw(r) == 0);
+        let (l, r) = mono_sides(1.0, 22);
+        assert!((raw(l) - 0x1266).abs() <= 3 && (raw(r) - 0x1a2e).abs() <= 3);
+        for &volume in &[0.25f32, 1.0, 1.4] {
+            for &pan in &[-100i8, -37, 0, 64, 100] {
+                let (l, r) = mono_sides(volume, pan);
+                let (v, p) = mono_join(l, r);
+                assert!((v - volume).abs() < 1e-5);
+                assert_eq!(p, pan);
+            }
+        }
     }
     use super::*;
 
