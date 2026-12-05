@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- GUI: the pan knob of a hardware output is its balance, as in TotalMix.
+  The unit has no balance register: like TotalMix FX (usbmon), TuxMix
+  lowers the far side's master, linearly (R50 halves the left side), and
+  the fader moves both sides and keeps the balance. A split output pair
+  has none, and keeps the knob dimmed.
+
 ## 0.3.14 (2026-12-05)
 
 ### Added
