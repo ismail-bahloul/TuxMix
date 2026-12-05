@@ -58,6 +58,15 @@ pub struct Prefs {
     pub ext_gain_db: Option<f32>,
     /// Talkback's cut on the Main, in dB.
     pub talkback_dim_db: Option<f32>,
+    /// Main Out B, the output pair that copies the Main.
+    pub main_b: Option<usize>,
+    /// Speaker B on: B's own levels, to put back when it goes off.
+    pub speaker_b: Option<[f32; 2]>,
+    /// The output pair assigned as Phones 1.
+    pub phones: Option<usize>,
+    /// "Cue/PFL to" the Phones rather than the Main. Only `true` is
+    /// written.
+    pub cue_to_phones: Option<bool>,
     /// Hold a CPU latency request while the card plays. Only an opt-in is
     /// written.
     pub keep_cpu_awake: Option<bool>,
@@ -140,6 +149,10 @@ mod tests {
             ext_input: Some(2),
             ext_gain_db: Some(-6.0),
             talkback_dim_db: Some(-12.0),
+            main_b: Some(0),
+            speaker_b: Some([0.5, 0.25]),
+            phones: Some(2),
+            cue_to_phones: Some(true),
             keep_cpu_awake: Some(true),
             remote_server: Some(true),
             hidden: vec![ChannelId::Playback(4)],
