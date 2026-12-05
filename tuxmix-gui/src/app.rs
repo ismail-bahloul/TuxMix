@@ -134,12 +134,43 @@ fn release_main(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
         set_soft_dim(state, false)?;
         set_soft_cue(state, 0, false)?;
     }
-    Ok(())
+    set_mute_fx(state, false)
 }
 
 /// What every input and playback channel sends into one submix, as
 /// (channel, volume, pan); see `submix_of`.
 pub type SubmixSends = Vec<(ChannelId, f32, i8)>;
+
+/// The FX return of output pair `pair` as the knobs show it: while Mute FX
+/// holds the Main's return at off, the level it will go back to.
+fn shown_fx_return(state: &TuxMix, pair: usize) -> f32 {
+    match state.mute_fx {
+        Some((p, db)) if p == pair => db,
+        _ => state.device.fx_return(pair),
+    }
+}
+
+/// Control Room's Mute FX: the Main's FX return goes off, and back to its
+/// level. TotalMix FX 2.10 does exactly that (a capture: the FX return
+/// crosspoints into the Main to 0, then their old values).
+fn set_mute_fx(state: &mut TuxMix, on: bool) -> Result<(), tuxmix_core::Error> {
+    if on {
+        let Some(pair) = main_pair(state) else {
+            return Ok(());
+        };
+        if state.mute_fx.is_some() {
+            return Ok(());
+        }
+        let db = state.device.fx_return(pair);
+        state
+            .device
+            .set_fx_return(pair, tuxmix_core::device::FX_LEVEL_OFF_DB)?;
+        state.mute_fx = Some((pair, db));
+    } else if let Some((pair, db)) = state.mute_fx.take() {
+        state.device.set_fx_return(pair, db)?;
+    }
+    Ok(())
+}
 
 /// One entry of the Control Room's "assign" list: an output pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1108,6 +1139,8 @@ pub enum Message {
     MonoToggle,
     /// Control Room "assign": the output pair the Main stands for.
     SetMainOut(usize),
+    /// Control Room: the Main's FX return off, and back (`set_mute_fx`).
+    MuteFxToggle,
     /// One entry of TotalMix's Options > Reset Mix, see `ResetMix`.
     ResetMix(ResetMix),
     /// Control Room: remembers the Main volume for `RecallMain`.
@@ -1340,6 +1373,8 @@ pub struct TuxMix {
     /// CUE done by TuxMix on a Main elsewhere than the profile's: the
     /// cued pair and the Main's own submix to put back (`set_soft_cue`).
     pub soft_cue: Option<(usize, SubmixSends)>,
+    /// Mute FX: the Main pair and the FX return it goes back to.
+    pub mute_fx: Option<(usize, f32)>,
     /// Manual UI zoom for the mixer/matrix views — every text size and
     /// widget dimension there is multiplied by this. Changed only by
     /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
@@ -1852,6 +1887,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         main_out: None,
         soft_dim: None,
         soft_cue: None,
+        mute_fx: None,
         ui_scale: theme::SCALE_DEFAULT,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
@@ -2420,7 +2456,7 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
         match p.cid {
             ChannelId::Output(o) => {
                 let pair = output_pair_of(state, o);
-                p.fx_db = Some(state.device.fx_return(pair));
+                p.fx_db = Some(shown_fx_return(state, pair));
                 p.fx_return_pair = pair;
             }
             cid => p.fx_db = Some(state.device.fx_send_of(cid)),
@@ -2919,6 +2955,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::SetMainOut(_)
+            | Message::MuteFxToggle
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
@@ -2996,6 +3033,7 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::DimToggle
             | Message::MonoToggle
             | Message::SetMainOut(_)
+            | Message::MuteFxToggle
             | Message::DimLevelChanged(_)
             | Message::EqEnabled(..)
             | Message::EqBandType(..)
@@ -3710,6 +3748,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::FxReturnChanged(pair, db) => {
+            // Under Mute FX the Main's return stays off; the knob sets the
+            // level it goes back to.
+            if let Some((muted, saved)) = &mut state.mute_fx {
+                if *muted == pair {
+                    *saved = db.clamp(-65.0, 0.0).round();
+                    return Task::none();
+                }
+            }
             if let Err(e) = state
                 .device
                 .set_fx_return(pair, db.clamp(-65.0, 0.0).round())
@@ -4211,6 +4257,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             };
             if let Err(e) = result {
                 fail(state, "dim", &e);
+            }
+        }
+        Message::MuteFxToggle => {
+            let on = state.mute_fx.is_none();
+            if let Err(e) = set_mute_fx(state, on) {
+                fail(state, "mute FX", &e);
             }
         }
         Message::SetMainOut(pair) => {
@@ -6955,7 +7007,7 @@ fn settings_popover(
                     let pair = output_pair_of(state, o);
                     (
                         "return FX",
-                        state.device.fx_return(pair),
+                        shown_fx_return(state, pair),
                         Box::new(move |v| Message::FxReturnChanged(pair, v)),
                         Message::FxReturnChanged(pair, tuxmix_core::device::FX_LEVEL_OFF_DB),
                     )
@@ -8174,9 +8226,9 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
 
 const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
 
-/// The buttons beside Main. Only what does something on this unit: TotalMix's
-/// Mono, Ext. Input, Mute FX and Talkback write nothing over USB, they are
-/// its own processing on the host (`PROTOCOL.md`, cap_ctrl3.pcap).
+/// The buttons beside Main: assign, Dim, Recall, Mono, Mute FX, then Store.
+/// Mute FX turns the Main's FX return off and back, as TotalMix FX 2.10
+/// does (a capture of it on a Babyface Pro FS, 2026-12-05).
 ///
 /// `stretch` makes the card as tall as the Main strip beside it. A row that
 /// scrolls sideways cannot offer that: iced's horizontal `scrollable` lays
@@ -8234,6 +8286,15 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
             // Dimmed, not pressable, on a driver without a Main Mono
             // Switch, or with the Main away from the profile's pair.
             .on_press_maybe(has_mono.then_some(Message::MonoToggle)),
+        cell("mute FX")
+            .style(theme::toggle_button(state.mute_fx.is_some(), theme::ACCENT))
+            // Only where the driver has FX returns.
+            .on_press_maybe(
+                state
+                    .device
+                    .has_fx_levels()
+                    .then_some(Message::MuteFxToggle),
+            ),
     ]
     .spacing(theme::SPACE_SM * scale);
     let store = cell("store")
@@ -9215,6 +9276,34 @@ mod tests {
             state.last_cleared_mutes.is_empty(),
             "the remembered set was used up"
         );
+    }
+
+    /// Mute FX takes the Main's FX return off and puts it back; the knob
+    /// moved meanwhile sets the level it comes back to.
+    #[test]
+    fn mute_fx_silences_the_mains_fx_return() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        let _ = update(&mut state, Message::FxReturnChanged(main, -10.0));
+        let _ = update(&mut state, Message::MuteFxToggle);
+        assert_eq!(
+            state.device.fx_return(main),
+            tuxmix_core::device::FX_LEVEL_OFF_DB
+        );
+        assert_eq!(super::shown_fx_return(&state, main), -10.0);
+        let _ = update(&mut state, Message::FxReturnChanged(main, -6.0));
+        assert_eq!(
+            state.device.fx_return(main),
+            tuxmix_core::device::FX_LEVEL_OFF_DB,
+            "still muted"
+        );
+        let _ = update(&mut state, Message::MuteFxToggle);
+        assert_eq!(state.device.fx_return(main), -6.0);
+        // Moving the Main lets go of it too.
+        let _ = update(&mut state, Message::MuteFxToggle);
+        let _ = update(&mut state, Message::SetMainOut(0));
+        assert!(state.mute_fx.is_none());
+        assert_eq!(state.device.fx_return(main), -6.0);
     }
 
     /// "assign" moves the Main to another output pair, and back.

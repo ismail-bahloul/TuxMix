@@ -11,6 +11,9 @@
   only (greyed elsewhere). Picking the Main writes nothing to the unit, as
   in TotalMix; it is kept across launches, and TotalMix Remote clients see
   the new Main.
+- GUI: Mute FX in the Control Room, as in TotalMix: the Main's FX return
+  goes off and comes back to its level. The return knob, moved meanwhile,
+  sets the level it comes back to.
 
 ### Changed
 - GUI: the Channel Layout lists the Control Room's Main with the outputs,
