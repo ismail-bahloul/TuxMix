@@ -548,6 +548,9 @@ pub struct BabyfacePro {
     /// which also keeps this outside `DeviceSettings` (no getter exists
     /// in [`RmeDevice`] for it, only `set_input_link`).
     linked: bool,
+    /// The driver's `Main Out` (kernel driver 0.2.7): the output pair its
+    /// Dim, CUE and Mono act on. `None` with an older driver.
+    main_out: Option<usize>,
     /// Input metering through PipeWire's own source, so the app never
     /// holds the card's capture PCM: holding it removes the input node
     /// from the graph and pins the card to the meter's own period. See
@@ -968,6 +971,11 @@ impl BabyfacePro {
                         .filter_map(|i| selem.get_enum_item_name(i).ok())
                         .collect();
                 }
+                continue;
+            }
+            if name == "Main Out" {
+                // Item n is output pair n (driver 0.2.7).
+                self.main_out = selem.get_enum_item(mono).ok().map(|i| i as usize);
                 continue;
             }
             if name == "Cue" {
@@ -1684,6 +1692,7 @@ impl RmeDevice for BabyfacePro {
             card_devnum: AlsaMixer::card_devnum(mixer.card_name()),
             mixer,
             grammar,
+            main_out: None,
             profile,
             inputs: profile.build_inputs(),
             playbacks: profile.build_playbacks(),
@@ -2587,7 +2596,7 @@ impl RmeDevice for BabyfacePro {
         selem.set_enum_item(SelemChannelId::mono(), item)?;
         // Exclusive, and cueing Main is no cue: the driver reads it back as
         // Off.
-        let main = idx == 1;
+        let main = idx == self.main_out.unwrap_or(1);
         for (o, out) in self.outputs.iter_mut().enumerate() {
             out.cue = on && !main && o / 2 == idx;
         }
@@ -2606,6 +2615,31 @@ impl RmeDevice for BabyfacePro {
     fn has_main_mono(&self) -> bool {
         self.grammar == ControlGrammar::Proprietary
             && self.mixer.find_selem("Main Mono", 0).is_some()
+    }
+
+    fn main_out(&self) -> Option<usize> {
+        self.main_out
+            .filter(|_| self.grammar == ControlGrammar::Proprietary)
+    }
+
+    fn set_main_out(&mut self, pair: usize) -> Result<(), Error> {
+        self.require_proprietary("Main Out")?;
+        if pair >= self.profile.output_pair_count() {
+            return Err(Error::InvalidChannel(format!("Output {pair}")));
+        }
+        let selem = self
+            .mixer
+            .find_selem("Main Out", 0)
+            .ok_or_else(|| Error::InvalidChannel("The driver has no Main Out".into()))?;
+        selem.set_enum_item(SelemChannelId::mono(), pair as u32)?;
+        self.main_out = Some(pair);
+        // A CUE of the new Main ends (the driver reads it back as Off).
+        if self.outputs.get(pair * 2).is_some_and(|o| o.cue) {
+            for out in self.outputs.iter_mut() {
+                out.cue = false;
+            }
+        }
+        Ok(())
     }
 
     fn has_dim_level(&self) -> bool {

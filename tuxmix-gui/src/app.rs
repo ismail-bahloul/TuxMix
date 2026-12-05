@@ -51,13 +51,33 @@ fn main_pair(state: &TuxMix) -> Option<usize> {
     )
 }
 
-/// Whether the Main is the profile's pair, the one the unit's own Dim,
-/// CUE and Mono act on. Elsewhere TuxMix does Dim and CUE itself, with
-/// the same writes TotalMix makes for that output (a capture of TotalMix
-/// FX 2.10 with Main on AN1/2: Dim and Recall write that pair's output
-/// level, CUE its crosspoints; picking the Main writes nothing).
+/// Whether the Main is the pair the unit's own Dim, CUE and Mono act on:
+/// the profile's, or wherever the driver's `Main Out` put them (kernel
+/// driver 0.2.7). Elsewhere TuxMix does Dim and CUE itself, with the same
+/// writes TotalMix makes for that output (a capture of TotalMix FX 2.10
+/// with Main on AN1/2: Dim and Recall write that pair's output level, CUE
+/// its crosspoints; picking the Main writes nothing).
 fn main_is_native(state: &TuxMix) -> bool {
-    main_pair(state) == state.device.profile().main_pair
+    let unit = state.device.main_out().or(state.device.profile().main_pair);
+    main_pair(state) == unit
+}
+
+/// Points the driver's `Main Out` at the Main, when it has one and it is
+/// elsewhere: at start, after a reconnect or a driver reload (back on
+/// PH3/4), and when the Main moves.
+fn sync_main_out(state: &mut TuxMix) {
+    let (Some(unit), Some(main)) = (state.device.main_out(), main_pair(state)) else {
+        return;
+    };
+    if unit != main {
+        // TuxMix's own Dim and CUE give way to the unit's.
+        let result = set_soft_dim(state, false)
+            .and_then(|()| set_soft_cue(state, 0, false))
+            .and_then(|()| state.device.set_main_out(main));
+        if let Err(e) = result {
+            fail(state, "assign", &e);
+        }
+    }
 }
 
 /// Whether Dim is on, wherever the Main is.
@@ -475,6 +495,15 @@ impl DeviceHandle {
             dev.set_connected(on);
         }
     }
+
+    /// Give the *mock* a driver whose Main can move (kernel driver
+    /// 0.2.7's `Main Out`). Tests only.
+    #[cfg(test)]
+    fn set_driver_main_out(&mut self, on: bool) {
+        if let DeviceHandle::Mock(dev) = self {
+            dev.set_driver_main_out(on);
+        }
+    }
 }
 
 macro_rules! delegate {
@@ -610,6 +639,12 @@ impl RmeDevice for DeviceHandle {
     }
     fn has_main_mono(&self) -> bool {
         delegate!(self, has_main_mono())
+    }
+    fn main_out(&self) -> Option<usize> {
+        delegate!(self, main_out())
+    }
+    fn set_main_out(&mut self, pair: usize) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_main_out(pair))
     }
     fn has_host_fx(&self) -> bool {
         delegate!(self, has_host_fx())
@@ -3306,6 +3341,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             } else if conn_due {
                 state.last_conn_check = Some(Instant::now());
+                sync_main_out(state);
                 state.connected = state.device.is_connected();
                 if !state.connected && !state.explicit_mock {
                     if let Some(fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
@@ -4476,6 +4512,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.main_out = (Some(pair) != native).then_some(pair);
                 // Store kept a level of the old Main.
                 state.main_recall = None;
+                sync_main_out(state);
             }
         }
         Message::MonoToggle => {
@@ -9746,6 +9783,36 @@ mod tests {
         let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), false));
         assert_eq!(super::submix_of(&state, 0), main_before);
         assert!(!super::strip_params(&state, ChannelId::Output(4), state.sel_out).cue);
+    }
+
+    /// With a driver whose Main moves (`Main Out`), the unit's own Dim,
+    /// Mono and CUE follow the Main: TuxMix points the driver at it and
+    /// does none of them itself.
+    #[test]
+    fn a_driver_main_out_takes_dim_mono_and_cue_along() {
+        let mut state = new(true, None, None);
+        state.device.set_driver_main_out(true);
+        let native = state.device.profile().main_pair.unwrap();
+        // A Main kept in the prefs: the driver is pointed at it.
+        state.main_out = Some(0);
+        assert!(!super::main_is_native(&state));
+        super::sync_main_out(&mut state);
+        assert_eq!(state.device.main_out(), Some(0));
+        assert!(super::main_is_native(&state));
+        let _ = update(&mut state, Message::DimToggle);
+        assert!(state.device.settings().dim);
+        assert!(state.soft_dim.is_none());
+        let _ = update(&mut state, Message::MonoToggle);
+        assert!(state.device.settings().main_mono);
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), true));
+        assert!(state.device.outputs()[4].cue);
+        assert!(state.soft_cue.is_none());
+        // Back to the profile's Main: the old one is let go first.
+        let _ = update(&mut state, Message::SetMainOut(native));
+        assert_eq!(state.device.main_out(), Some(native));
+        assert!(!state.device.settings().dim);
+        assert!(!state.device.settings().main_mono);
+        assert!(state.device.outputs().iter().all(|o| !o.cue));
     }
 
     /// Moving the Main first lets go of Dim, Mono and CUE on the old one.

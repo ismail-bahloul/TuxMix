@@ -435,6 +435,23 @@ pub trait RmeDevice {
         false
     }
 
+    /// The output pair the unit's own Dim, CUE and Mono act on, when it
+    /// can be moved (kernel driver 0.2.7's `Main Out`, TotalMix FX's
+    /// "assign > Main Out"); `None` when they stay on the profile's Main.
+    fn main_out(&self) -> Option<usize> {
+        None
+    }
+
+    /// Moves the unit's Main to output pair `pair`: Dim, CUE and Mono act
+    /// there from now on, and one that is engaged moves with it. Writes
+    /// nothing to the unit when none is engaged, as TotalMix.
+    fn set_main_out(&mut self, pair: usize) -> Result<(), Error> {
+        let _ = pair;
+        Err(Error::InvalidChannel(
+            "Main Out is not supported on this backend".into(),
+        ))
+    }
+
     /// Whether the card can return host effects: kernel driver 0.2.5's
     /// `Host FX Switch` and its 14-channel PCMs (see [`crate::host_fx`]).
     fn has_host_fx(&self) -> bool {
