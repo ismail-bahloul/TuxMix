@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- GUI: Talkback reaches the Phones, as in TotalMix. With a Phones pair
+  assigned, the talkback input plays there at 0 dB, centred, and the
+  Phones' own sources are cut by the talkback dim like the Main. Off puts
+  both mixes back.
+
+### Changed
+- GUI: Talkback needs a talkback input (device panel, Control Room), as in
+  TotalMix: without one the button is greyed out.
+
 ## 0.3.14 (2026-12-05)
 
 ### Added
