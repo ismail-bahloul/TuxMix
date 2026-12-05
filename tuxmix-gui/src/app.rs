@@ -80,6 +80,18 @@ fn sync_main_out(state: &mut TuxMix) {
     }
 }
 
+/// Points the unit's meters at what the Options panel asks (TotalMix's
+/// "post FX"), if its driver can: run with the connection check, so a
+/// driver reloaded or a card plugged in again gets it back.
+fn sync_meter_post_fx(state: &mut TuxMix) {
+    let want = state.meter_post_fx;
+    if state.device.meter_post_fx().is_some_and(|on| on != want) {
+        if let Err(e) = state.device.set_meter_post_fx(want) {
+            fail(state, "meters", &e);
+        }
+    }
+}
+
 /// Whether Dim is on, wherever the Main is.
 pub(crate) fn dim_engaged(state: &TuxMix) -> bool {
     if main_is_native(state) {
@@ -824,6 +836,12 @@ impl RmeDevice for DeviceHandle {
     fn has_host_fx(&self) -> bool {
         delegate!(self, has_host_fx())
     }
+    fn meter_post_fx(&self) -> Option<bool> {
+        delegate!(self, meter_post_fx())
+    }
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_meter_post_fx(on))
+    }
     fn set_host_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_host_fx(on))
     }
@@ -1271,6 +1289,9 @@ pub enum Message {
     SetAutostart(bool),
     /// Hold a CPU latency request while the card plays (`cpu_awake`).
     SetKeepCpuAwake(bool),
+    /// The Options panel's meters row: before (`false`) or after the
+    /// inputs' EQ, TotalMix's "post FX".
+    SetMeterPostFx(bool),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
     /// Services the TotalMix Remote server, every `remote::TICK` while on.
@@ -1785,6 +1806,9 @@ pub struct TuxMix {
     pub autostart: bool,
     /// The option: keep the CPUs out of deep idle while the card plays.
     pub keep_cpu_awake: bool,
+    /// The Options panel's meters "post FX": the unit's input meters after
+    /// the EQ (see `sync_meter_post_fx`).
+    pub meter_post_fx: bool,
     /// The request held right now, see `sync_cpu_awake`.
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
@@ -2276,6 +2300,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
+        meter_post_fx: false,
         cpu_awake: None,
         cpu_awake_error: None,
         remote_enabled: false,
@@ -2425,6 +2450,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         phones: state.phones,
         cue_to_phones: state.cue_to_phones.then_some(true),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
+        meter_post_fx: state.meter_post_fx.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
         strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
@@ -2499,6 +2525,8 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.phones = prefs.phones.filter(|&p| p < pairs);
     state.cue_to_phones = prefs.cue_to_phones.unwrap_or(false);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
+    state.meter_post_fx = prefs.meter_post_fx.unwrap_or(false);
+    sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
     state.mirrors = prefs
@@ -2684,6 +2712,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetCueToPhones(_)
             | Message::SetTalkbackInput(_)
             | Message::SetKeepCpuAwake(_)
+            | Message::SetMeterPostFx(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
@@ -3336,6 +3365,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RemoteTick
             | Message::SetAutostart(_)
             | Message::SetKeepCpuAwake(_)
+            | Message::SetMeterPostFx(_)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -3577,6 +3607,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             } else if conn_due {
                 state.last_conn_check = Some(Instant::now());
                 sync_main_out(state);
+                sync_meter_post_fx(state);
                 state.connected = state.device.is_connected();
                 if !state.connected && !state.explicit_mock {
                     if let Some(fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
@@ -3774,6 +3805,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::SetKeepCpuAwake(on) => {
             state.keep_cpu_awake = on;
             sync_cpu_awake(state);
+        }
+        Message::SetMeterPostFx(on) => {
+            state.meter_post_fx = on;
+            sync_meter_post_fx(state);
         }
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
@@ -10105,6 +10140,25 @@ mod tests {
         assert_eq!(super::submix_of(&state, main), main_before);
         assert_eq!(super::submix_of(&state, phones), phones_before);
         assert_eq!(super::prefs_of(&state).talkback_input, Some(1));
+    }
+
+    /// The meters "post FX" option goes to the driver, is kept in the
+    /// prefs (only when on), and comes back on the next launch.
+    #[test]
+    fn meters_post_fx_reaches_the_unit_and_the_prefs() {
+        let mut state = new(true, None, None);
+        assert_eq!(state.device.meter_post_fx(), Some(false));
+        assert_eq!(super::prefs_of(&state).meter_post_fx, None);
+        let _ = update(&mut state, Message::SetMeterPostFx(true));
+        assert_eq!(state.device.meter_post_fx(), Some(true));
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.meter_post_fx, Some(true));
+        assert!(!is_undoable(&Message::SetMeterPostFx(true)));
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, prefs);
+        assert_eq!(fresh.device.meter_post_fx(), Some(true));
+        let _ = update(&mut fresh, Message::SetMeterPostFx(false));
+        assert_eq!(fresh.device.meter_post_fx(), Some(false));
     }
 
     /// Mute FX takes the Main's FX return off and puts it back; the knob

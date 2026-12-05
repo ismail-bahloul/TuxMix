@@ -12,6 +12,10 @@
   lowers the far side's master, linearly (R50 halves the left side), and
   the fader moves both sides and keeps the balance. A split output pair
   has none, and keeps the knob dimmed.
+- GUI: meters "pre fx / post fx" in the Options panel, as TotalMix's
+  "post FX": the unit's input meters show the level after the EQ. Needs
+  kernel driver 0.2.8 (its new "Meter Post FX Switch"); the row only
+  shows with it. Kept across launches.
 
 ### Changed
 - GUI: Talkback needs a talkback input (device panel, Control Room), as in
