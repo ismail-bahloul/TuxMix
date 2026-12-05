@@ -134,6 +134,7 @@ fn release_main(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
         set_soft_dim(state, false)?;
         set_soft_cue(state, 0, false)?;
     }
+    set_takeover(state, None)?;
     set_mute_fx(state, false)
 }
 
@@ -170,6 +171,121 @@ fn set_mute_fx(state: &mut TuxMix, on: bool) -> Result<(), tuxmix_core::Error> {
         state.device.set_fx_return(pair, db)?;
     }
     Ok(())
+}
+
+/// What takes the Main over for a while: TotalMix's Ext. Input and
+/// Talkback, both seen in a capture of TotalMix FX 2.10 (2026-12-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takeover {
+    /// The Main plays only input pair `ext_input`, at `ext_gain_db`.
+    ExtInput,
+    /// Everything into the Main drops by `talkback_dim_db`.
+    Talkback,
+}
+
+/// A takeover in place: the Main pair, its own submix and FX return to
+/// put back.
+#[derive(Debug, Clone)]
+pub struct TakeoverState {
+    pub kind: Takeover,
+    pub main: usize,
+    pub saved: SubmixSends,
+    pub fx_return: Option<f32>,
+}
+
+/// Starts takeover `kind` on the Main (`None` ends the one in place).
+/// TotalMix writes the Main's crosspoints and FX return, nothing else, and
+/// puts them back after: so does this. A CUE in place ends first, they
+/// rewrite the same cells.
+fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix_core::Error> {
+    if let Some(t) = state.takeover.take() {
+        write_submix(state, t.main, &t.saved)?;
+        if let Some(db) = t.fx_return {
+            state.device.set_fx_return(t.main, db)?;
+        }
+    }
+    let Some(kind) = kind else {
+        return Ok(());
+    };
+    let Some(main) = main_pair(state) else {
+        return Ok(());
+    };
+    if kind == Takeover::ExtInput && state.ext_input.is_none() {
+        return Ok(());
+    }
+    end_cue(state)?;
+    let saved = submix_of(state, main);
+    let sends: SubmixSends = match kind {
+        Takeover::ExtInput => {
+            // As TotalMix: the pair goes left and right at the gain,
+            // whatever balance it has in the Main's mix.
+            let pair = state.ext_input.unwrap_or(0);
+            let gain = 10f32.powf(state.ext_gain_db / 20.0);
+            let (pl, pr) = tuxmix_core::device::linked_pair_pans(0);
+            let linked = state.device.input_pair_linked(pair);
+            saved
+                .iter()
+                .map(|&(c, _, pan)| match c {
+                    ChannelId::Input(i) if i / 2 == pair => {
+                        let side = if i % 2 == 0 { pl } else { pr };
+                        (c, gain, if linked { side } else { pan })
+                    }
+                    _ => (c, 0.0, pan),
+                })
+                .collect()
+        }
+        Takeover::Talkback => {
+            let cut = 10f32.powf(state.talkback_dim_db / 20.0);
+            saved.iter().map(|&(c, v, pan)| (c, v * cut, pan)).collect()
+        }
+    };
+    write_submix(state, main, &sends)?;
+    let fx_return = if state.device.has_fx_levels() {
+        let db = state.device.fx_return(main);
+        state
+            .device
+            .set_fx_return(main, tuxmix_core::device::FX_LEVEL_OFF_DB)?;
+        Some(db)
+    } else {
+        None
+    };
+    state.takeover = Some(TakeoverState {
+        kind,
+        main,
+        saved,
+        fx_return,
+    });
+    Ok(())
+}
+
+/// Ends a CUE, the unit's or TuxMix's own.
+fn end_cue(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
+    if state.soft_cue.is_some() {
+        set_soft_cue(state, 0, false)?;
+    }
+    if let Some(i) = state.device.outputs().iter().position(|o| o.cue) {
+        state.device.set_cue(i / 2, false)?;
+    }
+    Ok(())
+}
+
+/// Whether takeover `kind` is in place.
+fn takeover_on(state: &TuxMix, kind: Takeover) -> bool {
+    state.takeover.as_ref().is_some_and(|t| t.kind == kind)
+}
+
+/// One entry of the device panel's "ext. input" list: an input pair, or
+/// none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtChoice {
+    pub pair: Option<usize>,
+    pub label: String,
+}
+
+impl std::fmt::Display for ExtChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 /// One entry of the Control Room's "assign" list: an output pair.
@@ -1141,6 +1257,16 @@ pub enum Message {
     SetMainOut(usize),
     /// Control Room: the Main's FX return off, and back (`set_mute_fx`).
     MuteFxToggle,
+    /// Control Room: Ext. Input on or off (`Takeover::ExtInput`).
+    ExtInputToggle,
+    /// Control Room: Talkback on or off (`Takeover::Talkback`).
+    TalkbackToggle,
+    /// Device panel: the input pair Ext. Input plays, or none.
+    SetExtInput(Option<usize>),
+    /// Device panel: Ext. Input's level, in dB.
+    ExtGainChanged(f32),
+    /// Device panel: how much Talkback takes off the Main, in dB.
+    TalkbackDimChanged(f32),
     /// One entry of TotalMix's Options > Reset Mix, see `ResetMix`.
     ResetMix(ResetMix),
     /// Control Room: remembers the Main volume for `RecallMain`.
@@ -1375,6 +1501,15 @@ pub struct TuxMix {
     pub soft_cue: Option<(usize, SubmixSends)>,
     /// Mute FX: the Main pair and the FX return it goes back to.
     pub mute_fx: Option<(usize, f32)>,
+    /// Ext. Input or Talkback in place, see `set_takeover`.
+    pub takeover: Option<TakeoverState>,
+    /// The input pair Ext. Input plays. Saved in the prefs.
+    pub ext_input: Option<usize>,
+    /// Ext. Input's level (TotalMix's default: -3 dB). Saved in the prefs.
+    pub ext_gain_db: f32,
+    /// Talkback's cut on the Main (TotalMix's default: -20 dB). Saved in
+    /// the prefs.
+    pub talkback_dim_db: f32,
     /// Manual UI zoom for the mixer/matrix views — every text size and
     /// widget dimension there is multiplied by this. Changed only by
     /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
@@ -1888,6 +2023,10 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         soft_dim: None,
         soft_cue: None,
         mute_fx: None,
+        takeover: None,
+        ext_input: None,
+        ext_gain_db: -3.0,
+        talkback_dim_db: -20.0,
         ui_scale: theme::SCALE_DEFAULT,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
@@ -2041,6 +2180,9 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
         main_out: state.main_out,
+        ext_input: state.ext_input,
+        ext_gain_db: Some(state.ext_gain_db),
+        talkback_dim_db: Some(state.talkback_dim_db),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
@@ -2099,6 +2241,11 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.main_out = prefs
         .main_out
         .filter(|&p| p < state.device.output_pair_count());
+    state.ext_input = prefs
+        .ext_input
+        .filter(|&p| p < state.device.inputs().len() / 2);
+    state.ext_gain_db = prefs.ext_gain_db.unwrap_or(-3.0).clamp(-65.0, 6.0);
+    state.talkback_dim_db = prefs.talkback_dim_db.unwrap_or(-20.0).clamp(-65.0, 0.0);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
@@ -2277,6 +2424,9 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ZoomReset
             | Message::SetKeepInTray(_)
             | Message::SetMainOut(_)
+            | Message::SetExtInput(_)
+            | Message::ExtGainChanged(_)
+            | Message::TalkbackDimChanged(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
@@ -2956,6 +3106,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::DimToggle
             | Message::SetMainOut(_)
             | Message::MuteFxToggle
+            | Message::ExtInputToggle
+            | Message::TalkbackToggle
+            | Message::SetExtInput(_)
+            | Message::ExtGainChanged(_)
+            | Message::TalkbackDimChanged(_)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
@@ -3034,6 +3189,11 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::MonoToggle
             | Message::SetMainOut(_)
             | Message::MuteFxToggle
+            | Message::ExtInputToggle
+            | Message::TalkbackToggle
+            | Message::SetExtInput(_)
+            | Message::ExtGainChanged(_)
+            | Message::TalkbackDimChanged(_)
             | Message::DimLevelChanged(_)
             | Message::EqEnabled(..)
             | Message::EqBandType(..)
@@ -3780,6 +3940,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::CueChanged(cid, on) => {
             if let ChannelId::Output(idx) = cid {
+                // Ext. Input and Talkback rewrite the same cells.
+                if on {
+                    if let Err(e) = set_takeover(state, None) {
+                        fail(state, "set_cue", &e);
+                    }
+                }
                 let result = if main_is_native(state) {
                     state.device.set_cue(idx / 2, on)
                 } else {
@@ -4257,6 +4423,42 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             };
             if let Err(e) = result {
                 fail(state, "dim", &e);
+            }
+        }
+        Message::ExtInputToggle | Message::TalkbackToggle => {
+            let kind = if matches!(message, Message::ExtInputToggle) {
+                Takeover::ExtInput
+            } else {
+                Takeover::Talkback
+            };
+            let next = (!takeover_on(state, kind)).then_some(kind);
+            if let Err(e) = set_takeover(state, next) {
+                fail(state, "control room", &e);
+            }
+        }
+        Message::SetExtInput(pair) => {
+            state.ext_input = pair.filter(|&p| p < state.device.inputs().len() / 2);
+            if takeover_on(state, Takeover::ExtInput) {
+                let next = state.ext_input.map(|_| Takeover::ExtInput);
+                if let Err(e) = set_takeover(state, next) {
+                    fail(state, "ext. input", &e);
+                }
+            }
+        }
+        Message::ExtGainChanged(db) => {
+            state.ext_gain_db = db.clamp(-65.0, 6.0).round();
+            if takeover_on(state, Takeover::ExtInput) {
+                if let Err(e) = set_takeover(state, Some(Takeover::ExtInput)) {
+                    fail(state, "ext. input", &e);
+                }
+            }
+        }
+        Message::TalkbackDimChanged(db) => {
+            state.talkback_dim_db = db.clamp(-65.0, 0.0).round();
+            if takeover_on(state, Takeover::Talkback) {
+                if let Err(e) = set_takeover(state, Some(Takeover::Talkback)) {
+                    fail(state, "talkback", &e);
+                }
             }
         }
         Message::MuteFxToggle => {
@@ -5387,7 +5589,78 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             }
             grid = grid.push(line);
         }
-        body = body.push(output).push(grid);
+        body = body.push(output);
+        // TotalMix's Mixer Settings for the Control Room's Ext. Input and
+        // Talkback buttons.
+        if main_pair(state).is_some() {
+            let inputs = state.device.inputs();
+            let mut choices = vec![ExtChoice {
+                pair: None,
+                label: "none".to_string(),
+            }];
+            for pair in 0..inputs.len() / 2 {
+                choices.push(ExtChoice {
+                    pair: Some(pair),
+                    label: pair_bus_label(&inputs[pair * 2].name, &inputs[pair * 2 + 1].name),
+                });
+            }
+            let current = choices.iter().find(|c| c.pair == state.ext_input).cloned();
+            let ext = pick_list(choices, current, |c: ExtChoice| {
+                Message::SetExtInput(c.pair)
+            })
+            .style(theme::pick_list)
+            .menu_style(theme::menu)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .text_size(theme::TEXT_MD * scale)
+            .width(Length::Fill);
+            let room_knobs = row![
+                knob_cell(
+                    "ext. gain",
+                    knob(Knob {
+                        tint: None,
+                        value: state.ext_gain_db,
+                        range: (-65.0, 6.0),
+                        label: format!("{:.0}\ndB", state.ext_gain_db),
+                        arc_from_center: false,
+                        interactive: true,
+                        log_scale: false,
+                        modifiers,
+                        scale,
+                        on_change: Box::new(|v| Message::ExtGainChanged(
+                            v.clamp(-65.0, 6.0).round()
+                        )),
+                        on_reset: Box::new(|| Message::ExtGainChanged(-3.0)),
+                    }),
+                ),
+                knob_cell(
+                    "talkback",
+                    knob(Knob {
+                        tint: None,
+                        value: state.talkback_dim_db,
+                        range: (-65.0, 0.0),
+                        label: format!("{:.0}\ndB", state.talkback_dim_db),
+                        arc_from_center: false,
+                        interactive: true,
+                        log_scale: false,
+                        modifiers,
+                        scale,
+                        on_change: Box::new(|v| {
+                            Message::TalkbackDimChanged(v.clamp(-65.0, 0.0).round())
+                        }),
+                        on_reset: Box::new(|| Message::TalkbackDimChanged(-20.0)),
+                    }),
+                ),
+            ];
+            body = body.push(
+                column![
+                    section("CONTROL ROOM"),
+                    labelled("Ext. input", ext.into()),
+                    room_knobs,
+                ]
+                .spacing(theme::SPACE_MD * scale),
+            );
+        }
+        body = body.push(grid);
     } else {
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
@@ -8286,6 +8559,19 @@ fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_
             // Dimmed, not pressable, on a driver without a Main Mono
             // Switch, or with the Main away from the profile's pair.
             .on_press_maybe(has_mono.then_some(Message::MonoToggle)),
+        cell("ext. input")
+            .style(theme::toggle_button(
+                takeover_on(state, Takeover::ExtInput),
+                theme::ACCENT,
+            ))
+            // Pressable once an input pair is picked in the device panel.
+            .on_press_maybe(state.ext_input.map(|_| Message::ExtInputToggle)),
+        cell("talkback")
+            .style(theme::toggle_button(
+                takeover_on(state, Takeover::Talkback),
+                theme::ACCENT,
+            ))
+            .on_press(Message::TalkbackToggle),
         cell("mute FX")
             .style(theme::toggle_button(state.mute_fx.is_some(), theme::ACCENT))
             // Only where the driver has FX returns.
@@ -9276,6 +9562,78 @@ mod tests {
             state.last_cleared_mutes.is_empty(),
             "the remembered set was used up"
         );
+    }
+
+    /// Ext. Input: the Main plays only the picked input pair, at the
+    /// Ext. Input level, with no FX return; off puts everything back.
+    #[test]
+    fn ext_input_takes_the_main_over_and_gives_it_back() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Playback(2), main, 1.0)
+            .unwrap();
+        let _ = update(&mut state, Message::FxReturnChanged(main, -10.0));
+        // A balance in the mix: the ext input ignores it, as TotalMix.
+        state.device.set_input_pair_pan(2, main, 40).unwrap();
+        assert_eq!(state.device.pan(ChannelId::Input(4), main).unwrap(), -60);
+        let before = super::submix_of(&state, main);
+        // Nothing to play yet: the button does nothing.
+        let _ = update(&mut state, Message::ExtInputToggle);
+        assert!(state.takeover.is_none());
+        let _ = update(&mut state, Message::SetExtInput(Some(2)));
+        let _ = update(&mut state, Message::ExtInputToggle);
+        assert!(super::takeover_on(&state, super::Takeover::ExtInput));
+        let gain = 10f32.powf(-3.0 / 20.0);
+        for (c, v, pan) in super::submix_of(&state, main) {
+            match c {
+                ChannelId::Input(4) | ChannelId::Input(5) => {
+                    assert!((v - gain).abs() < 1e-6, "{c:?} {v}");
+                    assert_eq!(pan, if c == ChannelId::Input(4) { -100 } else { 100 });
+                }
+                _ => assert_eq!(v, 0.0, "{c:?}"),
+            }
+        }
+        assert_eq!(
+            state.device.fx_return(main),
+            tuxmix_core::device::FX_LEVEL_OFF_DB
+        );
+        let _ = update(&mut state, Message::ExtInputToggle);
+        assert!(state.takeover.is_none());
+        assert_eq!(super::submix_of(&state, main), before);
+        assert_eq!(state.device.fx_return(main), -10.0);
+        assert_eq!(super::prefs_of(&state).ext_input, Some(2));
+    }
+
+    /// Talkback drops everything into the Main by its cut; a CUE ends it,
+    /// since both write the Main's cells.
+    #[test]
+    fn talkback_dims_the_main_until_a_cue_or_off() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        state
+            .device
+            .set_volume(ChannelId::Playback(2), main, 1.0)
+            .unwrap();
+        let before = super::submix_of(&state, main);
+        let _ = update(&mut state, Message::TalkbackToggle);
+        let cut = 10f32.powf(-20.0 / 20.0);
+        let pb = |st: &TuxMix| {
+            super::submix_of(st, main)
+                .into_iter()
+                .find(|&(c, _, _)| c == ChannelId::Playback(2))
+                .unwrap()
+                .1
+        };
+        assert!((pb(&state) - cut).abs() < 1e-6);
+        // A new cut while it is on applies at once.
+        let _ = update(&mut state, Message::TalkbackDimChanged(-6.0));
+        assert!((pb(&state) - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), true));
+        assert!(state.takeover.is_none());
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), false));
+        assert_eq!(super::submix_of(&state, main), before);
     }
 
     /// Mute FX takes the Main's FX return off and puts it back; the knob

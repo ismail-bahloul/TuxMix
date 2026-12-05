@@ -14,6 +14,11 @@
 - GUI: Mute FX in the Control Room, as in TotalMix: the Main's FX return
   goes off and comes back to its level. The return knob, moved meanwhile,
   sets the level it comes back to.
+- GUI: Ext. Input and Talkback in the Control Room, as in TotalMix. Ext.
+  Input puts an input pair (picked in the device panel, Control Room) on
+  the Main at its own gain and cuts everything else; Talkback dims every
+  source into the Main (-20 dB by default) and mutes its FX return. Off,
+  or a CUE, puts the Main's mix back as it was.
 
 ### Changed
 - GUI: the Channel Layout lists the Control Room's Main with the outputs,
