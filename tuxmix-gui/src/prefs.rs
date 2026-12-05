@@ -52,6 +52,12 @@ pub struct Prefs {
     /// The output pair picked as Main in the Control Room ("assign"),
     /// when it is not the device's own.
     pub main_out: Option<usize>,
+    /// The input pair the Control Room's Ext. Input plays.
+    pub ext_input: Option<usize>,
+    /// Ext. Input's level, in dB.
+    pub ext_gain_db: Option<f32>,
+    /// Talkback's cut on the Main, in dB.
+    pub talkback_dim_db: Option<f32>,
     /// Hold a CPU latency request while the card plays. Only an opt-in is
     /// written.
     pub keep_cpu_awake: Option<bool>,
@@ -131,6 +137,9 @@ mod tests {
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
             main_out: Some(0),
+            ext_input: Some(2),
+            ext_gain_db: Some(-6.0),
+            talkback_dim_db: Some(-12.0),
             keep_cpu_awake: Some(true),
             remote_server: Some(true),
             hidden: vec![ChannelId::Playback(4)],
