@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.14 (2026-12-05)
 
 ### Added
 - GUI: the Control Room picks which output the Main is, as TotalMix's
