@@ -92,6 +92,47 @@ fn sync_meter_post_fx(state: &mut TuxMix) {
     }
 }
 
+/// Moves every meter to the peaks just read, or with the meters on RMS
+/// to the unit's RMS levels (OVR still from the peaks). A bank the unit
+/// gives no RMS for shows its peaks; outputs without their own RMS get it
+/// from the mix, as their peaks do.
+fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &[f32]) {
+    let rms = state
+        .meter_rms
+        .then(|| state.device.rms_levels())
+        .flatten()
+        .map(|mut r| {
+            if r.outputs.is_empty() && !(r.inputs.is_empty() && r.playbacks.is_empty()) {
+                r.outputs = state.device.output_meters_from(&r.inputs, &r.playbacks);
+            }
+            r
+        });
+    let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
+        for (i, m) in meters.iter_mut().enumerate() {
+            let peak = peaks.get(i).copied().unwrap_or(0.0);
+            match rms.filter(|r| !r.is_empty()) {
+                Some(r) => m.step_elapsed_over(r.get(i).copied().unwrap_or(0.0), peak),
+                None => m.step_elapsed(peak),
+            }
+        }
+    };
+    step(
+        &mut state.input_meters,
+        inputs,
+        rms.as_ref().map(|r| &r.inputs),
+    );
+    step(
+        &mut state.playback_meters,
+        playbacks,
+        rms.as_ref().map(|r| &r.playbacks),
+    );
+    step(
+        &mut state.output_meters,
+        outputs,
+        rms.as_ref().map(|r| &r.outputs),
+    );
+}
+
 /// Whether Dim is on, wherever the Main is.
 pub(crate) fn dim_engaged(state: &TuxMix) -> bool {
     if main_is_native(state) {
@@ -839,6 +880,9 @@ impl RmeDevice for DeviceHandle {
     fn meter_post_fx(&self) -> Option<bool> {
         delegate!(self, meter_post_fx())
     }
+    fn rms_levels(&self) -> Option<tuxmix_core::device::RmsLevels> {
+        delegate!(self, rms_levels())
+    }
     fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_meter_post_fx(on))
     }
@@ -1292,6 +1336,8 @@ pub enum Message {
     /// The Options panel's meters row: before (`false`) or after the
     /// inputs' EQ, TotalMix's "post FX".
     SetMeterPostFx(bool),
+    /// The Options panel's meters "RMS" (see `TuxMix::meter_rms`).
+    SetMeterRms(bool),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
     /// Services the TotalMix Remote server, every `remote::TICK` while on.
@@ -1809,6 +1855,10 @@ pub struct TuxMix {
     /// The Options panel's meters "post FX": the unit's input meters after
     /// the EQ (see `sync_meter_post_fx`).
     pub meter_post_fx: bool,
+    /// The Options panel's meters "RMS": the meters' bars and numbers show
+    /// the unit's RMS levels instead of the peaks; OVR still follows the
+    /// peaks, as in TotalMix FX.
+    pub meter_rms: bool,
     /// The request held right now, see `sync_cpu_awake`.
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
@@ -2167,7 +2217,16 @@ impl MeterAnim {
     /// make a meter rise or fall faster or slower, so the factor is raised
     /// to the elapsed/nominal ratio.
     fn step_elapsed(&mut self, target: f32) {
+        self.step_elapsed_over(target, target);
+    }
+
+    /// Steps the bar and the number to `target` while the OVR LED follows
+    /// `peak`: the RMS meters, whose level never reaches full scale.
+    fn step_elapsed_over(&mut self, target: f32, peak: f32) {
         let dt = self.last_step_at.elapsed().as_secs_f32() * 1000.0;
+        if peak >= CLIP_LEVEL {
+            self.clipped = true;
+        }
         self.step_for(target, dt.clamp(1.0, 250.0));
     }
 
@@ -2301,6 +2360,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
         meter_post_fx: false,
+        meter_rms: false,
         cpu_awake: None,
         cpu_awake_error: None,
         remote_enabled: false,
@@ -2451,6 +2511,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         cue_to_phones: state.cue_to_phones.then_some(true),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         meter_post_fx: state.meter_post_fx.then_some(true),
+        meter_rms: state.meter_rms.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
         strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
@@ -2526,6 +2587,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.cue_to_phones = prefs.cue_to_phones.unwrap_or(false);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.meter_post_fx = prefs.meter_post_fx.unwrap_or(false);
+    state.meter_rms = prefs.meter_rms.unwrap_or(false);
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
@@ -2713,6 +2775,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetTalkbackInput(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
+            | Message::SetMeterRms(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
@@ -3366,6 +3429,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetAutostart(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
+            | Message::SetMeterRms(_)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -3659,9 +3723,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             }
             let in_levels = state.device.input_meters();
-            for (i, m) in state.input_meters.iter_mut().enumerate() {
-                m.step_elapsed(in_levels.get(i).copied().unwrap_or(0.0));
-            }
             // Mock owns its playback levels; every real backend reads
             // the host mixer's sink monitor through `pw_meter`.
             let (tap_levels, tap_channels) = state.playback_tap.drain();
@@ -3675,16 +3736,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             } else {
                 tap_levels.to_vec()
             };
-            for (i, m) in state.playback_meters.iter_mut().enumerate() {
-                m.step_elapsed(pb_levels.get(i).copied().unwrap_or(0.0));
-            }
             let out_levels = state
                 .device
                 .hw_output_levels()
                 .unwrap_or_else(|| state.device.output_meters_from(&in_levels, &pb_levels));
-            for (i, m) in state.output_meters.iter_mut().enumerate() {
-                m.step_elapsed(out_levels.get(i).copied().unwrap_or(0.0));
-            }
+            step_meters(state, &in_levels, &pb_levels, &out_levels);
             // OSC clients want the raw peaks, not the smoothed meter
             // animation. Only build the clone when the bridge is on.
             if let Some(server) = &state.remote {
@@ -3810,6 +3866,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.meter_post_fx = on;
             sync_meter_post_fx(state);
         }
+        Message::SetMeterRms(on) => state.meter_rms = on,
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
@@ -10140,6 +10197,35 @@ mod tests {
         assert_eq!(super::submix_of(&state, main), main_before);
         assert_eq!(super::submix_of(&state, phones), phones_before);
         assert_eq!(super::prefs_of(&state).talkback_input, Some(1));
+    }
+
+    /// Meters on RMS: the bar and the number follow the unit's RMS, the
+    /// OVR LED still the peak (TotalMix FX 2.10, seen in the VM). The
+    /// mock's RMS is a sine's under its simulated peaks, all silent here.
+    #[test]
+    fn rms_meters_show_the_rms_and_keep_ovr_on_the_peaks() {
+        let mut state = new(true, None, None);
+        let n_in = state.input_meters.len();
+        let mut peaks = vec![0.0; n_in];
+        peaks[0] = 0.5;
+        peaks[1] = 1.0;
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].peak_label() != "UFL");
+        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMeterRms(true));
+        assert!(state.device.rms_levels().is_some());
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        // The bar and the number are the (silent) RMS, OVR the peak.
+        assert_eq!(state.input_meters[0].peak_label(), "UFL");
+        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.meter_rms, Some(true));
+        assert!(!is_undoable(&Message::SetMeterRms(true)));
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, prefs);
+        assert!(fresh.meter_rms);
     }
 
     /// The meters "post FX" option goes to the driver, is kept in the

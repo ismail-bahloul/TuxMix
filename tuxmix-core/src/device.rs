@@ -1122,6 +1122,23 @@ pub trait RmeDevice {
     fn output_levels(&self) -> Option<Vec<f32>> {
         None
     }
+
+    /// The RMS levels the unit measured over the last [`Self::meters`]
+    /// drain, for TotalMix FX's "RMS" meters, or `None` when it does not
+    /// report them. Does not drain.
+    fn rms_levels(&self) -> Option<RmsLevels> {
+        None
+    }
+}
+
+/// RMS levels, as linear amplitudes (1.0 = 0 dBFS; a full-scale sine
+/// reads -3 dB, as in TotalMix FX without its "RMS +3 dB" preference), one
+/// per channel. A bank the backend does not measure is empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RmsLevels {
+    pub inputs: Vec<f32>,
+    pub playbacks: Vec<f32>,
+    pub outputs: Vec<f32>,
 }
 
 /// The share of a stereo strip's level each side keeps at balance `pan`
