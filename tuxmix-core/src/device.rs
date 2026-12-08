@@ -1166,6 +1166,43 @@ pub fn balance_join(l: f32, r: f32) -> (f32, i8) {
     (level, pan.round().clamp(-100.0, 100.0) as i8)
 }
 
+/// A split pair's strip once joined again, from what its two channels
+/// send, each as (level, pan): the louder side is the level and the other
+/// one the balance (see [`balance_join`]). TotalMix FX writes nothing at a
+/// join and keeps the two sides as they were: the next fader move scales
+/// both (usbmon by an Audra user, babyface-pro-linux #78: left 0x3b3,
+/// right 0x34c, then 0x3e9 / 0x37c after the move). Not measured with the
+/// right side the louder one.
+pub fn joined_pair(left: (f32, i8), right: (f32, i8)) -> (f32, i8) {
+    let (gl, _) = balance_gains(left.1);
+    let (_, gr) = balance_gains(right.1);
+    balance_join(left.0 * gl, right.0 * gr)
+}
+
+/// Joins playback pair `left`/`left + 1` in a model, as
+/// [`joined_pair`] says, in every output pair. Writes nothing.
+pub fn join_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    let outs = playbacks.get(left).map_or(0, |c| c.volumes.len());
+    for out in 0..outs {
+        let side = |c: &crate::channel::PlaybackChannel| {
+            (
+                c.volumes.get(out).copied().unwrap_or(0.0),
+                c.pans.get(out).copied().unwrap_or(0),
+            )
+        };
+        let (Some(l), Some(r)) = (playbacks.get(left), playbacks.get(left + 1)) else {
+            return;
+        };
+        let (volume, pan) = joined_pair(side(l), side(r));
+        for c in &mut playbacks[left..=left + 1] {
+            if let (Some(v), Some(p)) = (c.volumes.get_mut(out), c.pans.get_mut(out)) {
+                *v = volume;
+                *p = pan;
+            }
+        }
+    }
+}
+
 /// The two channel pans of a linked pair panned to `pan`: see
 /// [`RmeDevice::set_input_pair_pan`].
 pub fn linked_pair_pans(pan: i8) -> (i8, i8) {

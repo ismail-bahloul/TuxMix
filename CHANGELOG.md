@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Joining a playback pair that was split keeps the level of each side,
+  as in TotalMix: the louder side becomes the level and the other one
+  the balance. Before, the next fader move set both sides to the same
+  level. Nothing is written to the unit on the join.
+
 ## 0.3.15 (2026-12-05)
 
 ### Added

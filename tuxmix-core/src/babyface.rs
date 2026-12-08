@@ -585,6 +585,28 @@ pub struct BabyfacePro {
 }
 
 impl BabyfacePro {
+    /// A playback pair just joined: its strip takes the two sides as the
+    /// card holds them, the louder as the level and the other as the
+    /// balance (`device::joined_pair`), and nothing is written.
+    fn join_playback(&mut self, pair: usize) {
+        let left = pair * 2;
+        crate::device::join_playback_model(&mut self.playbacks, left);
+        let Some((src, _)) = playback_crosspoint_slot(left) else {
+            return;
+        };
+        for out in 0..self.profile.output_pair_count() {
+            if let Some((l, r)) = self.read_stereo_sides(src, out) {
+                let (volume, pan) = balance_join(l, r);
+                for c in &mut self.playbacks[left..=left + 1] {
+                    if let (Some(v), Some(p)) = (c.volumes.get_mut(out), c.pans.get_mut(out)) {
+                        *v = volume;
+                        *p = pan;
+                    }
+                }
+            }
+        }
+    }
+
     /// Whether the capture stream behind [`RmeDevice::meters`] opened at
     /// all. Per-channel availability is still exposed separately (see
     /// `capture_meter`'s module doc comment); this only answers "could
@@ -2545,9 +2567,13 @@ impl RmeDevice for BabyfacePro {
             .ok_or_else(|| {
                 Error::InvalidChannel(format!("Playback {pb} has no stereo split switch"))
             })?;
+        let was_split = self.playbacks[pair * 2].split;
         selem.set_playback_switch(SelemChannelId::mono(), split as i32)?;
         self.playbacks[pair * 2].split = split;
         self.playbacks[pair * 2 + 1].split = split;
+        if was_split && !split {
+            self.join_playback(pair);
+        }
         Ok(())
     }
 
