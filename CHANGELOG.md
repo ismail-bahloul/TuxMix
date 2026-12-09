@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- GUI: the Mixer comes back as it was left. The Mixer Layout last picked
+  stays lit across launches, and folded strips stay folded (hidden
+  strips already did).
+
 ## 0.3.17 (2026-12-09)
 
 ### Changed
