@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- GUI: a slow drag gets a fader past 0 dB again. The detent at the
+  reference mark pulled back every move smaller than itself, so a fader
+  only left 0 dB when the mouse was already moving fast (#113).
 - Joining a playback pair that was split keeps the level of each side,
   as in TotalMix: the louder side becomes the level and the other one
   the balance. Before, the next fader move set both sides to the same
