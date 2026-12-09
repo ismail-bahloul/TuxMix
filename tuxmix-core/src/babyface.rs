@@ -2045,6 +2045,11 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
+    /// AS1/2 and the ADAT pairs: one stereo crosspoint, a balance.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        input_crosspoint_slot(idx).is_some_and(|(_, _, is_mono)| !is_mono)
+    }
+
     fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> {
         match channel {
             ChannelId::Input(idx) => self

@@ -9,6 +9,18 @@
   the USB backend, each request as usbmon shows it. A write that changes
   nothing shows at trace only, so a fader drag stays readable.
 
+### Fixed
+- The AS1/2 and ADAT input pairs with the kernel driver or the USB
+  backend: a fader move on a linked pair turned its left side off in
+  that submix, linking a pair turned it off in every submix, and the pan
+  knob went the wrong way (L50 came out as R50). The knob is the pair's
+  balance again, as for a playback pair.
+- GUI: Ext. Input on an AS1/2 or ADAT pair no longer turns its left side
+  off in the Main. The pair plays both sides, centred.
+- Unlinking an AS1/2 or ADAT pair gives each side the level it really
+  sends, its balance included, and linking it again keeps both sides as
+  a level and a balance. Nothing is written to the unit either way.
+
 ## 0.3.16 (2026-12-09)
 
 ### Fixed
