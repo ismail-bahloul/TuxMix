@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.17 (2026-12-09)
 
 ### Changed
 - Debug logs (`RUST_LOG=debug`) now show every value written to the
