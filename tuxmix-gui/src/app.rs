@@ -2538,6 +2538,13 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         meter_rms: state.meter_rms.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
         hidden: state.hidden.iter().copied().collect(),
+        collapsed: {
+            // Stable order, so an unchanged state writes an unchanged file.
+            let mut v: Vec<ChannelId> = state.collapsed.iter().copied().collect();
+            v.sort_by_key(|c| format!("{c:?}"));
+            v
+        },
+        active_layout: state.active_layout,
         strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
         mirrors: state.mirrors.iter().map(|(&t, &s)| (t, s)).collect(),
         engine_force_rate: Some(state.engine_force_rate),
@@ -2615,6 +2622,8 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     state.hidden = prefs.hidden.iter().copied().collect();
+    state.collapsed = prefs.collapsed.iter().copied().collect();
+    state.active_layout = prefs.active_layout.filter(|n| (1..=state.layouts.len()).contains(n));
     state.mirrors = prefs
         .mirrors
         .iter()
@@ -2805,6 +2814,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ShowAllStrips
             | Message::SetStripColor(..)
             | Message::LayoutClicked(_)
+            | Message::ToggleCollapse(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
@@ -12018,6 +12028,32 @@ mod tests {
             state.hidden.contains(&ChannelId::Output(4)),
             "hidden strips too"
         );
+    }
+
+    /// The Mixer view comes back as it was left: the layout last picked
+    /// stays lit and the strips folded since are still folded (a Reddit
+    /// user had to click the layout again at every launch).
+    #[test]
+    fn the_layout_and_folded_strips_come_back_at_launch() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::LayoutClicked(2));
+        let _ = update(&mut state, Message::ToggleCollapse(cid));
+        assert!(state.collapsed.contains(&cid));
+        assert!(super::changes_prefs(&Message::ToggleCollapse(cid)));
+        let prefs = prefs_of(&state);
+        assert_eq!(prefs.active_layout, Some(2));
+        assert_eq!(prefs.collapsed, vec![cid]);
+        let mut fresh = new(true, None, None);
+        apply_prefs(&mut fresh, prefs.clone());
+        assert_eq!(fresh.active_layout, Some(2));
+        assert!(fresh.collapsed.contains(&cid));
+        // A slot number no build has is dropped, not lit.
+        let mut odd = prefs;
+        odd.active_layout = Some(99);
+        let mut other = new(true, None, None);
+        apply_prefs(&mut other, odd);
+        assert_eq!(other.active_layout, None);
     }
 
     /// Hiding a strip is GUI state: saved in the preferences, kept off the

@@ -92,6 +92,10 @@ pub struct Prefs {
     pub host_fx: Option<tuxmix_core::host_fx::HostFx>,
     /// Whether the FX panel is expanded.
     pub fx_open: Option<bool>,
+    /// Strips folded to their narrow width (see `TuxMix::collapsed`).
+    pub collapsed: Vec<ChannelId>,
+    /// The Mixer Layout slot last picked (1-6), lit again at launch.
+    pub active_layout: Option<usize>,
 }
 
 /// Where the preferences live. `None` only if neither `XDG_CONFIG_HOME`
@@ -176,6 +180,8 @@ mod tests {
                 fx
             }),
             fx_open: Some(false),
+            collapsed: vec![ChannelId::Input(2)],
+            active_layout: Some(3),
         };
         save(&file, &prefs).unwrap();
         assert_eq!(load(&file), prefs);
