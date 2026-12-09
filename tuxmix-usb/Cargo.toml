@@ -14,12 +14,17 @@ license = "GPL-3.0-or-later"
 default = []
 # Enables the libusb device driver (rusb + vendored libusb). Requires a
 # C toolchain (gcc on the GNU toolchain, MSVC Build Tools otherwise).
-driver = ["dep:rusb", "dep:thiserror", "dep:libusb1-sys", "dep:libc"]
+driver = ["dep:rusb", "dep:thiserror", "dep:libusb1-sys", "dep:libc", "dep:log"]
 
 [dependencies.rusb]
 version = "0.9"
 optional = true
 features = ["vendored"]
+
+# Debug lines for every request sent to the unit, driver side only.
+[dependencies.log]
+version = "0.4"
+optional = true
 
 [dependencies.thiserror]
 version = "2"

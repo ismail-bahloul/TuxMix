@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Debug logs (`RUST_LOG=debug`) now show every value written to the
+  card: on the kernel driver or in class-compliant mode, the control,
+  its channel, the old and new raw value and, for a level, the dB; on
+  the USB backend, each request as usbmon shows it. A write that changes
+  nothing shows at trace only, so a fader drag stays readable.
+
 ## 0.3.16 (2026-12-09)
 
 ### Fixed
