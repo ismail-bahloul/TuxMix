@@ -26,7 +26,7 @@ ksni = { version = "0.3.7", features = ["blocking"] }
 # Release packages, built by tools/release/package.sh (see release.yml).
 [package.metadata.deb]
 name = "tuxmix"
-maintainer = "Ismaïl Bahloul <i.bahloul01@gmail.com>"
+maintainer = "Ismaïl Bahloul <ismail@ismailbahloul.com>"
 copyright = "2026, Ismaïl Bahloul"
 license-file = ["../COPYING", "0"]
 extended-description = "Open-source TotalMix replacement for RME audio interfaces on Linux."
