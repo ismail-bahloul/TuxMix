@@ -3896,6 +3896,7 @@ version = "0.3.16"
 dependencies = [
  "libc",
  "libusb1-sys",
+ "log",
  "rusb",
  "thiserror 2.0.18",
 ]

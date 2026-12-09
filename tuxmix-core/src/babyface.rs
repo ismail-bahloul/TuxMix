@@ -424,7 +424,100 @@ fn tlv_raw(selem: &Selem, volume: f32) -> alsa::Result<i64> {
 
 /// Sets one channel of a level control to the linear `volume`.
 fn set_tlv_volume(selem: &Selem, ch: SelemChannelId, volume: f32) -> alsa::Result<()> {
-    selem.set_playback_volume(ch, tlv_raw(selem, volume)?)
+    selem.put_volume(ch, tlv_raw(selem, volume)?)
+}
+
+/// Every write TuxMix makes to a control of the card goes through these,
+/// so a `RUST_LOG=debug` log shows each value sent: the control, its
+/// channel, the old and new raw value and, for a level, the new value in
+/// dB.  A write that leaves the value as it was (a fader held still, a
+/// scene putting back what is there) logs at trace only, so a drag stays
+/// one line per real change.  Reads are not logged: they run every tick.
+trait CardWrite {
+    fn put_volume(&self, ch: SelemChannelId, raw: i64) -> alsa::Result<()>;
+    fn put_capture_volume(&self, ch: SelemChannelId, raw: i64) -> alsa::Result<()>;
+    fn put_switch(&self, ch: SelemChannelId, on: i32) -> alsa::Result<()>;
+    fn put_enum(&self, ch: SelemChannelId, item: u32) -> alsa::Result<()>;
+}
+
+impl CardWrite for Selem<'_> {
+    fn put_volume(&self, ch: SelemChannelId, raw: i64) -> alsa::Result<()> {
+        let old = self.get_playback_volume(ch).ok();
+        log_write(self, ch, old, raw, level_db(self, raw));
+        self.set_playback_volume(ch, raw)
+    }
+
+    fn put_capture_volume(&self, ch: SelemChannelId, raw: i64) -> alsa::Result<()> {
+        let old = self.get_capture_volume(ch).ok();
+        log_write(self, ch, old, raw, None);
+        self.set_capture_volume(ch, raw)
+    }
+
+    fn put_switch(&self, ch: SelemChannelId, on: i32) -> alsa::Result<()> {
+        let old = self.get_playback_switch(ch).ok().map(i64::from);
+        log_write(self, ch, old, i64::from(on), None);
+        self.set_playback_switch(ch, on)
+    }
+
+    fn put_enum(&self, ch: SelemChannelId, item: u32) -> alsa::Result<()> {
+        let old = self.get_enum_item(ch).ok().map(i64::from);
+        log_write(self, ch, old, i64::from(item), None);
+        self.set_enum_item(ch, item)
+    }
+}
+
+/// `raw` on the level control `selem` in dB, when it is a level: through
+/// the control's own dB scale (the driver's TLV), or for a class-compliant
+/// crosspoint or `Main-Out`, which have none, from 0 dB at half scale
+/// ([`cc_unity`]).  `None` for silence and for a control with no dB.
+fn level_db(selem: &Selem, raw: i64) -> Option<f32> {
+    let id = selem.get_id();
+    let name = id.get_name().ok()?;
+    if is_cc_crosspoint(name) || name.starts_with("Main-Out") {
+        return cc_db(raw, cc_unity(selem));
+    }
+    if raw <= selem.get_playback_volume_range().0 {
+        return None;
+    }
+    selem.ask_playback_vol_db(raw).ok().map(|mb| mb.to_db())
+}
+
+/// A class-compliant level's raw value in dB, 0 dB at `unity`.
+fn cc_db(raw: i64, unity: f32) -> Option<f32> {
+    (raw > 0 && unity > 0.0).then(|| 20.0 * (raw as f32 / unity).log10())
+}
+
+/// The one log line of a write, see [`CardWrite`].
+fn log_write(selem: &Selem, ch: SelemChannelId, old: Option<i64>, raw: i64, db: Option<f32>) {
+    let level = write_level(old, raw);
+    if !log::log_enabled!(level) {
+        return;
+    }
+    let id = selem.get_id();
+    let name = id.get_name().unwrap_or("?");
+    log::log!(level, "{}", write_line(name, id.get_index(), ch, old, raw, db));
+}
+
+/// Trace for a write that changes nothing, debug otherwise.
+fn write_level(old: Option<i64>, raw: i64) -> log::Level {
+    if old == Some(raw) {
+        log::Level::Trace
+    } else {
+        log::Level::Debug
+    }
+}
+
+fn write_line(
+    name: &str,
+    index: u32,
+    ch: SelemChannelId,
+    old: Option<i64>,
+    raw: i64,
+    db: Option<f32>,
+) -> String {
+    let old = old.map_or_else(|| "?".to_owned(), |v| v.to_string());
+    let db = db.map_or_else(String::new, |d| format!(" ({d:+.1} dB)"));
+    format!("write '{name}',{index} {ch:?}: {old} -> {raw}{db}")
 }
 
 /// Whether writing the model's `volume` would leave the raw value the card
@@ -699,8 +792,8 @@ impl BabyfacePro {
                     return Ok(());
                 };
                 let (l, r) = encode_volume_pan(volume, pan, cc_unity(&sl));
-                sl.set_playback_volume(mono, l)?;
-                sr.set_playback_volume(mono, r)?;
+                sl.put_volume(mono, l)?;
+                sr.put_volume(mono, r)?;
             } else {
                 // A paired source feeds only its own side of the pair,
                 // exactly as the proprietary path writes only `ch`.
@@ -711,7 +804,7 @@ impl BabyfacePro {
                     return Ok(());
                 };
                 let level = volume.clamp(0.0, 2.0) * balance_gain(pan, ch);
-                selem.set_playback_volume(mono, cc_raw(&selem, level))?;
+                selem.put_volume(mono, cc_raw(&selem, level))?;
             }
             return Ok(());
         }
@@ -1812,7 +1905,7 @@ impl RmeDevice for BabyfacePro {
             if self.grammar == ControlGrammar::ClassCompliant {
                 if let Some(dest) = cc_dest_name(idx / 2, idx % 2 == 1) {
                     if let Some(selem) = self.mixer.find_selem(&format!("Main-Out {dest}"), 0) {
-                        selem.set_playback_volume(
+                        selem.put_volume(
                             SelemChannelId::mono(),
                             cc_raw(&selem, vol_clamped),
                         )?;
@@ -2006,12 +2099,12 @@ impl RmeDevice for BabyfacePro {
                             .map(|o| o.volume)
                             .unwrap_or(0.0)
                     };
-                    selem.set_playback_volume(SelemChannelId::mono(), cc_raw(&selem, level))?;
+                    selem.put_volume(SelemChannelId::mono(), cc_raw(&selem, level))?;
                 }
             } else if let Some(selem) = self.mixer.find_selem(label, pair_idx as u32) {
                 let unmuted = (!mute) as i32;
-                selem.set_playback_switch(SelemChannelId::FrontLeft, unmuted)?;
-                selem.set_playback_switch(SelemChannelId::FrontRight, unmuted)?;
+                selem.put_switch(SelemChannelId::FrontLeft, unmuted)?;
+                selem.put_switch(SelemChannelId::FrontRight, unmuted)?;
             }
             if let Some(out) = self.outputs.get_mut(pair_idx * 2) {
                 out.mute = mute;
@@ -2174,7 +2267,7 @@ impl RmeDevice for BabyfacePro {
         // Mic 1/Mic 2 = inputs[0]/inputs[1], mapping 1:1 to ALSA `.index`
         // (both mics share the literal name "Phantom Power Mic 1").
         if let Some(selem) = self.phantom_selem(idx) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         self.inputs[idx].phantom = on;
         Ok(())
@@ -2192,7 +2285,7 @@ impl RmeDevice for BabyfacePro {
             )));
         }
         if let Some(selem) = self.pad_selem(idx) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         self.inputs[idx].pad = on;
         Ok(())
@@ -2215,7 +2308,7 @@ impl RmeDevice for BabyfacePro {
         // the capture side is the one that matches the proprietary
         // driver's law and range).
         if let Some(selem) = self.preamp_gain_selem(idx) {
-            selem.set_capture_volume(SelemChannelId::mono(), clamped as i64)?;
+            selem.put_capture_volume(SelemChannelId::mono(), clamped as i64)?;
         }
         self.inputs[idx].gain = Some(clamped);
         Ok(())
@@ -2230,7 +2323,7 @@ impl RmeDevice for BabyfacePro {
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
         if let Some(selem) = self.mixer.find_selem(&format!("{strip} EQ Enable"), 0) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         inp.eq.get_or_insert_with(InputEq::default).enabled = on;
         Ok(())
@@ -2260,13 +2353,13 @@ impl RmeDevice for BabyfacePro {
                 .mixer
                 .find_selem(&format!("{strip} EQ Band {} Freq", band + 1), 0)
             {
-                selem.set_playback_volume(SelemChannelId::mono(), shown.freq_hz as i64)?;
+                selem.put_volume(SelemChannelId::mono(), shown.freq_hz as i64)?;
             }
             if let Some(selem) = self
                 .mixer
                 .find_selem(&format!("{strip} EQ Band {} Q", band + 1), 0)
             {
-                selem.set_playback_volume(
+                selem.put_volume(
                     SelemChannelId::mono(),
                     (shown.q * 100.0).round() as i64,
                 )?;
@@ -2276,7 +2369,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Band {} Type", band + 1), 0)
         {
-            selem.set_enum_item(SelemChannelId::mono(), eq_band_type_to_enum(band_type))?;
+            selem.put_enum(SelemChannelId::mono(), eq_band_type_to_enum(band_type))?;
         }
         inp.eq.get_or_insert_with(InputEq::default).bands[band].band_type = band_type;
         Ok(())
@@ -2298,7 +2391,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Band {} Freq", band + 1), 0)
         {
-            selem.set_playback_volume(SelemChannelId::mono(), clamped as i64)?;
+            selem.put_volume(SelemChannelId::mono(), clamped as i64)?;
         }
         inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
         Ok(())
@@ -2320,7 +2413,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Band {} Q", band + 1), 0)
         {
-            selem.set_playback_volume(SelemChannelId::mono(), (clamped * 100.0).round() as i64)?;
+            selem.put_volume(SelemChannelId::mono(), (clamped * 100.0).round() as i64)?;
         }
         inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
         Ok(())
@@ -2342,7 +2435,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Band {} Gain", band + 1), 0)
         {
-            selem.set_playback_volume(SelemChannelId::mono(), (clamped * 10.0).round() as i64)?;
+            selem.put_volume(SelemChannelId::mono(), (clamped * 10.0).round() as i64)?;
         }
         inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
         Ok(())
@@ -2361,7 +2454,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Low Cut Freq"), 0)
         {
-            selem.set_playback_volume(SelemChannelId::mono(), clamped as i64)?;
+            selem.put_volume(SelemChannelId::mono(), clamped as i64)?;
         }
         inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
         Ok(())
@@ -2379,7 +2472,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{strip} EQ Low Cut Slope"), 0)
         {
-            selem.set_enum_item(SelemChannelId::mono(), eq_slope_to_enum(slope_db_oct))?;
+            selem.put_enum(SelemChannelId::mono(), eq_slope_to_enum(slope_db_oct))?;
         }
         inp.eq
             .get_or_insert_with(InputEq::default)
@@ -2431,7 +2524,7 @@ impl RmeDevice for BabyfacePro {
                 .ok_or_else(|| {
                     Error::InvalidChannel(format!("{base} Sens. has no {wanted} setting"))
                 })?;
-            selem.set_enum_item(SelemChannelId::mono(), item)?;
+            selem.put_enum(SelemChannelId::mono(), item)?;
             self.inputs[idx].sensitivity = Some(sensitivity);
             return Ok(());
         }
@@ -2459,11 +2552,11 @@ impl RmeDevice for BabyfacePro {
             } else {
                 SelemChannelId::FrontRight
             };
-            selem.set_enum_item(channel, item)?;
+            selem.put_enum(channel, item)?;
             self.inputs[idx].sensitivity = Some(sensitivity);
             return Ok(());
         }
-        selem.set_enum_item(SelemChannelId::mono(), item)?;
+        selem.put_enum(SelemChannelId::mono(), item)?;
         for c in self.inputs.iter_mut() {
             if c.channel_type == ChannelType::Instrument {
                 c.sensitivity = Some(sensitivity);
@@ -2481,7 +2574,7 @@ impl RmeDevice for BabyfacePro {
         let clamped = pitch_percent.clamp(-5.0, 5.0);
         if let Some(selem) = self.mixer.find_selem("Varispeed Pitch", 0) {
             let raw = (clamped * 10.0).round() as i64;
-            selem.set_playback_volume(SelemChannelId::mono(), raw)?;
+            selem.put_volume(SelemChannelId::mono(), raw)?;
         }
         self.settings.pitch_percent = clamped;
         Ok(())
@@ -2493,7 +2586,7 @@ impl RmeDevice for BabyfacePro {
             return Err(Error::InvalidChannel(format!("Output pair {}", out)));
         }
         if let Some(selem) = self.mixer.find_selem("Loopback", out as u32) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         if let Some(o) = self.outputs.get_mut(out * 2) {
             o.loopback = on;
@@ -2507,7 +2600,7 @@ impl RmeDevice for BabyfacePro {
     fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("MS processing")?;
         if let Some(selem) = self.mixer.find_selem("MS Processor", 0) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         self.settings.ms_proc = on;
         Ok(())
@@ -2516,7 +2609,7 @@ impl RmeDevice for BabyfacePro {
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("AN 1>2")?;
         if let Some(selem) = self.mixer.find_selem("AN 1>2", 0) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         self.settings.an12 = on;
         Ok(())
@@ -2525,7 +2618,7 @@ impl RmeDevice for BabyfacePro {
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
         self.require_proprietary("Input link")?;
         if let Some(selem) = self.mixer.find_selem("AN1/2 Link", 0) {
-            selem.set_playback_switch(SelemChannelId::mono(), linked as i32)?;
+            selem.put_switch(SelemChannelId::mono(), linked as i32)?;
         }
         self.linked = linked;
         self.settings.input_link = linked;
@@ -2549,7 +2642,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{} Phase", BF_SOURCES[idx]), idx as u32)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no phase switch")))?;
-        selem.set_playback_switch(SelemChannelId::mono(), invert as i32)?;
+        selem.put_switch(SelemChannelId::mono(), invert as i32)?;
         self.inputs[idx].phase = invert;
         Ok(())
     }
@@ -2573,7 +2666,7 @@ impl RmeDevice for BabyfacePro {
                 Error::InvalidChannel(format!("Playback {pb} has no stereo split switch"))
             })?;
         let was_split = self.playbacks[pair * 2].split;
-        selem.set_playback_switch(SelemChannelId::mono(), split as i32)?;
+        selem.put_switch(SelemChannelId::mono(), split as i32)?;
         self.playbacks[pair * 2].split = split;
         self.playbacks[pair * 2 + 1].split = split;
         if was_split && !split {
@@ -2607,7 +2700,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&format!("{} Trim", BF_SOURCES[idx]), idx as u32)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no trim control")))?;
-        selem.set_playback_volume(SelemChannelId::mono(), db as i64)?;
+        selem.put_volume(SelemChannelId::mono(), db as i64)?;
         self.inputs[idx].trim = db;
         Ok(())
     }
@@ -2624,7 +2717,7 @@ impl RmeDevice for BabyfacePro {
             .find_selem("Cue", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no Cue".into()))?;
         let item = if on { idx as u32 + 1 } else { 0 };
-        selem.set_enum_item(SelemChannelId::mono(), item)?;
+        selem.put_enum(SelemChannelId::mono(), item)?;
         // Exclusive, and cueing Main is no cue: the driver reads it back as
         // Off.
         let main = idx == self.main_out.unwrap_or(1);
@@ -2637,7 +2730,7 @@ impl RmeDevice for BabyfacePro {
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("Dim")?;
         if let Some(selem) = self.mixer.find_selem("Dim", 0) {
-            selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+            selem.put_switch(SelemChannelId::mono(), on as i32)?;
         }
         self.settings.dim = on;
         Ok(())
@@ -2662,7 +2755,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem("Main Out", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no Main Out".into()))?;
-        selem.set_enum_item(SelemChannelId::mono(), pair as u32)?;
+        selem.put_enum(SelemChannelId::mono(), pair as u32)?;
         self.main_out = Some(pair);
         // A CUE of the new Main ends (the driver reads it back as Off).
         if self.outputs.get(pair * 2).is_some_and(|o| o.cue) {
@@ -2690,7 +2783,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem("Host FX", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no Host FX Switch".into()))?;
-        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
         Ok(())
     }
 
@@ -2708,7 +2801,7 @@ impl RmeDevice for BabyfacePro {
         let selem = self.mixer.find_selem("Meter Post FX", 0).ok_or_else(|| {
             Error::InvalidChannel("The driver has no Meter Post FX Switch".into())
         })?;
-        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
         Ok(())
     }
 
@@ -2721,7 +2814,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem("Dim Level", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no Dim Level".into()))?;
-        selem.set_playback_volume(SelemChannelId::mono(), (-db) as i64)?;
+        selem.put_volume(SelemChannelId::mono(), (-db) as i64)?;
         self.settings.dim_level_db = db;
         Ok(())
     }
@@ -2734,7 +2827,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem("Main Mono", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no Main Mono Switch".into()))?;
-        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
         self.settings.main_mono = on;
         Ok(())
     }
@@ -2752,7 +2845,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&name, 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no per-strip FX sends".into()))?;
-        selem.set_playback_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_SEND_TOP))?;
+        selem.put_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_SEND_TOP))?;
         Ok(())
     }
 
@@ -2774,7 +2867,7 @@ impl RmeDevice for BabyfacePro {
             .mixer
             .find_selem(&name, 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no FX returns".into()))?;
-        selem.set_playback_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_RETURN_TOP))?;
+        selem.put_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_RETURN_TOP))?;
         Ok(())
     }
 
@@ -2796,7 +2889,7 @@ impl RmeDevice for BabyfacePro {
             .find_selem("Width", 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no global Width".into()))?;
         let raw = (clamped * 100.0).round() as i64;
-        selem.set_playback_volume(SelemChannelId::mono(), raw)?;
+        selem.put_volume(SelemChannelId::mono(), raw)?;
         self.settings.width = clamped;
         Ok(())
     }
@@ -2820,7 +2913,7 @@ impl RmeDevice for BabyfacePro {
             .find_selem(&name, 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no width per source".into()))?;
         let raw = (width.clamp(-1.0, 1.0) * 100.0).round() as i64;
-        selem.set_playback_volume(SelemChannelId::mono(), raw)?;
+        selem.put_volume(SelemChannelId::mono(), raw)?;
         Ok(())
     }
 
@@ -2840,7 +2933,7 @@ impl RmeDevice for BabyfacePro {
             } else {
                 fader_db_to_raw(db).min(max)
             };
-            selem.set_playback_volume(SelemChannelId::mono(), raw as i64)?;
+            selem.put_volume(SelemChannelId::mono(), raw as i64)?;
         }
         self.settings.fx_send_db = Some(db);
         Ok(())
@@ -2859,7 +2952,7 @@ impl RmeDevice for BabyfacePro {
             .ok_or_else(|| {
                 Error::InvalidChannel(format!("Optical Out Format has no {wanted} setting"))
             })?;
-        selem.set_enum_item(SelemChannelId::mono(), item)?;
+        selem.put_enum(SelemChannelId::mono(), item)?;
         self.settings.optical_out_spdif = spdif;
         Ok(())
     }
@@ -2876,7 +2969,7 @@ impl RmeDevice for BabyfacePro {
                 .map(|n| n == source)
                 .unwrap_or(false)
             {
-                selem.set_enum_item(SelemChannelId::mono(), idx)?;
+                selem.put_enum(SelemChannelId::mono(), idx)?;
                 self.settings.clock_source = source.to_string();
                 return Ok(());
             }
@@ -3225,6 +3318,25 @@ mod tests {
         }
     }
     use super::*;
+
+    /// A write's log line: the control, its channel, old -> new raw and,
+    /// for a level, the dB it means. A write that changes nothing is trace.
+    #[test]
+    fn a_write_logs_control_old_new_and_db() {
+        let mono = SelemChannelId::mono();
+        let level = cc_db(37296, 32768.0);
+        let line = write_line("PCM-AN1-AN1", 0, mono, Some(32768), 37296, level);
+        println!("{line}");
+        assert_eq!(line, "write 'PCM-AN1-AN1',0 FrontLeft: 32768 -> 37296 (+1.1 dB)");
+        let split = write_line("PB6 Stereo Split", 5, mono, Some(0), 1, None);
+        println!("{split}");
+        assert_eq!(split, "write 'PB6 Stereo Split',5 FrontLeft: 0 -> 1");
+        assert_eq!(cc_db(32768, 32768.0), Some(0.0));
+        assert_eq!(cc_db(0, 32768.0), None);
+        assert_eq!(write_level(Some(4101), 4101), log::Level::Trace);
+        assert_eq!(write_level(Some(4101), 3284), log::Level::Debug);
+        assert_eq!(write_level(None, 1), log::Level::Debug);
+    }
 
     #[test]
     fn an_unset_eq_band_takes_the_defaults_and_keeps_its_type_and_gain() {

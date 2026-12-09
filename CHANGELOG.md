@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+- Debug logs (`RUST_LOG=debug`) now show every value written to the
+  card: on the kernel driver or in class-compliant mode, the control,
+  its channel, the old and new raw value and, for a level, the dB; on
+  the USB backend, each request as usbmon shows it. A write that changes
+  nothing shows at trace only, so a fader drag stays readable.
+
 ### Fixed
 - The AS1/2 and ADAT input pairs with the kernel driver or the USB
   backend: a fader move on a linked pair turned its left side off in

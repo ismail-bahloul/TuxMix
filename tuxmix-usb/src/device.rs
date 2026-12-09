@@ -178,7 +178,15 @@ impl BabyfaceUsb {
     }
 
     /// Send a single vendor-control request (OUT, device recipient).
+    /// Logged at debug as `usbmon` shows it, to line a log up with a
+    /// capture.
     pub fn send(&mut self, req: &VendorRequest) -> Result<(), Error> {
+        log::debug!(
+            "write bRequest {:#04x} wValue {:#06x} wIndex {:#06x}",
+            req.b_request,
+            req.w_value,
+            req.w_index
+        );
         self.handle.write_control(
             0x40,
             req.b_request,
@@ -340,6 +348,7 @@ impl BabyfaceUsb {
             self.handle.claim_interface(DSP_INTERFACE)?;
             self.dsp_claimed = true;
         }
+        log::debug!("write DSP block {:02x?}", &block[..]);
         self.handle.write_bulk(DSP_EP_OUT, block, CONTROL_TIMEOUT)?;
         Ok(())
     }
