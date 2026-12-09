@@ -1026,6 +1026,12 @@ impl RmeDevice for BabyfaceProUsb {
         self.put_stereo(out, src, l, r)
     }
 
+    /// Every input but the four mono ones is a side of a stereo strip, whose
+    /// pan `set_pan` writes as a balance.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        (4..self.inputs.len()).contains(&idx)
+    }
+
     fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> {
         self.in_range(channel, Some(output))?;
         match channel {

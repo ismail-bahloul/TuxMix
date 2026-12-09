@@ -424,17 +424,26 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
     let sends: SubmixSends = match kind {
         Takeover::ExtInput => {
             // As TotalMix: the pair goes left and right at the gain,
-            // whatever balance it has in the Main's mix.
+            // whatever balance it has in the Main's mix.  A hardware stereo
+            // pair (AS1/2, ADAT) is already left and right: its pan is one
+            // balance for both sides, centred here.  Two hard pans would
+            // each set that balance, and the last, R100, cut the left side.
             let pair = state.ext_input.unwrap_or(0);
             let gain = 10f32.powf(state.ext_gain_db / 20.0);
             let (pl, pr) = tuxmix_core::device::linked_pair_pans(0);
             let linked = state.device.input_pair_linked(pair);
+            let balance = state.device.input_pan_is_balance(pair * 2);
             saved
                 .iter()
                 .map(|&(c, _, pan)| match c {
                     ChannelId::Input(i) if i / 2 == pair => {
                         let side = if i % 2 == 0 { pl } else { pr };
-                        (c, gain, if linked { side } else { pan })
+                        let pan = match (linked, balance) {
+                            (true, true) => 0,
+                            (true, false) => side,
+                            (false, _) => pan,
+                        };
+                        (c, gain, pan)
                     }
                     _ => (c, 0.0, pan),
                 })
@@ -946,6 +955,9 @@ impl RmeDevice for DeviceHandle {
     }
     fn fx_return(&self, pair: usize) -> f32 {
         delegate!(self, fx_return(pair))
+    }
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        delegate!(self, input_pan_is_balance(idx))
     }
     fn set_fx_send(&mut self, db: f32) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_fx_send(db))
@@ -10087,6 +10099,29 @@ mod tests {
     }
 
     /// Ext. Input: the Main plays only the picked input pair, at the
+    /// A hardware stereo pair as the Ext. Input plays both sides: its pan
+    /// is one balance there, so it is centred, not set hard left then hard
+    /// right (the last write, R100, cut the left side on the card).
+    #[test]
+    fn ext_input_centres_a_stereo_pair_balance() {
+        let mut state = new(true, None, None);
+        if let super::DeviceHandle::Mock(m) = &mut state.device {
+            m.set_stereo_input_balance(true);
+        }
+        let main = super::main_pair(&state).unwrap();
+        state.device.set_input_pair_pan(2, main, 40).unwrap();
+        let _ = update(&mut state, Message::SetExtInput(Some(2)));
+        let _ = update(&mut state, Message::ExtInputToggle);
+        assert!(super::takeover_on(&state, super::Takeover::ExtInput));
+        for c in [ChannelId::Input(4), ChannelId::Input(5)] {
+            assert_eq!(state.device.pan(c, main).unwrap(), 0, "{c:?}");
+        }
+        let _ = update(&mut state, Message::ExtInputToggle);
+        for c in [ChannelId::Input(4), ChannelId::Input(5)] {
+            assert_eq!(state.device.pan(c, main).unwrap(), 40, "{c:?}");
+        }
+    }
+
     /// Ext. Input level, with no FX return; off puts everything back.
     #[test]
     fn ext_input_takes_the_main_over_and_gives_it_back() {
