@@ -1348,8 +1348,16 @@ impl RmeDevice for BabyfaceProUsb {
             return Err(Error::InvalidChannel(format!("Playback {pb}")));
         }
         // The two mono channels of a strip share the split state.
+        let was_split = self.playbacks[pb].split;
         self.playbacks[pb].split = split;
         self.playbacks[pb ^ 1].split = split;
+        if was_split && !split {
+            // The joined strip keeps both sides, as a level and a balance.
+            crate::device::join_playback_model(&mut self.playbacks, pb & !1);
+        } else if !was_split && split {
+            // Each side keeps what it sends, with no balance of its own.
+            crate::device::split_playback_model(&mut self.playbacks, pb & !1);
+        }
         // No crosspoint to write: TotalMix FX writes none when a pair is
         // split or joined (usbmon, 2026-12-01, pair at -26.6 dB in AN1/2,
         // width +1.00). A joined pair and the same pair split hard left

@@ -781,8 +781,14 @@ impl RmeDevice for MockBabyfacePro {
         if pb >= self.playbacks.len() {
             return Err(Error::InvalidChannel(format!("Playback {pb}")));
         }
+        let was_split = self.playbacks[pb].split;
         self.playbacks[pb].split = split;
         self.playbacks[pb ^ 1].split = split;
+        if was_split && !split {
+            crate::device::join_playback_model(&mut self.playbacks, pb & !1);
+        } else if !was_split && split {
+            crate::device::split_playback_model(&mut self.playbacks, pb & !1);
+        }
         Ok(())
     }
 
@@ -974,6 +980,79 @@ impl RmeDevice for MockBabyfacePro {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A split pair joined again keeps its two sides as a level and a
+    /// balance, as TotalMix FX: the next fader move scales both instead of
+    /// putting the quieter side back up (babyface-pro-linux #78).
+    #[test]
+    fn a_joined_pair_keeps_its_sides_as_a_balance() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        let (pair, out) = (5, 1);
+        dev.set_playback_volume(pair, 0, out, 1.0).unwrap();
+        dev.set_playback_linked(pair, false).unwrap();
+        dev.set_playback_volume(pair, 1, out, 0.89).unwrap();
+        dev.set_playback_linked(pair, true).unwrap();
+        let (l, r) = (&dev.playbacks()[pair * 2], &dev.playbacks()[pair * 2 + 1]);
+        assert_eq!((l.volumes[out], l.pans[out]), (1.0, -11));
+        assert_eq!((r.volumes[out], r.pans[out]), (1.0, -11));
+        dev.set_playback_volume(pair, 0, out, 0.9).unwrap();
+        let (gl, gr) = crate::device::balance_gains(dev.playbacks()[pair * 2 + 1].pans[out]);
+        let v = dev.playbacks()[pair * 2 + 1].volumes[out];
+        assert!((v * gl - 0.9).abs() < 1e-6);
+        assert!((v * gr - 0.9 * 0.89).abs() < 0.01);
+        // Joining a pair that was never split changes nothing.
+        let before = (
+            dev.playbacks()[0].volumes.clone(),
+            dev.playbacks()[0].pans.clone(),
+        );
+        dev.set_playback_linked(0, true).unwrap();
+        let after = (
+            dev.playbacks()[0].volumes.clone(),
+            dev.playbacks()[0].pans.clone(),
+        );
+        assert_eq!(after, before);
+    }
+
+    /// A split takes the balance into each side's own level: a balance
+    /// left over from a join no longer scales a split side's fader (seen
+    /// on the card: the right side set to 0.6 wrote 0.3 under L50).
+    #[test]
+    fn a_split_pair_drops_its_balance_into_its_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        let (pair, out) = (5, 0);
+        dev.set_playback_volume(pair, 0, out, 0.4).unwrap();
+        // A linked strip's balance, on both sides as the card backends keep it.
+        for c in [pair * 2, pair * 2 + 1] {
+            dev.set_pan(ChannelId::Playback(c), out, -50).unwrap();
+        }
+        dev.set_playback_linked(pair, false).unwrap();
+        let side = |d: &MockBabyfacePro, i: usize| {
+            let c = &d.playbacks()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!(side(&dev, 0), (0.4, 0));
+        assert_eq!(side(&dev, 1), (0.2, 0));
+        dev.set_playback_volume(pair, 0, out, 0.2).unwrap();
+        dev.set_playback_volume(pair, 1, out, 0.6).unwrap();
+        dev.set_playback_linked(pair, true).unwrap();
+        assert_eq!(side(&dev, 0), (0.6, 67));
+        assert_eq!(side(&dev, 1), (0.6, 67));
+    }
+
+    #[test]
+    fn a_joined_pair_reads_its_louder_side_as_the_level() {
+        use crate::device::{balance_gains, joined_pair};
+        // Babyface-pro-linux #78's capture: left 0x3b3, right 0x34c.
+        let (v, p) = joined_pair((947.0 / 1001.0, 0), (844.0 / 1001.0, 0));
+        assert!((v - 947.0 / 1001.0).abs() < 1e-6);
+        assert_eq!(p, -11);
+        // Both sides back from the joined strip: the same two levels.
+        let (gl, gr) = balance_gains(p);
+        assert!((v * gl - 947.0 / 1001.0).abs() < 1e-6);
+        assert!((v * gr - 844.0 / 1001.0).abs() < 0.005);
+        // A side kept quieter by its own pan before the split counts so.
+        assert_eq!(joined_pair((1.0, 0), (1.0, -50)), (1.0, -50));
+    }
 
     /// Every profile opens, and the switches answer only where the
     /// profile declares them.
