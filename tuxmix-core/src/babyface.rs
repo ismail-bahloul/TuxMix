@@ -2573,6 +2573,8 @@ impl RmeDevice for BabyfacePro {
         self.playbacks[pair * 2 + 1].split = split;
         if was_split && !split {
             self.join_playback(pair);
+        } else if !was_split && split {
+            crate::device::split_playback_model(&mut self.playbacks, pair * 2);
         }
         Ok(())
     }

@@ -786,6 +786,8 @@ impl RmeDevice for MockBabyfacePro {
         self.playbacks[pb ^ 1].split = split;
         if was_split && !split {
             crate::device::join_playback_model(&mut self.playbacks, pb & !1);
+        } else if !was_split && split {
+            crate::device::split_playback_model(&mut self.playbacks, pb & !1);
         }
         Ok(())
     }
@@ -1009,6 +1011,32 @@ mod tests {
             dev.playbacks()[0].pans.clone(),
         );
         assert_eq!(after, before);
+    }
+
+    /// A split takes the balance into each side's own level: a balance
+    /// left over from a join no longer scales a split side's fader (seen
+    /// on the card: the right side set to 0.6 wrote 0.3 under L50).
+    #[test]
+    fn a_split_pair_drops_its_balance_into_its_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        let (pair, out) = (5, 0);
+        dev.set_playback_volume(pair, 0, out, 0.4).unwrap();
+        // A linked strip's balance, on both sides as the card backends keep it.
+        for c in [pair * 2, pair * 2 + 1] {
+            dev.set_pan(ChannelId::Playback(c), out, -50).unwrap();
+        }
+        dev.set_playback_linked(pair, false).unwrap();
+        let side = |d: &MockBabyfacePro, i: usize| {
+            let c = &d.playbacks()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!(side(&dev, 0), (0.4, 0));
+        assert_eq!(side(&dev, 1), (0.2, 0));
+        dev.set_playback_volume(pair, 0, out, 0.2).unwrap();
+        dev.set_playback_volume(pair, 1, out, 0.6).unwrap();
+        dev.set_playback_linked(pair, true).unwrap();
+        assert_eq!(side(&dev, 0), (0.6, 67));
+        assert_eq!(side(&dev, 1), (0.6, 67));
     }
 
     #[test]

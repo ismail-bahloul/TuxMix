@@ -7,6 +7,10 @@
   as in TotalMix: the louder side becomes the level and the other one
   the balance. Before, the next fader move set both sides to the same
   level. Nothing is written to the unit on the join.
+- Splitting a playback pair gives each side the level it really sends,
+  its balance included. Before, a split side's fader was still scaled
+  by the pair's old balance: after a balance of L50, the right fader set
+  to -4.4 dB sent -10.5 dB. Nothing is written to the unit on the split.
 
 ## 0.3.15 (2026-12-05)
 

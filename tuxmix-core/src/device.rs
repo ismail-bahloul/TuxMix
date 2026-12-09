@@ -1203,6 +1203,31 @@ pub fn join_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], le
     }
 }
 
+/// Splits playback pair `left`/`left + 1` in a model: each side takes
+/// the level it really sends, the strip's level times its share of the
+/// balance ([`balance_gains`]), and no balance of its own, in every output
+/// pair. Writes nothing, as TotalMix FX at a split (babyface-pro-linux
+/// #78).  A side kept the old balance before, and its fader still scaled
+/// what it wrote by it: after a join with the right side the louder, the
+/// right fader set to 0.6 wrote 0.3.
+pub fn split_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if left + 1 >= playbacks.len() {
+        return;
+    }
+    let outs = playbacks[left].volumes.len();
+    for out in 0..outs {
+        for (side, idx) in [left, left + 1].into_iter().enumerate() {
+            let c = &mut playbacks[idx];
+            let (Some(v), Some(p)) = (c.volumes.get_mut(out), c.pans.get_mut(out)) else {
+                continue;
+            };
+            let (gl, gr) = balance_gains(*p);
+            *v *= if side == 0 { gl } else { gr };
+            *p = 0;
+        }
+    }
+}
+
 /// The two channel pans of a linked pair panned to `pan`: see
 /// [`RmeDevice::set_input_pair_pan`].
 pub fn linked_pair_pans(pan: i8) -> (i8, i8) {
