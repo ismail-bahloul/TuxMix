@@ -96,6 +96,13 @@ impl MockBabyfacePro {
         }
     }
 
+    /// Makes the hardware stereo inputs (AS1/2, ADAT) pan as one balance,
+    /// as on the card (see [`RmeDevice::input_pan_is_balance`]).  Off by
+    /// default, so the rest of the simulation keeps two mono pans.
+    pub fn set_stereo_input_balance(&mut self, on: bool) {
+        self.stereo_input_balance = on;
+    }
+
     /// The simulation with `profile`'s topology and capabilities, as
     /// `open` builds it for `TUXMIX_MOCK_MODEL`.
     pub fn with_profile(profile: &'static DeviceProfile) -> Result<Self, Error> {
