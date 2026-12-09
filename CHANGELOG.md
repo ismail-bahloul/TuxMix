@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- GUI: a slow drag gets a fader past 0 dB again. The detent at the
+  reference mark pulled back every move smaller than itself, so a fader
+  only left 0 dB when the mouse was already moving fast (#113).
+
 ## 0.3.15 (2026-12-05)
 
 ### Added

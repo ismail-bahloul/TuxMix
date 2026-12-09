@@ -140,11 +140,23 @@ pub(crate) const FINE_SENSITIVITY: f32 = 0.15;
 /// Magnetic snap zone around the unity/default reference mark, in pixels
 /// at `scale == 1.0` — landing within this many pixels of it while
 /// dragging snaps the cap exactly onto it, like a detent on a real
-/// console fader. Small movements inside the zone re-snap back to
-/// center (since the accumulator is re-seeded at the snapped value each
-/// time), so leaving it takes a deliberate move past the edge rather
-/// than the value drifting off by a pixel.
+/// console fader. See [`detent`].
 const SNAP_PX: f32 = 2.0;
+
+/// The position a drag shows for the cursor's tapered position `t`: the
+/// reference mark `mark_t` while `t` is within `snap_t` of it, `t`
+/// otherwise.  Only what is shown snaps; the drag keeps accumulating the
+/// raw `t`, so the cap holds on the mark for `snap_t` of real travel and
+/// then follows the cursor again.  Accumulating the snapped value instead
+/// pulled every move smaller than the zone back onto the mark, so a slow
+/// drag (one pixel per event) could never leave 0 dB (issue #113).
+fn detent(t: f32, mark_t: f32, snap_t: f32) -> f32 {
+    if (t - mark_t).abs() < snap_t {
+        mark_t
+    } else {
+        t
+    }
+}
 
 /// Fader travel is dB-tapered (like real hardware / TotalMix), not linear
 /// amplitude — a power curve (t = 1 - x^K, x = db/FLOOR_DB) gives generous
@@ -423,15 +435,12 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     1.0
                 };
                 let base_t = state.drag_t.unwrap_or_else(|| vol_to_t(self.value));
-                let mut t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
+                let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
                 let snap_t = (SNAP_PX * self.scale) / bounds.height.max(1.0);
-                let default_t = vol_to_t(self.default_value);
-                if (t - default_t).abs() < snap_t {
-                    t = default_t;
-                }
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
-                Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
+                let shown = detent(t, vol_to_t(self.default_value), snap_t);
+                Some(canvas::Action::publish((self.on_drag)(t_to_vol(shown))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if !state.dragging {
@@ -1287,6 +1296,57 @@ mod tests {
             (mid - 0.5).abs() < 0.01,
             "expected ~0.5 at the midpoint, got {mid}"
         );
+    }
+
+    /// Issue #113: a slow drag from 0 dB, one pixel per event, must get
+    /// past the detent instead of being pulled back onto it every move.
+    #[test]
+    fn a_slow_drag_leaves_the_detent() {
+        use canvas::Program;
+        let height = 300.0;
+        let fader = Fader {
+            value: 1.0,
+            range: (0.0, 2.0),
+            default_value: 1.0,
+            meter: MeterFrame::still(0.0),
+            meter_available: false,
+            meter2: None,
+            meter2_available: false,
+            clip: false,
+            clip2: false,
+            on_clip_reset: None,
+            height,
+            show_meter: false,
+            reserved_right: 0.0,
+            modifiers: Modifiers::default(),
+            scale: 1.0,
+            show_track: true,
+            label: None,
+            label_color: Color::WHITE,
+            compact_width: 40.0,
+            on_press: Box::new(|v, _| v),
+            on_drag: Box::new(|v| v),
+            on_release: Box::new(|| -1.0),
+            on_reset: Box::new(|| -1.0),
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(40.0, height));
+        let mut state = State::default();
+        let mut y = height * (1.0 - vol_to_t(1.0));
+        let at = |y: f32| mouse::Cursor::Available(Point::new(20.0, y));
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let _ = fader.update(&mut state, &press, bounds, at(y));
+        let mut published = Vec::new();
+        for _ in 0..20 {
+            y -= 1.0;
+            let moved = canvas::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(20.0, y),
+            });
+            let action = fader.update(&mut state, &moved, bounds, at(y)).unwrap();
+            published.push(action.into_inner().0.unwrap());
+        }
+        // The first pixel stays on the mark, then the cap leaves it.
+        assert_eq!(published[0], 1.0);
+        assert!(*published.last().unwrap() > 1.0, "still stuck at 0 dB");
     }
 
     #[test]
