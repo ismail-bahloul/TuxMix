@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.16 (2026-12-09)
 
 ### Fixed
 - GUI: a slow drag gets a fader past 0 dB again. The detent at the
