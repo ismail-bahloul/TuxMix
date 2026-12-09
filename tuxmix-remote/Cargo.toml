@@ -1,6 +1,6 @@
 [package]
 name = "tuxmix-remote"
-version = "0.3.16"
+version = "0.3.17"
 edition = "2021"
 description = "A TotalMix Remote server for TuxMix: lets RME's TotalMix Remote app drive the mixer"
 license = "GPL-3.0-or-later"
