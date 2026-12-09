@@ -60,6 +60,11 @@ pub struct MockBabyfacePro {
     /// `TUXMIX_MOCK_DISCONNECT` so the disconnected chip can be looked at
     /// without unplugging anything, and flippable at runtime for tests.
     connected: bool,
+    /// Whether inputs 4 and up answer as a Babyface's hardware stereo
+    /// sources, whose pan is the pair's balance (see
+    /// `RmeDevice::input_pan_is_balance`). Off by default; tests turn it
+    /// on.
+    stereo_input_balance: bool,
     /// A driver's `Main Out` (see `RmeDevice::main_out`): `None` for the
     /// older drivers, which is what the mock is unless a test says so.
     main_out: Option<usize>,
@@ -163,6 +168,7 @@ impl MockBabyfacePro {
             // disconnected chip is screenshotted without unplugging
             // anything.
             connected: std::env::var_os("TUXMIX_MOCK_DISCONNECT").is_none(),
+            stereo_input_balance: false,
             main_out: None,
             meter_post_fx: false,
         })
@@ -450,6 +456,16 @@ impl RmeDevice for MockBabyfacePro {
                     return Err(Error::InvalidChannel(format!("Output {}", output)));
                 }
                 ch.pans[output] = pan;
+                // A stereo source's balance belongs to both of its sides.
+                if self.input_pan_is_balance(idx) {
+                    if let Some(p) = self
+                        .inputs
+                        .get_mut(idx ^ 1)
+                        .and_then(|c| c.pans.get_mut(output))
+                    {
+                        *p = pan;
+                    }
+                }
             }
             ChannelId::Playback(idx) => {
                 let ch = self
@@ -464,6 +480,10 @@ impl RmeDevice for MockBabyfacePro {
             ChannelId::Output(_) => return Err(Error::InvalidChannel("Output has no pan".into())),
         }
         Ok(())
+    }
+
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        self.stereo_input_balance && (4..self.inputs.len()).contains(&idx)
     }
 
     fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> {
@@ -1315,6 +1335,41 @@ mod tests {
         dev.set_input_pair_linked(2, false).unwrap();
         assert!(!dev.input_pair_linked(0));
         assert!(dev.input_pair_linked(1));
+    }
+
+    /// A hardware stereo input pair (ADAT7/8 here) pans as one balance, and
+    /// unlinking and linking it again keep each side's real level, as a
+    /// playback pair.  On the card, the pan knob set both channel pans in
+    /// turn, each the whole pair's balance: a fader move turned the left
+    /// side off in every submix and L50 came out as R50.
+    #[test]
+    fn a_stereo_input_pair_pans_as_a_balance() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        dev.stereo_input_balance = true;
+        let (pair, out) = (5, 0);
+        let side = |d: &MockBabyfacePro, i: usize| {
+            let c = &d.inputs()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        let other = dev.inputs()[pair * 2].pans.clone();
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        assert_eq!(side(&dev, 0), (0.5, 0));
+        assert_eq!(side(&dev, 1), (0.5, 0));
+        dev.set_input_pair_pan(pair, out, -50).unwrap();
+        assert_eq!(dev.input_pair_pan(pair, out), -50);
+        assert_eq!(side(&dev, 1), (0.5, -50));
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        assert_eq!(dev.input_pair_pan(pair, out), -50);
+
+        dev.set_input_pair_linked(pair, false).unwrap();
+        assert_eq!(side(&dev, 0), (0.5, 0));
+        assert_eq!(side(&dev, 1), (0.25, 0));
+        dev.set_input_volume(pair, 1, out, 0.6).unwrap();
+        dev.set_input_pair_linked(pair, true).unwrap();
+        assert_eq!(side(&dev, 0), (0.6, 17));
+        assert_eq!(side(&dev, 1), (0.6, 17));
+        // The other submixes kept their pans through all of it.
+        assert_eq!(dev.inputs()[pair * 2].pans[1..], other[1..]);
     }
 
     #[test]

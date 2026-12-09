@@ -733,10 +733,25 @@ pub trait RmeDevice {
             .is_none_or(|c| c.channel_type != ChannelType::Mic)
     }
 
+    /// Whether input `idx` is one side of a hardware stereo source (AS1/2
+    /// or an ADAT pair on a Babyface Pro), whose pan is the pair's balance
+    /// (`balance_gains`), shared by both sides and written on both by
+    /// [`Self::set_pan`]. `false`, the default, for a source with a pan of
+    /// its own, which a linked pair puts left and right instead.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        let _ = idx;
+        false
+    }
+
     /// Sets whether input pair `pair` is linked. Linking puts the pair's
     /// two channels left and right in every submix, as TotalMix does
     /// (see [`Self::set_input_pair_pan`]); unlinking leaves them there.
+    /// A hardware stereo pair is already left and right: like a playback
+    /// pair, linking takes its two sides as a level and a balance, and
+    /// unlinking gives each side the level it really sends. Neither
+    /// writes anything.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        let was_linked = self.input_pair_linked(pair);
         let defaults: Vec<bool> = (0..=pair)
             .map(|p| self.input_pair_linked_by_default(p))
             .collect();
@@ -745,6 +760,14 @@ pub trait RmeDevice {
             v.push(defaults[v.len()]);
         }
         v[pair] = linked;
+        if self.input_pan_is_balance(pair * 2) {
+            if was_linked && !linked {
+                split_input_model(self.inputs_mut(), pair * 2);
+            } else if !was_linked && linked {
+                join_input_model(self.inputs_mut(), pair * 2);
+            }
+            return Ok(());
+        }
         if linked {
             for out in 0..self.output_pair_count() {
                 let pan = self.input_pair_pan(pair, out);
@@ -758,8 +781,12 @@ pub trait RmeDevice {
     /// its left channel is hard left and its right channel hard right.
     /// Channels that are not in that shape (both centred, as they were
     /// before a linked pair was panned this way) read as 0.
+    /// A hardware stereo pair's pan is its balance, the same on both sides.
     fn input_pair_pan(&self, pair: usize, output: usize) -> i8 {
         let l = self.pan(ChannelId::Input(pair * 2), output).unwrap_or(0);
+        if self.input_pan_is_balance(pair * 2) {
+            return l;
+        }
         let r = self
             .pan(ChannelId::Input(pair * 2 + 1), output)
             .unwrap_or(0);
@@ -770,11 +797,21 @@ pub trait RmeDevice {
     /// channel goes hard left and the right one hard right; panning moves
     /// both together, so that at +100 both are hard right.  Writing the
     /// same pan to both channels instead made the pair mono (TuxMix#23).
-    /// A source that has no pan of its own (a hardware stereo pair such
-    /// as AS1/2 or ADAT) is already left and right, and is left alone.
+    /// A source that has no pan of its own is already left and right, and
+    /// is left alone.  A hardware stereo pair (see
+    /// [`Self::input_pan_is_balance`]) takes `pan` as its balance: set as
+    /// two channel pans there, each one became the pair's balance in turn,
+    /// so the right one's +100 turned the left side off in every submix
+    /// and the knob went the wrong way.
     fn set_input_pair_pan(&mut self, pair: usize, output: usize, pan: i8) -> Result<(), Error> {
-        let (pl, pr) = linked_pair_pans(pan);
         let (l, r) = (ChannelId::Input(pair * 2), ChannelId::Input(pair * 2 + 1));
+        if self.input_pan_is_balance(pair * 2) {
+            if self.pan(l, output).ok() == Some(pan) {
+                return Ok(());
+            }
+            return self.set_pan(l, output, pan);
+        }
+        let (pl, pr) = linked_pair_pans(pan);
         if self.pan(l, output).ok() == Some(pl) && self.pan(r, output).ok() == Some(pr) {
             return Ok(());
         }
@@ -797,8 +834,10 @@ pub trait RmeDevice {
     ) -> Result<(), Error> {
         let (l, r) = (pair * 2, pair * 2 + 1);
         if self.input_pair_linked(pair) {
-            let pan = self.input_pair_pan(pair, output);
-            self.set_input_pair_pan(pair, output, pan)?;
+            if !self.input_pan_is_balance(l) {
+                let pan = self.input_pair_pan(pair, output);
+                self.set_input_pair_pan(pair, output, pan)?;
+            }
             self.set_volume(ChannelId::Input(l), output, volume)?;
             self.set_volume(ChannelId::Input(r), output, volume)?;
         } else {
@@ -1179,52 +1218,65 @@ pub fn joined_pair(left: (f32, i8), right: (f32, i8)) -> (f32, i8) {
     balance_join(left.0 * gl, right.0 * gr)
 }
 
-/// Joins playback pair `left`/`left + 1` in a model, as
-/// [`joined_pair`] says, in every output pair. Writes nothing.
-pub fn join_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
-    let outs = playbacks.get(left).map_or(0, |c| c.volumes.len());
+/// The two sides of a stereo pair in a model, each as its levels and pans
+/// by output pair.
+type Sides<'a> = [(&'a mut [f32], &'a mut [i8]); 2];
+
+/// Joins a stereo pair's two `sides`, as [`joined_pair`] says, in every
+/// output pair. Writes nothing.
+fn join_sides([(lv, lp), (rv, rp)]: Sides) {
+    let outs = lv.len().min(lp.len()).min(rv.len()).min(rp.len());
     for out in 0..outs {
-        let side = |c: &crate::channel::PlaybackChannel| {
-            (
-                c.volumes.get(out).copied().unwrap_or(0.0),
-                c.pans.get(out).copied().unwrap_or(0),
-            )
-        };
-        let (Some(l), Some(r)) = (playbacks.get(left), playbacks.get(left + 1)) else {
-            return;
-        };
-        let (volume, pan) = joined_pair(side(l), side(r));
-        for c in &mut playbacks[left..=left + 1] {
-            if let (Some(v), Some(p)) = (c.volumes.get_mut(out), c.pans.get_mut(out)) {
-                *v = volume;
-                *p = pan;
-            }
-        }
+        let (volume, pan) = joined_pair((lv[out], lp[out]), (rv[out], rp[out]));
+        (lv[out], lp[out], rv[out], rp[out]) = (volume, pan, volume, pan);
     }
 }
 
-/// Splits playback pair `left`/`left + 1` in a model: each side takes
-/// the level it really sends, the strip's level times its share of the
-/// balance ([`balance_gains`]), and no balance of its own, in every output
-/// pair. Writes nothing, as TotalMix FX at a split (babyface-pro-linux
-/// #78).  A side kept the old balance before, and its fader still scaled
-/// what it wrote by it: after a join with the right side the louder, the
-/// right fader set to 0.6 wrote 0.3.
-pub fn split_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
-    if left + 1 >= playbacks.len() {
-        return;
-    }
-    let outs = playbacks[left].volumes.len();
-    for out in 0..outs {
-        for (side, idx) in [left, left + 1].into_iter().enumerate() {
-            let c = &mut playbacks[idx];
-            let (Some(v), Some(p)) = (c.volumes.get_mut(out), c.pans.get_mut(out)) else {
-                continue;
-            };
+/// Splits a stereo pair's two `sides`: each takes the level it really
+/// sends, the strip's level times its share of the balance
+/// ([`balance_gains`]), and no balance of its own, in every output pair.
+/// Writes nothing.
+fn split_sides(sides: Sides) {
+    for (side, (v, p)) in sides.into_iter().enumerate() {
+        for (v, p) in v.iter_mut().zip(p.iter_mut()) {
             let (gl, gr) = balance_gains(*p);
             *v *= if side == 0 { gl } else { gr };
             *p = 0;
         }
+    }
+}
+
+/// Joins playback pair `left`/`left + 1` in a model, as
+/// [`joined_pair`] says, in every output pair. Writes nothing.
+pub fn join_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if let [l, r, ..] = playbacks.get_mut(left..).unwrap_or_default() {
+        join_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// Splits playback pair `left`/`left + 1` in a model (see `split_sides`).
+/// Writes nothing, as TotalMix FX at a split (babyface-pro-linux #78).  A
+/// side kept the old balance before, and its fader still scaled what it
+/// wrote by it: after a join with the right side the louder, the right
+/// fader set to 0.6 wrote 0.3.
+pub fn split_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if let [l, r, ..] = playbacks.get_mut(left..).unwrap_or_default() {
+        split_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// [`join_playback_model`] for a hardware stereo input pair (AS1/2, ADAT),
+/// whose pan is a balance: see [`RmeDevice::input_pan_is_balance`].
+pub fn join_input_model(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        join_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// [`split_playback_model`] for a hardware stereo input pair.
+pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        split_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
     }
 }
 
