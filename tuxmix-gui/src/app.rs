@@ -762,6 +762,18 @@ impl RmeDevice for DeviceHandle {
     fn model_name(&self) -> &str {
         delegate!(self, model_name)
     }
+    fn canonical_model(&self) -> &str {
+        delegate!(self, canonical_model)
+    }
+    fn meters(&self) -> Option<Vec<f32>> {
+        delegate!(self, meters)
+    }
+    fn playback_levels(&self) -> Option<Vec<f32>> {
+        delegate!(self, playback_levels)
+    }
+    fn output_levels(&self) -> Option<Vec<f32>> {
+        delegate!(self, output_levels)
+    }
     fn protocol_features(&self) -> bool {
         delegate!(self, protocol_features)
     }
@@ -10099,6 +10111,48 @@ mod tests {
     }
 
     /// Ext. Input: the Main plays only the picked input pair, at the
+    /// `DeviceHandle` passes each `RmeDevice` method through by hand, and a
+    /// method it leaves out silently falls back to the trait's default in
+    /// the GUI.  That is how the stereo input balance (#145) worked in
+    /// tuxmix-core on the card but not in the GUI.  Every method a backend
+    /// redefines has to be passed through.
+    #[test]
+    fn the_device_handle_passes_every_redefined_method_through() {
+        use std::collections::BTreeSet;
+        fn methods(src: &str, header: &str) -> BTreeSet<String> {
+            let mut found = BTreeSet::new();
+            let mut inside = false;
+            for line in src.lines() {
+                if line.starts_with(header) {
+                    inside = true;
+                } else if inside && line == "}" {
+                    inside = false;
+                } else if inside {
+                    if let Some(rest) = line.trim_start().strip_prefix("fn ") {
+                        let name: String = rest
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        found.insert(name);
+                    }
+                }
+            }
+            found
+        }
+        let handle = methods(include_str!("app.rs"), "impl RmeDevice for DeviceHandle");
+        assert!(handle.len() > 50, "the parser lost the impl block");
+        for (file, src) in [
+            ("babyface.rs", include_str!("../../tuxmix-core/src/babyface.rs")),
+            ("usb.rs", include_str!("../../tuxmix-core/src/usb.rs")),
+            ("mock.rs", include_str!("../../tuxmix-core/src/mock.rs")),
+        ] {
+            let redefined = methods(src, "impl RmeDevice for ");
+            assert!(!redefined.is_empty(), "no impl block found in {file}");
+            let missing: Vec<_> = redefined.difference(&handle).collect();
+            assert!(missing.is_empty(), "DeviceHandle drops {missing:?} from {file}");
+        }
+    }
+
     /// A hardware stereo pair as the Ext. Input plays both sides: its pan
     /// is one balance there, so it is centred, not set hard left then hard
     /// right (the last write, R100, cut the left side on the card).
