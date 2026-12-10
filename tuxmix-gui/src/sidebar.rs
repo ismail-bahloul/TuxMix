@@ -24,9 +24,8 @@
 //! * Full-strength `ACCENT` is reserved for things that are actually on
 //!   (`theme::toggle_button`: the M/S pair, a group link). "Which side a
 //!   switch points at" and "which slot is selected" use the dim
-//!   graphite thumb instead (`theme::segment_button`, and
-//!   `theme::segment_cell` inside a joined `segmented_row`), so a
-//!   position no longer reads as a state.
+//!   graphite thumb instead (`theme::segment_cell` inside a
+//!   `segment_track`), so a position no longer reads as a state.
 //! * Secondary actions (undo/redo, "store", the collapse toggle) are flat
 //!   text (`theme::ghost_button`) instead of more boxes.
 //! * Rows inside a panel are `SPACE_TIGHT` apart, panels are twice that
@@ -260,15 +259,15 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         let (status_color, _) = device_state(state);
         let rail = column![
             panel_toggle(false, scale),
-            text("●").size(theme::TEXT_XS * scale).color(status_color),
+            text("\u{25CF}").size(theme::TEXT_XS * scale).color(status_color),
             // The device card is folded away with the panel; its settings
-            // stay one click off.
+            // stay one click off, behind the card's own sign.
             hint(
-                button(text("\u{2699}").size(theme::TEXT_SM * scale).center())
+                button(sliders_icon(state.show_device_panel, scale))
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
-                    .style(theme::ghost_button)
+                    .style(theme::slot_button(state.show_device_panel))
                     .on_press(Message::ToggleDevicePanel),
                 "Device settings",
                 scale,
@@ -510,11 +509,11 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
-                    // Large enough to read as "click here for settings":
-                    // at the caption size it was a speck in the corner.
-                    text("\u{2699}")
-                        .size(theme::TEXT_MD * 1.2 * scale)
-                        .color(theme::TEXT_PRIMARY),
+                    // The card's settings: not a gear, which is the top
+                    // bar's sign for the app's own settings.
+                    container(sliders_icon(state.show_device_panel, scale))
+                        .width(Length::Fixed(TOGGLE_W * scale))
+                        .height(Length::Fixed(theme::TEXT_MD * 1.4 * scale)),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center),
@@ -686,9 +685,22 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 
 /// A short tooltip under a sidebar control, in the same chip as the panel
 /// toggle's.
+/// The device's settings sign (`widgets::sliders_icon`), on the card and
+/// on the folded rail; its knobs move while the device popover is open.
+fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
+    iced::widget::canvas(crate::widgets::sliders_icon::SlidersIcon {
+        color: theme::TEXT_PRIMARY,
+        open,
+        scale,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
 fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     scale: f32,
 ) -> Element<'a, Message> {
     iced::widget::tooltip(
@@ -874,7 +886,7 @@ fn slot_grid<'a>(
                         .color_maybe(name_color),
                     text("\u{25CF}")
                         .size(theme::TEXT_MICRO * scale)
-                        .color(theme::YSIM),
+                        .color(theme::ACCENT),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center)
@@ -1108,7 +1120,7 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         )
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
-            .style(theme::toggle_button(false, theme::ACCENT))
+            .style(theme::action_button)
             .on_press(Message::ToggleResetMix),
     );
 
@@ -1191,23 +1203,31 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     }
 
     // Edit mode is a switch position, not a lit channel: it says where a
-    // click on the cells above will land, so it gets the dim pill. "clear"
-    // takes the same dark, outlined box at rest as "edit" and the cells
-    // above (a `toggle_button` that never lights), so the pair reads as
-    // one row: as a flat ghost beside a boxed "edit" it looked like a
-    // different kind of control, and as a `plain_button` it was the
-    // lightest box in the column, which read as the panel's main action.
+    // click on the cells above will land, so it is a one-cell segment (the
+    // graphite thumb when on). "clear" is an action, in the one action
+    // style (`theme::action_button`), the same dark outlined box at rest,
+    // so the pair still reads as one row.
     body = body.push(
         row![
-            button(text("edit").size(theme::TEXT_XS * scale).center())
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .style(theme::segment_button(state.group_editing))
-                .on_press(Message::GroupEditToggle),
+            container(
+                button(
+                    text("edit")
+                        .size(theme::TEXT_XS * scale)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .width(Length::Fill)
+                    .style(theme::segment_cell(state.group_editing))
+                    .on_press(Message::GroupEditToggle),
+            )
+            .padding(theme::SPACE_HAIRLINE)
+            .width(Length::Fill)
+            .style(theme::segment_track),
             button(text("clear").size(theme::TEXT_XS * scale).center())
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .style(theme::toggle_button(false, theme::ACCENT))
+                .style(theme::action_button)
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),

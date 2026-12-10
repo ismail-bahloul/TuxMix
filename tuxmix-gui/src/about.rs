@@ -107,7 +107,7 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
         button(text(label).size(theme::TEXT_XS * scale).center())
             .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
             .width(Length::Fill)
-            .style(theme::plain_button)
+            .style(theme::action_button)
             .on_press(message)
     };
     let links = row![
@@ -124,7 +124,7 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
             links,
             text("Free software under the GPL 3.0. Not affiliated with RME.")
                 .color(theme::TEXT_SEC)
-                .size(theme::TEXT_MICRO * scale),
+                .size(theme::TEXT_XS * scale),
         ]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill),

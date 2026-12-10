@@ -27,9 +27,19 @@
   with "Copy debug info" and "Open config folder"), Remote control
   (TotalMix Remote, and now the OSC control surface, which only `--osc`
   could start) and Shortcuts.
+- GUI: one set of rules across the app (written down in
+  `docs/ui-rules.md`): one style for every action button, no readable text
+  under 10 px (the section titles of Settings and the device popover, the
+  strip panels' captions), the same title size for every window and
+  popover, and OSC LOG no longer styled like the view tabs. Settings is a
+  gear in the top bar; the device card and the folded sidebar show a
+  sliders sign for the device's settings (its knobs move while the panel
+  is open), so the two are not mistaken for one another.
 - GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
   Link, EQ for Record, optical out) are slide switches, like the other
   settings, and the gear on the device card is larger.
+- GUI: windows and popovers close with a cross at the top right (its
+  tooltip names Esc) instead of a Close button.
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads
