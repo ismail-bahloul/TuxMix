@@ -696,7 +696,12 @@ pub fn worker(config: &OscConfig) -> impl Stream<Item = Message> {
                     }
                 }
                 outbound = rx.next() => {
-                    let Some(outbound) = outbound else { continue };
+                    // The app dropped its sender: OSC was switched off (or
+                    // restarted with another dialect). Stop here, which
+                    // closes the socket; `continue` would spin on a closed
+                    // channel forever, and the busy task never got
+                    // cancelled.
+                    let Some(outbound) = outbound else { return };
                     let is_device_info = matches!(&outbound, OscOutbound::DeviceInfo { .. });
                     let packets = match config.dialect {
                         Dialect::Native => outbound.into_packet().into_iter().collect(),
