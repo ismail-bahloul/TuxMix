@@ -3890,6 +3890,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 crate::fx_panel::shutdown(state);
                 return Task::batch([saved, iced::exit()]);
             }
+            crate::tray::TrayEvent::Available(on) => {
+                // A tray that came up after the app (a GNOME extension that
+                // loads late) holds the icon from now on: closing can hide.
+                // One that went away, or never came for a start hidden in
+                // it, leaves no way back to a hidden window: show it.
+                state.tray_active = on;
+                if !on && state.window_hidden {
+                    return show_window(state);
+                }
+            }
         },
         Message::SetKeepInTray(on) => state.keep_in_tray = on,
         Message::SetKeepCpuAwake(on) => {
@@ -7240,6 +7250,15 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     // right-hand tool cluster. The scrollable went with the stretch: at
     // the chip's real width there is nothing left to overflow.
     bar = bar.push(session);
+    // The app's own settings (background, autostart, meters...): reachable
+    // from the tray menu and Ctrl+, too, but a window without a tray had no
+    // way to them that could be seen.
+    bar = bar.push(
+        iced::widget::button(text("SETTINGS").size(theme::TEXT_MD * scale))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .style(theme::tab_toggle(state.show_settings))
+            .on_press(Message::ToggleSettings),
+    );
 
     // A fixed height (`theme::TOP_BAR_H`) the sidebar's title row is
     // aligned to: the bar spans the mixer's width only, and the sidebar
@@ -9593,6 +9612,37 @@ mod tests {
             Message::WindowClosed(iced::window::Id::unique()),
         );
         assert_eq!(state.window_id, Some(id));
+    }
+
+    #[test]
+    fn a_tray_that_comes_up_late_lets_closing_hide() {
+        // A GNOME tray extension can load after TuxMix at login: once it is
+        // there, closing hides the window as with a tray from the start.
+        let mut state = new(true, None, None);
+        assert!(!state.tray_active);
+        let _ = update(
+            &mut state,
+            Message::Tray(crate::tray::TrayEvent::Available(true)),
+        );
+        assert!(state.tray_active);
+        let _ = update(&mut state, Message::CloseRequested);
+        assert!(state.window_hidden);
+    }
+
+    #[test]
+    fn a_hidden_window_comes_back_when_no_tray_holds_its_icon() {
+        // Started hidden while waiting for a tray that never came, or a
+        // tray that went away: the window must show, there is no other way
+        // back to it.
+        let mut state = new(true, None, None);
+        state.window_hidden = true;
+        let _ = update(
+            &mut state,
+            Message::Tray(crate::tray::TrayEvent::Available(false)),
+        );
+        assert!(!state.tray_active);
+        assert!(!state.window_hidden);
+        assert!(state.window_id.is_some());
     }
 
     #[test]

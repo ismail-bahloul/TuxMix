@@ -6,6 +6,15 @@
 - GUI: the Mixer comes back as it was left. The Mixer Layout last picked
   stays lit across launches, and folded strips stay folded (hidden
   strips already did).
+- GUI: a SETTINGS button in the top bar opens the TuxMix settings, which
+  were only reachable from the tray menu or Ctrl+, (#151).
+
+### Fixed
+- A tray that comes up after TuxMix at login (a GNOME extension that loads
+  late) now gets the icon: TuxMix waits for it instead of deciding there is
+  none. Started with `--minimized`, it stays hidden for up to 20 s while
+  waiting, and shows the window if no tray appears; closing hides it once
+  the tray is there (#151).
 
 ## 0.3.17 (2026-12-09)
 
