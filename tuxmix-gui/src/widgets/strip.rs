@@ -533,7 +533,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             })
             .on_press(Message::Mute(cid, !p.mute)),
         if p.mute_armed {
-            "Mute (switched off by the M master, which brings it back)"
+            "Mute (held by M)"
         } else {
             "Mute"
         },
@@ -547,7 +547,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .style(theme::stacked_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
             .on_press(Message::Solo(cid, !p.solo)),
         if p.solo_armed {
-            "Solo (switched off by the S master, which brings it back)"
+            "Solo (held by S)"
         } else {
             "Solo"
         },
@@ -704,7 +704,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .style(theme::joined_toggle_button(p.mute, p.mute_armed, theme::MUTE_COLOR, true))
             .on_press(Message::Mute(cid, !p.mute)),
         if p.mute_armed {
-            "Mute (switched off by the M master, which brings it back)"
+            "Mute (held by M)"
         } else {
             "Mute"
         },
@@ -718,7 +718,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .style(theme::joined_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
             .on_press(Message::Solo(cid, !p.solo)),
         if p.solo_armed {
-            "Solo (switched off by the S master, which brings it back)"
+            "Solo (held by S)"
         } else {
             "Solo"
         },
@@ -750,7 +750,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 .height(btn_h)
                 .style(theme::joined_toggle_button(p.cue, false, theme::ACCENT, false))
                 .on_press(Message::CueChanged(cid, !p.cue)),
-            "CUE — exclusively monitor this output's own playback feed through AN1/2",
+            "Cue: hear this output alone",
             scale,
         ));
     }
@@ -804,11 +804,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         }
     };
     let pan_hint = if is_output && p.has_balance {
-        "Balance — drag, scroll, or double-click to reset"
+        "Balance (double-click: center)"
     } else if is_output {
         "No balance on a split output"
     } else {
-        "Pan — drag, scroll, or double-click to reset"
+        "Pan (double-click: center)"
     };
     // A preamp input shows what is plugged in and its gain beside the pan
     // knob, as TotalMix does: a mic (lit while 48V is on) or a guitar over
@@ -830,8 +830,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .width(Length::Fixed(source_icon::ICON_W * scale))
             .height(Length::Fixed(source_icon::ICON_H * scale));
         let label = match source {
-            Source::Mic if p.phantom => format!("Gain {} dB, 48V on (click for settings)", p.gain),
-            _ => format!("Gain {} dB (click for settings)", p.gain),
+            Source::Mic if p.phantom => format!("Gain {} dB, 48V on", p.gain),
+            _ => format!("Gain {} dB", p.gain),
         };
         hint(
             mouse_area(
@@ -1003,8 +1003,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 reset,
             ),
             match cid {
-                ChannelId::Output(_) => "Return FX — drag, scroll, or double-click to turn off",
-                _ => "Send FX — drag, scroll, or double-click to turn off",
+                ChannelId::Output(_) => "FX return (double-click: off)",
+                _ => "FX send (double-click: off)",
             },
             scale,
         ));
@@ -1049,7 +1049,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 .height(SIDE_BTN_H * scale)
                 .style(theme::flat_icon_button(p.phase, theme::ACCENT))
                 .on_press(Message::PhaseChanged(cid, !p.phase)),
-            "Phase Ø invert",
+            "Phase invert",
             scale,
         ));
     }
@@ -1070,7 +1070,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                     theme::flat_icon_button(false, theme::ACCENT)(t, st)
                 })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Settings)),
-            if settings_open { "Hide settings" } else { "Show settings (48V/PAD/Sensitivity)" },
+            if settings_open { "Hide settings" } else { "Settings" },
             scale,
         ));
     }
@@ -1088,7 +1088,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                     theme::flat_icon_button(eq_enabled, theme::ACCENT)(t, st)
                 })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Eq)),
-            if eq_open { "Hide EQ" } else { "Show EQ (3-band + low cut)" },
+            if eq_open { "Hide EQ" } else { "EQ" },
             scale,
         ));
     }
@@ -1253,7 +1253,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                     .style(theme::toggle_button(p.loopback, theme::ACCENT))
                     .on_press(Message::LoopbackChanged(i, !p.loopback)),
-                "Loopback — feed the input signal back into this output",
+                "Loopback",
                 scale,
             ))
             .padding(iced::Padding {

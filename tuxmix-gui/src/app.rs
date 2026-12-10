@@ -1204,6 +1204,15 @@ impl DeviceHandle {
     pub fn is_mock(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
+    /// Which backend drives the card, in words (the debug info).
+    pub fn backend_label(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(_) => "ALSA (kernel driver)",
+            DeviceHandle::Mock(_) => "mock",
+            DeviceHandle::Usb(_) => "USB (libusb)",
+        }
+    }
     /// Whether the sound server, not this app, sets the card's sample rate
     /// and buffer size: true for the kernel driver (PipeWire opens the
     /// card), false for the USB backend, which streams the device itself.
@@ -1530,6 +1539,16 @@ pub enum Message {
     ToggleResetMix,
     /// Opens a link in the desktop's browser, from the About dialog.
     OpenUrl(&'static str),
+    /// Opens a folder in the desktop's file manager.
+    OpenPath(std::path::PathBuf),
+    /// The Settings switch for the OSC control surface.
+    SetOsc(bool),
+    SetOscDialect(osc::Dialect),
+    /// Copies what a bug report needs (versions, device, backend, desktop)
+    /// to the clipboard.
+    CopyDebugInfo,
+    /// Opens the folder holding `gui.json`.
+    OpenConfigFolder,
     ClockSourceSelected(String),
     SampleRateSelected(u32),
 
@@ -1537,6 +1556,8 @@ pub enum Message {
     /// Pops `undo_stack`, pushes the current state onto `redo_stack`,
     /// applies the popped one. No-op if `undo_stack` is empty.
     Undo,
+    /// The Undo button of a notice: undoes, and takes the notice away.
+    NoticeUndo,
     /// Mirror of `Undo` against `redo_stack`.
     Redo,
     /// Expands/collapses one of the 4 sidebar panels (each has its own
@@ -1877,6 +1898,10 @@ pub struct TuxMix {
     /// The last failure worth telling the user about (a device write that
     /// was refused), shown for `NOTICE_FOR`.
     pub notice: Option<(String, Instant)>,
+    /// The time of a notice that carries an Undo button (a Reset Mix
+    /// entry): matched against the notice's own, so a later notice that
+    /// replaces it does not inherit the button.
+    pub notice_undo: Option<Instant>,
     /// The open window, if any: none while hidden in the tray.
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
@@ -1935,6 +1960,11 @@ pub struct TuxMix {
     /// Port config for the OSC control surface — `None` unless `--osc` was
     /// passed, in which case `subscription()` starts the worker.
     pub osc_config: Option<OscConfig>,
+    /// The Settings window's OSC switch (saved): on, `osc_config` is set
+    /// and its subscription runs; off, it is dropped and the socket closes.
+    pub osc_on: bool,
+    /// The dialect the OSC switch starts with (saved).
+    pub osc_dialect: osc::Dialect,
     /// Sender for outgoing OSC feedback packets, handed back by the worker
     /// via `Message::OscReady` once it's actually bound and listening.
     /// `None` until then (or always, if OSC isn't enabled) — `notify_osc`
@@ -1946,13 +1976,13 @@ pub struct TuxMix {
     /// opening the panel after a burst of activity isn't a blank page.
     pub osc_log: VecDeque<String>,
     pub show_osc_log: bool,
-    /// Docked drawer for global device settings (clock source, SPDIF
-    /// flags) — same pattern as `show_osc_log`, see `device_panel`.
-    pub show_device_panel: bool,
     /// Whether the About modal is open: the version, the icon and the
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
     pub show_settings: bool,
+    /// The device popover beside the sidebar's device card (see
+    /// `device_panel`).
+    pub show_device_panel: bool,
     /// The Settings window's category, kept while it is closed.
     pub settings_page: crate::settings::SettingsPage,
     pub show_reset_mix: bool,
@@ -2390,6 +2420,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_in_tray: true,
         window_hidden: false,
         notice: stuck_notice(&stuck),
+        notice_undo: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
@@ -2408,13 +2439,15 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         selected: HashSet::new(),
         select_anchor: None,
         hovered_strip: None,
+        osc_on: osc_config.is_some(),
+        osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
         osc_tx: None,
         osc_log: VecDeque::new(),
         show_osc_log: false,
-        show_device_panel: false,
         show_about: false,
         show_settings: false,
+        show_device_panel: false,
         settings_page: crate::settings::SettingsPage::default(),
         show_reset_mix: false,
         backend,
@@ -2549,6 +2582,8 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         meter_post_fx: state.meter_post_fx.then_some(true),
         meter_rms: state.meter_rms.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
+        osc: state.osc_on.then_some(true),
+        osc_rme: (state.osc_dialect == osc::Dialect::Rme).then_some(true),
         hidden: state.hidden.iter().copied().collect(),
         collapsed: {
             // Stable order, so an unchanged state writes an unchanged file.
@@ -2633,6 +2668,16 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.meter_rms = prefs.meter_rms.unwrap_or(false);
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
+    // `--osc` on the command line wins over the saved switch.
+    if state.osc_config.is_none() {
+        if prefs.osc_rme == Some(true) {
+            state.osc_dialect = osc::Dialect::Rme;
+        }
+        if prefs.osc == Some(true) {
+            state.osc_on = true;
+            state.osc_config = Some(osc_default_config(state.osc_dialect));
+        }
+    }
     state.hidden = prefs.hidden.iter().copied().collect();
     state.collapsed = prefs.collapsed.iter().copied().collect();
     state.active_layout = prefs.active_layout.filter(|n| (1..=state.layouts.len()).contains(n));
@@ -3498,7 +3543,13 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SettingsPage(_)
             | Message::ShowShortcuts
             | Message::ToggleResetMix
+            | Message::NoticeUndo
             | Message::OpenUrl(_)
+            | Message::OpenPath(_)
+            | Message::SetOsc(_)
+            | Message::SetOscDialect(_)
+            | Message::CopyDebugInfo
+            | Message::OpenConfigFolder
             | Message::Undo
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
@@ -3929,6 +3980,39 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
+        }
+        Message::SetOsc(on) => {
+            state.osc_on = on;
+            // The subscription follows `osc_config` (see `subscription`):
+            // setting it binds the socket, dropping it closes it.
+            state.osc_config = on.then(|| {
+                state
+                    .osc_config
+                    .unwrap_or_else(|| osc_default_config(state.osc_dialect))
+            });
+            if !on {
+                state.osc_tx = None;
+            }
+        }
+        Message::SetOscDialect(dialect) => {
+            state.osc_dialect = dialect;
+            if let Some(config) = &mut state.osc_config {
+                // A new config is a new subscription: the worker restarts
+                // with the new address space.
+                config.dialect = dialect;
+                state.osc_tx = None;
+            }
+        }
+        Message::CopyDebugInfo => {
+            state.notice = Some(("Debug info copied.".to_string(), Instant::now()));
+            return iced::clipboard::write(debug_info(state));
+        }
+        Message::OpenConfigFolder => {
+            if let Some(dir) = crate::prefs::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                return update(state, Message::OpenPath(dir));
+            }
         }
         Message::RemoteTick => return remote_tick(state),
         Message::SetAutostart(on) => match crate::tray::set_autostart(on) {
@@ -4644,6 +4728,17 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
         }
+        Message::OpenPath(path) => {
+            if let Err(e) = std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                log::warn!("Could not open {}: {e}", path.display());
+            }
+        }
         Message::OpenUrl(url) => {
             // Fire and forget: the browser is not our child process, and a
             // minimal session may have no `xdg-open` to hand it to at all.
@@ -4669,6 +4764,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
 
         // ── Right sidebar ────────────────────────────────────────────
+        Message::NoticeUndo => {
+            state.notice = None;
+            state.notice_undo = None;
+            return update(state, Message::Undo);
+        }
         Message::Undo => {
             state.undo_gesture = None;
             if let Some(scene) = state.undo_stack.pop() {
@@ -5241,7 +5341,9 @@ fn apply_reset_mix(state: &mut TuxMix, kind: ResetMix) {
     };
     match result {
         Ok(()) => {
-            state.notice = Some((format!("{kind}: done. Ctrl+Z undoes it."), Instant::now()))
+            let now = Instant::now();
+            state.notice = Some((format!("{kind}: done."), now));
+            state.notice_undo = Some(now);
         }
         Err(e) => fail(state, "reset_mix", &e),
     }
@@ -5571,7 +5673,9 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
         base,
         layer(state.show_device_panel, || device_panel(state)),
         match &state.notice {
-            Some((text, _)) => notice_toast(text, state.ui_scale),
+            Some((text, at)) => {
+                notice_toast(text, state.notice_undo == Some(*at), state.ui_scale)
+            }
             None => iced::widget::Space::new().into(),
         },
         layer(state.show_channel_layout, || channel_layout_panel(state)),
@@ -5859,6 +5963,10 @@ fn osc_log_panel(state: &TuxMix) -> Element<'_, Message> {
 /// window allows from the field that opened it. A card under that field,
 /// closed by a click anywhere outside it (or by the field / Close), is
 /// what the field promises, and sections give the flags a structure.
+/// The device's own settings (clock, audio engine, output, Control Room,
+/// global switches), in a popover beside the sidebar's device card: they
+/// are live controls, used while mixing, so they stay beside the mixer
+/// rather than in the Settings window, which holds the app's preferences.
 fn device_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let settings = state.device.settings();
@@ -5892,7 +6000,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
     };
 
     let header = row![
-        text("Device settings")
+        text("Device")
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_MD * scale),
         iced::widget::Space::new().width(Length::Fill),
@@ -6060,22 +6168,23 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                 Message::OpticalOutFormatChanged,
             ),
         ];
-        let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
-        for pair in flags.chunks(2) {
-            let mut line = row![].spacing(theme::SPACE_SM * scale);
-            for &(label, active, on_toggle) in pair {
-                line = line.push(
-                    iced::widget::button(text(label).size(theme::TEXT_XS * scale).center())
-                        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                        .width(Length::Fill)
-                        .style(theme::toggle_button(active, theme::ACCENT))
-                        .on_press(on_toggle(!active)),
-                );
-            }
-            if pair.len() == 1 {
-                line = line.push(iced::widget::Space::new().width(Length::Fill));
-            }
-            grid = grid.push(line);
+        // Settings that stay on, so slide switches, as in the Settings
+        // window, rather than buttons that read like actions.
+        let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_MD * scale);
+        for &(label, active, on_toggle) in &flags {
+            grid = grid.push(
+                row![
+                    text(label)
+                        .color(theme::TEXT_PRIMARY)
+                        .size(theme::TEXT_XS * scale)
+                        .width(Length::Fill),
+                    iced::widget::toggler(active)
+                        .size(theme::SWITCH_H * 1.5 * scale)
+                        .style(theme::switch)
+                        .on_toggle(on_toggle),
+                ]
+                .align_y(iced::Alignment::Center),
+            );
         }
         body = body.push(output);
         // TotalMix's Mixer Settings for the Control Room's Ext. Input and
@@ -6235,9 +6344,8 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
 
 /// The card of a popover docked beside the sidebar, closing on `close` when
 /// a click lands outside it.
-/// The width of the device and settings popovers.
+/// The width of the device popover.
 const POPOVER_W: f32 = 320.0;
-
 fn popover<'a>(
     state: &'a TuxMix,
     body: Element<'a, Message>,
@@ -6281,13 +6389,24 @@ fn popover<'a>(
 /// A refused device write, as a small card at the foot of the window. It
 /// takes no clicks (a `Space`-sized layer would levitate the cursor for the
 /// mixer below): the card alone is as big as its text.
-fn notice_toast(message: &str, scale: f32) -> Element<'_, Message> {
+/// With `undo`, the card carries an Undo button (only the button takes
+/// clicks).
+fn notice_toast(message: &str, undo: bool, scale: f32) -> Element<'_, Message> {
+    let mut line = row![text(message.to_string())
+        .size(theme::TEXT_SM * scale)
+        .color(theme::TEXT_PRIMARY)]
+    .spacing(theme::SPACE_LG * scale)
+    .align_y(iced::Alignment::Center);
+    if undo {
+        line = line.push(
+            iced::widget::button(text("Undo").size(theme::TEXT_SM * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::plain_button)
+                .on_press(Message::NoticeUndo),
+        );
+    }
     container(
-        container(
-            text(message.to_string())
-                .size(theme::TEXT_SM * scale)
-                .color(theme::TEXT_PRIMARY),
-        )
+        container(line)
         .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
         .style(theme::dialog),
     )
@@ -7183,6 +7302,62 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         .into()
 }
 
+/// The OSC control surface as `--osc` starts it with no other option:
+/// loopback only, listening on 9000, replying to 9001.
+fn osc_default_config(dialect: osc::Dialect) -> OscConfig {
+    OscConfig {
+        recv_port: 9000,
+        send_port: 9001,
+        send_host: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        dialect,
+    }
+}
+
+/// What a bug report needs to start with, as plain lines to paste in an
+/// issue: TuxMix's version, the card and how it is driven, the kernel
+/// driver's version, and the desktop around the app (the tray included).
+pub(crate) fn debug_info(state: &TuxMix) -> String {
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .ok()
+    };
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| "-".to_string());
+    let mode = if !state.connected {
+        "disconnected"
+    } else if state.device.is_mock() {
+        "simulated"
+    } else if state.device.protocol_features() {
+        "proprietary"
+    } else {
+        "class-compliant"
+    };
+    let settings = state.device.settings();
+    [
+        format!("TuxMix {}", env!("CARGO_PKG_VERSION")),
+        format!("Device: {} ({mode})", state.device.model_name()),
+        format!("Backend: {}", state.device.backend_label()),
+        format!(
+            "Driver: {}",
+            read("/sys/module/snd_usb_babyface_pro/version")
+                .map(|v| format!("snd-usb-babyface-pro {v}"))
+                .unwrap_or_else(|| "snd-usb-babyface-pro not loaded".to_string())
+        ),
+        format!("Clock: {} Hz, {}", settings.sample_rate, settings.clock_source),
+        format!(
+            "Kernel: {}",
+            read("/proc/sys/kernel/osrelease").unwrap_or_else(|| "-".to_string())
+        ),
+        format!(
+            "Desktop: {} ({})",
+            env("XDG_CURRENT_DESKTOP"),
+            env("XDG_SESSION_TYPE")
+        ),
+        format!("Tray: {}", if state.tray_active { "found" } else { "none" }),
+    ]
+    .join("\n")
+}
+
 /// Whether playback channel `idx` has a real level. Mock has its own
 /// generated meters; real backends get them from the PipeWire monitor,
 /// whose channel count depends on the card profile (2 = PB1 only, 12 =
@@ -7696,12 +7871,12 @@ fn settings_popover(
     let can_toggle = !matches!(cid, ChannelId::Playback(_)) || p.protocol_features;
     let tip = match (cid, can_toggle) {
         (ChannelId::Playback(_), false) => {
-            "Splitting a playback pair needs the RME protocol (not in Class Compliant mode)"
+            "Needs the RME protocol"
         }
         (ChannelId::Playback(_), true) => {
-            "Stereo: one strip for the pair. Off: two mono strips, split L/R into AN1/2"
+            "Stereo pair (off: two mono strips)"
         }
-        _ => "Stereo: one strip for the pair. Off: the two channels as separate strips",
+        _ => "Stereo pair (off: two mono strips)",
     };
     col = col.push(hint(
         button(text("stereo").size(theme::TEXT_SM * scale))
@@ -8040,9 +8215,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::switch)
             .on_toggle(move |on| Message::EqEnabled(idx, on)),
         if eq.enabled {
-            "EQ on (click to bypass)"
+            "EQ on"
         } else {
-            "EQ bypassed (click to turn on)"
+            "EQ bypassed"
         },
         scale,
     ))
@@ -8332,9 +8507,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::switch)
             .on_toggle(move |on| Message::EqLowCutEnabled(idx, on)),
         if low_cut_on {
-            "Low cut on (click to switch off)"
+            "Low cut on"
         } else {
-            "Low cut off (click to switch on)"
+            "Low cut off"
         },
         scale,
     ));
@@ -11968,6 +12143,41 @@ mod tests {
     }
 
     #[test]
+    fn the_osc_switch_starts_and_stops_the_surface_and_is_saved() {
+        let mut state = new(true, None, None);
+        assert!(state.osc_config.is_none());
+        let _ = update(&mut state, Message::SetOsc(true));
+        let config = state.osc_config.expect("OSC on");
+        assert_eq!(config.recv_port, 9000);
+        assert!(config.send_host.is_loopback());
+        let _ = update(&mut state, Message::SetOscDialect(crate::osc::Dialect::Rme));
+        assert_eq!(state.osc_config.unwrap().dialect, crate::osc::Dialect::Rme);
+        let prefs = prefs_of(&state);
+        assert_eq!((prefs.osc, prefs.osc_rme), (Some(true), Some(true)));
+        assert!(state.undo_stack.is_empty());
+
+        // Read back at the next launch.
+        let mut next = new(true, None, None);
+        apply_prefs(&mut next, prefs);
+        assert!(next.osc_on);
+        assert_eq!(next.osc_config.unwrap().dialect, crate::osc::Dialect::Rme);
+
+        let _ = update(&mut next, Message::SetOsc(false));
+        assert!(next.osc_config.is_none());
+        assert_eq!(prefs_of(&next).osc, None);
+    }
+
+    #[test]
+    fn debug_info_names_the_version_the_card_and_the_backend() {
+        let state = new(true, None, None);
+        let info = super::debug_info(&state);
+        assert!(info.starts_with(&format!("TuxMix {}", env!("CARGO_PKG_VERSION"))));
+        assert!(info.contains("Backend: mock"), "{info}");
+        assert!(info.contains("(simulated)"), "{info}");
+        assert!(info.contains("Tray: "), "{info}");
+    }
+
+    #[test]
     fn about_shortcuts_open_the_settings_shortcuts_page() {
         let mut state = new(true, None, None);
         state.show_about = true;
@@ -11978,16 +12188,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_mix_entry_closes_its_dialog_and_says_how_to_undo() {
+    fn a_reset_mix_entry_closes_its_dialog_and_offers_an_undo() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::ToggleResetMix);
         assert!(state.show_reset_mix);
         assert!(!is_undoable(&Message::ToggleResetMix));
         let _ = update(&mut state, Message::ResetMix(ResetMix::AllStereo));
         assert!(!state.show_reset_mix);
-        let (notice, _) = state.notice.clone().expect("a notice");
-        assert!(notice.contains("Ctrl+Z"), "{notice}");
+        let (_, at) = state.notice.clone().expect("a notice");
+        assert_eq!(state.notice_undo, Some(at), "the notice has an Undo button");
         assert_eq!(state.undo_stack.len(), 1);
+        // Its Undo button takes the reset back and the notice away.
+        let _ = update(&mut state, Message::NoticeUndo);
+        assert!(state.notice.is_none());
+        assert!(state.undo_stack.is_empty());
     }
 
     #[test]

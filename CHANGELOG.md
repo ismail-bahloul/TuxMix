@@ -18,7 +18,18 @@
   and the shortcuts, which moved to Settings.
 - GUI: Reset Mix left the top bar for the Snapshots panel of the sidebar
   ("reset mix..."). It opens a dialog that groups the entries and says
-  what each one does; a notice after each one says Ctrl+Z undoes it.
+  what each one does; the notice after each one has an Undo button. The
+  folded sidebar has a button for it too.
+- GUI: shorter tooltips, and slightly larger, brighter small text in the
+  sidebar (empty snapshot slots, group captions).
+- GUI: Settings has three pages: General (window, startup, the CPU
+  setting that was alone on an Audio page, and a Troubleshooting section
+  with "Copy debug info" and "Open config folder"), Remote control
+  (TotalMix Remote, and now the OSC control surface, which only `--osc`
+  could start) and Shortcuts.
+- GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
+  Link, EQ for Record, optical out) are slide switches, like the other
+  settings, and the gear on the device card is larger.
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads
