@@ -7284,20 +7284,25 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     // from the tray menu and Ctrl+, too, but a window without a tray had no
     // way to them that could be seen.
     // A tool, not a fourth view: the view tabs' style made it read as one,
-    // though it opens a window. A gear and a quieter button, like the
-    // device card's own gear.
+    // though it opens a window. The gear alone, the usual sign for an
+    // app's settings; the device card uses another sign ("•••") for the
+    // card's own panel, so the two are never mistaken for one another.
     bar = bar.push(
-        iced::widget::button(
-            row![
-                text("\u{2699}").size(theme::TEXT_LG * scale),
-                text("SETTINGS").size(theme::TEXT_XS * scale),
-            ]
-            .spacing(theme::SPACE_SM * scale)
-            .align_y(iced::Alignment::Center),
+        iced::widget::tooltip(
+            iced::widget::button(text("\u{2699}").size(theme::TEXT_XL * scale).center())
+                .padding([0.0, theme::SPACE_SM * scale])
+                .style(theme::slot_button(state.show_settings))
+                .on_press(Message::ToggleSettings),
+            container(
+                text("Settings (Ctrl+,)")
+                    .size(theme::TEXT_XS * scale)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .padding(theme::SPACE_SM * scale)
+            .style(theme::panel),
+            iced::widget::tooltip::Position::Bottom,
         )
-        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-        .style(theme::slot_button(state.show_settings))
-        .on_press(Message::ToggleSettings),
+        .gap(4.0 * scale),
     );
 
     // A fixed height (`theme::TOP_BAR_H`) the sidebar's title row is

@@ -263,7 +263,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
             // The device card is folded away with the panel; its settings
             // stay one click off.
             hint(
-                button(text("\u{2699}").size(theme::TEXT_SM * scale).center())
+                button(text("\u{2022}\u{2022}\u{2022}").size(theme::TEXT_XS * scale).center())
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
@@ -509,10 +509,10 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
-                    // Large enough to read as "click here for settings":
-                    // at the caption size it was a speck in the corner.
-                    text("\u{2699}")
-                        .size(theme::TEXT_LG * scale)
+                    // "More on this card": not a gear, which is the top
+                    // bar's sign for the app's own settings.
+                    text("\u{2022}\u{2022}\u{2022}")
+                        .size(theme::TEXT_SM * scale)
                         .color(theme::TEXT_PRIMARY),
                 ]
                 .spacing(theme::SPACE_SM * scale)

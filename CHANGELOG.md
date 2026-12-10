@@ -31,7 +31,9 @@
   `docs/ui-rules.md`): one style for every action button, no readable text
   under 10 px (the section titles of Settings and the device popover, the
   strip panels' captions), the same title size for every window and
-  popover, and SETTINGS and OSC LOG no longer styled like the view tabs.
+  popover, and OSC LOG no longer styled like the view tabs. Settings is a
+  gear in the top bar; the device card's own panel opens from "•••", so
+  the two are not mistaken for one another.
 - GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
   Link, EQ for Record, optical out) are slide switches, like the other
   settings, and the gear on the device card is larger.
