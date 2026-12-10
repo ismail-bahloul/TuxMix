@@ -86,17 +86,48 @@ pub fn modal<'a>(card: Element<'a, Message>, close: Message, scale: f32) -> Elem
     )
 }
 
-/// A dialog's title and its Close button.
+/// Side of the close button at scale 1: room enough to hit at a glance.
+const CLOSE_SIZE: f32 = 28.0;
+
+/// The cross at the top right of every dialog and panel, the place
+/// everyone looks for it. Its tooltip names Esc, which closes the same
+/// thing.
+pub fn close_button<'a>(close: Message, scale: f32) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        button(
+            iced::widget::canvas(crate::widgets::close_icon::CloseIcon {
+                color: theme::TEXT_SEC,
+                scale,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .padding(0)
+        .width(Length::Fixed(CLOSE_SIZE * scale))
+        .height(Length::Fixed(CLOSE_SIZE * scale))
+        .style(theme::ghost_button)
+        .on_press(close),
+        container(
+            text("Close (Esc)")
+                .size(theme::TEXT_XS * scale)
+                .color(theme::TEXT_PRIMARY),
+        )
+        .padding(theme::SPACE_SM * scale)
+        .style(theme::panel),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(4.0 * scale)
+    .into()
+}
+
+/// A dialog's title and its close cross.
 pub fn dialog_header(title: &str, close: Message, scale: f32) -> Element<'_, Message> {
     row![
         text(title)
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_LG * scale),
         Space::new().width(Length::Fill),
-        button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(close),
+        close_button(close, scale),
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(Alignment::Center)

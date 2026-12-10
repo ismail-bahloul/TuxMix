@@ -37,6 +37,10 @@
 - GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
   Link, EQ for Record, optical out) are slide switches, like the other
   settings, and the gear on the device card is larger.
+- GUI: windows and popovers close with a cross at the top right (its
+  tooltip names Esc) instead of a Close button, and on the folded sidebar
+  the device's status dot is the button that opens the device settings,
+  its tooltip saying what the colour means.
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads

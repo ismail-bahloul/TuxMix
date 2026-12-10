@@ -5909,10 +5909,7 @@ fn osc_log_panel(state: &TuxMix) -> Element<'_, Message> {
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::action_button)
             .on_press(Message::ClearOscLog),
-        iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleOscLog),
+        crate::settings::close_button(Message::ToggleOscLog, scale),
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(iced::Alignment::Center);
@@ -6004,10 +6001,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_LG * scale),
         iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleDevicePanel),
+        crate::settings::close_button(Message::ToggleDevicePanel, scale),
     ]
     .align_y(iced::Alignment::Center);
 
@@ -6751,10 +6745,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_LG * scale),
         iced::widget::Space::new().width(Length::Fill),
-        button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleChannelLayout),
+        crate::settings::close_button(Message::ToggleChannelLayout, scale),
     ]
     .align_y(iced::Alignment::Center)
     .padding(iced::Padding {

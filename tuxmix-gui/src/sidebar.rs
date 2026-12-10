@@ -255,21 +255,26 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
     // the tab is centered so it doesn't move height between states.
     if !state.sidebar_open {
         // The rail keeps the device's status dot under the toggle, so a
-        // card that drops out is still visible with the panel folded.
-        let (status_color, _) = device_state(state);
+        // card that drops out is still visible with the panel folded. The
+        // dot is the folded device card: a click on it opens the device
+        // settings, and its tooltip says what the colour means. A separate
+        // "•••" under it read as a menu of the rail, not of the card.
+        let (status_color, status_label) = device_state(state);
         let rail = column![
             panel_toggle(false, scale),
-            text("●").size(theme::TEXT_XS * scale).color(status_color),
-            // The device card is folded away with the panel; its settings
-            // stay one click off.
             hint(
-                button(text("\u{2022}\u{2022}\u{2022}").size(theme::TEXT_XS * scale).center())
+                button(
+                    text("\u{25CF}")
+                        .size(theme::TEXT_SM * scale)
+                        .color(status_color)
+                        .center()
+                )
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
-                    .style(theme::ghost_button)
+                    .style(theme::slot_button(state.show_device_panel))
                     .on_press(Message::ToggleDevicePanel),
-                "Device settings",
+                format!("{status_label}: device settings"),
                 scale,
             ),
             // Reset Mix lives in the Snapshots panel, folded away with
@@ -687,7 +692,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 /// toggle's.
 fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     scale: f32,
 ) -> Element<'a, Message> {
     iced::widget::tooltip(
