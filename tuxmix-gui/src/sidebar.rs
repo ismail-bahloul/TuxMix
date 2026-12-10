@@ -510,9 +510,11 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
+                    // Large enough to read as "click here for settings":
+                    // at the caption size it was a speck in the corner.
                     text("\u{2699}")
-                        .size(theme::TEXT_SM * scale)
-                        .color(theme::TEXT_SEC),
+                        .size(theme::TEXT_MD * 1.2 * scale)
+                        .color(theme::TEXT_PRIMARY),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center),
@@ -1087,22 +1089,27 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         Message::SnapshotClicked,
         scale,
     ));
+    body = body.push(store_row(
+        "Mix",
+        state.active_snapshot,
+        Message::SnapshotStore,
+        scale,
+    ));
     // TotalMix's Options > Reset Mix lives beside the stored mixes: both
-    // replace the mix in one click, and both are undone with Ctrl+Z.
+    // replace the mix in one click, and both are undone with Ctrl+Z. A
+    // boxed button, like the Groups panel's "edit" and "clear": as flat
+    // grey text beside "select a slot to store" it read as one more hint.
     body = body.push(
-        row![
-            button(text("reset mix\u{2026}").size(theme::TEXT_XS * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                .style(theme::ghost_button)
-                .on_press(Message::ToggleResetMix),
-            store_row(
-                "Mix",
-                state.active_snapshot,
-                Message::SnapshotStore,
-                scale,
-            ),
-        ]
-        .align_y(iced::Alignment::Center),
+        button(
+            text("reset mix\u{2026}")
+                .size(theme::TEXT_XS * scale)
+                .width(Length::Fill)
+                .center(),
+        )
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .width(Length::Fill)
+            .style(theme::toggle_button(false, theme::ACCENT))
+            .on_press(Message::ToggleResetMix),
     );
 
     column![header, body]

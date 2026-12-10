@@ -22,6 +22,9 @@
   folded sidebar has a button for it too.
 - GUI: shorter tooltips, and slightly larger, brighter small text in the
   sidebar (empty snapshot slots, group captions).
+- GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
+  Link, EQ for Record, optical out) are slide switches, like the other
+  settings, and the gear on the device card is larger.
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads

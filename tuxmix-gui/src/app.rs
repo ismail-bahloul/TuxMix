@@ -6081,22 +6081,23 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                 Message::OpticalOutFormatChanged,
             ),
         ];
-        let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
-        for pair in flags.chunks(2) {
-            let mut line = row![].spacing(theme::SPACE_SM * scale);
-            for &(label, active, on_toggle) in pair {
-                line = line.push(
-                    iced::widget::button(text(label).size(theme::TEXT_XS * scale).center())
-                        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                        .width(Length::Fill)
-                        .style(theme::toggle_button(active, theme::ACCENT))
-                        .on_press(on_toggle(!active)),
-                );
-            }
-            if pair.len() == 1 {
-                line = line.push(iced::widget::Space::new().width(Length::Fill));
-            }
-            grid = grid.push(line);
+        // Settings that stay on, so slide switches, as in the Settings
+        // window, rather than buttons that read like actions.
+        let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_MD * scale);
+        for &(label, active, on_toggle) in &flags {
+            grid = grid.push(
+                row![
+                    text(label)
+                        .color(theme::TEXT_PRIMARY)
+                        .size(theme::TEXT_XS * scale)
+                        .width(Length::Fill),
+                    iced::widget::toggler(active)
+                        .size(theme::SWITCH_H * 1.5 * scale)
+                        .style(theme::switch)
+                        .on_toggle(on_toggle),
+                ]
+                .align_y(iced::Alignment::Center),
+            );
         }
         body = body.push(output);
         // TotalMix's Mixer Settings for the Control Room's Ext. Input and
