@@ -9,8 +9,8 @@
 //! Quick view it landed below the fold and on the Mixer view it came after
 //! every strip row.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, text, Space};
-use iced::{Alignment, Background, Color, Element, Length};
+use iced::widget::{button, column, container, row, text};
+use iced::{Alignment, Element, Length};
 
 use tuxmix_core::RmeDevice;
 
@@ -21,72 +21,17 @@ use crate::theme;
 /// carries as its homepage, and the one the AUR package points at.
 pub const REPO_URL: &str = "https://github.com/ismail-bahloul/TuxMix";
 
-/// The card's width cap at `ui_scale == 1.0`: wide enough for the repo URL
-/// on one line, narrow enough to read as a dialog, and capped rather than
-/// fixed so a narrow window shrinks it instead of clipping it.
-const CARD_W: f32 = 420.0;
+/// Where bugs and requests go.
+pub const ISSUES_URL: &str = "https://github.com/ismail-bahloul/TuxMix/issues";
 
-fn header(scale: f32) -> Element<'static, Message> {
-    row![
-        text("About")
-            .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
-        Space::new().width(Length::Fill),
-        // Same title/Close pair as the device popover (`app::device_panel`).
-        button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleAbout),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(Alignment::Center)
-    .into()
-}
+/// The card's width cap at `ui_scale == 1.0`, capped rather than fixed so
+/// a narrow window shrinks it instead of clipping it. The list of shortcuts
+/// that made it tall moved to the Settings window (its Shortcuts page), one
+/// button away.
+const CARD_W: f32 = 400.0;
 
-/// Every gesture and key the app answers to, in one place: most of them
-/// (double-clicks, Ctrl/Shift-clicks, the Matrix drags) are otherwise only
-/// discoverable by accident or by a tooltip you have to hover first.
-const SHORTCUTS: [(&str, &str); 12] = [
-    ("Tab", "Next view (Quick, Mixer, Matrix)"),
-    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-    ("Ctrl + / Ctrl - / Ctrl 0", "Zoom in / out / reset (also Ctrl+wheel)"),
-    ("Ctrl ,", "TuxMix settings (tray, autostart)"),
-    ("F11", "Full screen"),
-    ("Esc", "Close a dialog, cancel an edit"),
-    ("Ctrl / Shift + click", "Select strips; their faders move together"),
-    ("Double-click a name", "Rename the strip"),
-    ("Double-click a dB value", "Type a level"),
-    ("Double-click a fader", "Reset it"),
-    ("Double-click a strip", "Collapse / expand it"),
-    ("Shift + drag", "Fine adjustment"),
-];
-
-fn shortcuts(scale: f32) -> Element<'static, Message> {
-    let mut list = column![text("SHORTCUTS")
-        .color(theme::TEXT_SEC)
-        .size(theme::TEXT_MICRO * scale)]
-    .spacing(theme::SPACE_SM * scale);
-    for (keys, action) in SHORTCUTS {
-        list = list.push(
-            row![
-                text(keys)
-                    .color(theme::TEXT_PRIMARY)
-                    .size(theme::TEXT_XS * scale)
-                    .width(Length::Fixed(150.0 * scale)),
-                text(action)
-                    .color(theme::TEXT_SEC)
-                    .size(theme::TEXT_XS * scale),
-            ]
-            .spacing(theme::SPACE_MD * scale),
-        );
-    }
-    list.into()
-}
-
-/// The whole overlay: a dimming scrim that closes on click and blocks the
-/// window behind it, with the card centered on it. The card is `opaque`,
-/// so a click inside it (its padding included) is captured before the
-/// scrim's `mouse_area` and never closes the dialog under the cursor.
+/// The whole overlay: the card on a dimming scrim that closes it on a
+/// click outside (see `settings::modal`).
 pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
 
@@ -134,14 +79,6 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
         text(device)
             .color(theme::TEXT_SEC)
             .size(theme::TEXT_XS * scale),
-        button(
-            text(REPO_URL)
-                .color(theme::ACCENT)
-                .size(theme::TEXT_XS * scale)
-        )
-        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-        .style(theme::plain_button)
-        .on_press(Message::OpenRepoUrl),
     ]
     .spacing(theme::SPACE_SM * scale);
 
@@ -165,40 +102,37 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
         None => identity.into(),
     };
 
-    let card = opaque(
-        container(
-            column![header(scale), identity_row, shortcuts(scale)]
-                .spacing(theme::SPACE_LG * scale)
-                .width(Length::Fill),
-        )
-        .style(theme::dialog)
-        .padding(theme::SPACE_XL * scale)
-        .width(Length::Fill)
-        .max_width(CARD_W * scale),
-    );
+    // Three buttons of one width rather than a raw URL in accent text.
+    let link = |label: &'static str, message: Message| {
+        button(text(label).size(theme::TEXT_XS * scale).center())
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .width(Length::Fill)
+            .style(theme::plain_button)
+            .on_press(message)
+    };
+    let links = row![
+        link("Source code", Message::OpenUrl(REPO_URL)),
+        link("Report a problem", Message::OpenUrl(ISSUES_URL)),
+        link("Keyboard shortcuts", Message::ShowShortcuts),
+    ]
+    .spacing(theme::SPACE_SM * scale);
 
-    // The scrim is the invisible half of the modal: dim the window, catch
-    // the click that closes the dialog, and keep every event from reaching
-    // the window underneath. It wraps the card rather than sitting under
-    // it in a `stack`: there, the full-window container on top made iced
-    // levitate the cursor for the scrim below, so clicking outside the
-    // card never closed anything. The card is `opaque`, so its own clicks
-    // are captured before `mouse_area` sees them.
-    opaque(
-        mouse_area(
-            container(card)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_theme: &iced::Theme| container::Style {
-                    background: Some(Background::Color(Color {
-                        a: 0.55,
-                        ..Color::BLACK
-                    })),
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(Message::ToggleAbout),
+    let card = container(
+        column![
+            crate::settings::dialog_header("About", Message::ToggleAbout, scale),
+            identity_row,
+            links,
+            text("Free software under the GPL 3.0. Not affiliated with RME.")
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_MICRO * scale),
+        ]
+        .spacing(theme::SPACE_XL * scale)
+        .width(Length::Fill),
     )
+    .style(theme::dialog)
+    .padding(theme::SPACE_XL * scale)
+    .width(Length::Fill)
+    .max_width(CARD_W * scale);
+
+    crate::settings::modal(card.into(), Message::ToggleAbout, scale)
 }

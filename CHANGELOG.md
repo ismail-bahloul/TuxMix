@@ -9,6 +9,17 @@
 - GUI: a SETTINGS button in the top bar opens the TuxMix settings, which
   were only reachable from the tray menu or Ctrl+, (#151).
 
+### Changed
+- GUI: Settings is a window of its own instead of a popover, with
+  categories (General, Audio, TotalMix Remote, Shortcuts) and a switch per
+  setting with a line on what it does. The zoom and the list of shortcuts
+  are in it too.
+- GUI: About is shorter: buttons for the source code, reporting a problem
+  and the shortcuts, which moved to Settings.
+- GUI: Reset Mix left the top bar for the Snapshots panel of the sidebar
+  ("reset mix..."). It opens a dialog that groups the entries and says
+  what each one does; a notice after each one says Ctrl+Z undoes it.
+
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads
   late) now gets the icon: TuxMix waits for it instead of deciding there is
