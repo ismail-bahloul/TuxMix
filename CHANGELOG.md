@@ -1,45 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.3.18 (2026-12-10)
 
 ### Added
 - GUI: the Mixer comes back as it was left. The Mixer Layout last picked
   stays lit across launches, and folded strips stay folded (hidden
   strips already did).
-- GUI: a SETTINGS button in the top bar opens the TuxMix settings, which
-  were only reachable from the tray menu or Ctrl+, (#151).
+- GUI: a gear in the top bar opens the TuxMix settings, which were only
+  reachable from the tray menu or Ctrl+, (#151).
+- GUI: the OSC control surface can be turned on in Settings (it needed
+  `--osc`), and Settings has a Troubleshooting section with "Copy debug
+  info" (versions, card, backend, desktop, ready to paste in a bug
+  report) and "Open config folder".
 
 ### Changed
-- GUI: Settings is a window of its own instead of a popover, with
-  categories (General, Audio, TotalMix Remote, Shortcuts) and a switch per
-  setting with a line on what it does. The zoom and the list of shortcuts
-  are in it too.
+- GUI: Settings is a window of its own instead of a popover, with three
+  pages: General (window, zoom, startup, CPU, troubleshooting), Remote
+  control (TotalMix Remote and OSC) and Shortcuts. Each setting is a
+  switch with a line on what it does.
 - GUI: About is shorter: buttons for the source code, reporting a problem
   and the shortcuts, which moved to Settings.
 - GUI: Reset Mix left the top bar for the Snapshots panel of the sidebar
   ("reset mix..."). It opens a dialog that groups the entries and says
   what each one does; the notice after each one has an Undo button. The
   folded sidebar has a button for it too.
-- GUI: shorter tooltips, and slightly larger, brighter small text in the
-  sidebar (empty snapshot slots, group captions).
-- GUI: Settings has three pages: General (window, startup, the CPU
-  setting that was alone on an Audio page, and a Troubleshooting section
-  with "Copy debug info" and "Open config folder"), Remote control
-  (TotalMix Remote, and now the OSC control surface, which only `--osc`
-  could start) and Shortcuts.
 - GUI: one set of rules across the app (written down in
   `docs/ui-rules.md`): one style for every action button, no readable text
-  under 10 px (the section titles of Settings and the device popover, the
-  strip panels' captions), the same title size for every window and
-  popover, and OSC LOG no longer styled like the view tabs. Settings is a
-  gear in the top bar; the device card and the folded sidebar show a
-  sliders sign for the device's settings (its knobs move while the panel
-  is open), so the two are not mistaken for one another.
-- GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
-  Link, EQ for Record, optical out) are slide switches, like the other
-  settings, and the gear on the device card is larger.
-- GUI: windows and popovers close with a cross at the top right (its
-  tooltip names Esc) instead of a Close button.
+  under 10 px, the same header for every window and popover (a title and
+  a close cross whose tooltip names Esc), and OSC LOG no longer styled
+  like the view tabs.
+- GUI: the device card and the folded sidebar show a sliders sign for the
+  device's settings (its knobs move while the panel is open), so it is
+  not mistaken for the gear of the app's settings. The Global switches of
+  the device popover (MS Proc, AN 1>2, Input Link, EQ for Record, optical
+  out) are slide switches, like the other settings.
+- GUI: shorter tooltips, and slightly larger, brighter small text in the
+  sidebar (empty snapshot slots, group captions).
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads
