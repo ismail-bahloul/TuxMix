@@ -22,6 +22,7 @@ mod osc;
 mod prefs;
 mod remote;
 mod scenes;
+mod settings;
 mod sidebar;
 mod theme;
 mod tray;

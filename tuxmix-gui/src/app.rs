@@ -575,6 +575,7 @@ pub enum ResetMix {
     TotalReset,
 }
 
+#[cfg(test)]
 pub const RESET_MIX: [ResetMix; 9] = [
     ResetMix::StraightPlayback,
     ResetMix::ClearSubmixes,
@@ -1518,11 +1519,17 @@ pub enum Message {
     /// The no-device screen's "Try the demo" / the demo banner's "Back":
     /// shows or leaves the simulation (see `NoDevice`).
     SetDemo(bool),
-    /// The TuxMix settings popover (the app's own, not the device's).
+    /// The Settings window (the app's own settings, not the device's).
     ToggleSettings,
-    /// Opens the repository in the desktop's browser, from the About
-    /// drawer's own link.
-    OpenRepoUrl,
+    /// Shows one category of the Settings window.
+    SettingsPage(crate::settings::SettingsPage),
+    /// About's "Keyboard shortcuts": the Settings window on its Shortcuts
+    /// page, About closed.
+    ShowShortcuts,
+    /// The Reset Mix dialog (see `settings::reset_mix_modal`).
+    ToggleResetMix,
+    /// Opens a link in the desktop's browser, from the About dialog.
+    OpenUrl(&'static str),
     ClockSourceSelected(String),
     SampleRateSelected(u32),
 
@@ -1946,6 +1953,9 @@ pub struct TuxMix {
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
     pub show_settings: bool,
+    /// The Settings window's category, kept while it is closed.
+    pub settings_page: crate::settings::SettingsPage,
+    pub show_reset_mix: bool,
     /// Whether the device this handle was opened on is still there, as of
     /// the last `Message::Tick` probe (`RmeDevice::is_connected`): the
     /// handle keeps answering for a card that is long gone, so the chip
@@ -2405,6 +2415,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         show_device_panel: false,
         show_about: false,
         show_settings: false,
+        settings_page: crate::settings::SettingsPage::default(),
+        show_reset_mix: false,
         backend,
         explicit_mock: mock,
         no_device,
@@ -3483,7 +3495,10 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleDevicePanel
             | Message::ToggleAbout
             | Message::ToggleSettings
-            | Message::OpenRepoUrl
+            | Message::SettingsPage(_)
+            | Message::ShowShortcuts
+            | Message::ToggleResetMix
+            | Message::OpenUrl(_)
             | Message::Undo
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
@@ -4017,12 +4032,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             // Topmost thing first: the modal outranks an in-place edit.
             if state.show_about {
                 state.show_about = false;
+            } else if state.show_reset_mix {
+                state.show_reset_mix = false;
+            } else if state.show_settings {
+                state.show_settings = false;
             } else if state.strip_menu.is_some() {
                 state.strip_menu = None;
             } else if state.show_device_panel {
                 state.show_device_panel = false;
-            } else if state.show_settings {
-                state.show_settings = false;
             } else if state.show_channel_layout {
                 state.show_channel_layout = false;
             } else if route_popover_open(state) {
@@ -4610,6 +4627,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.show_device_panel = false;
         }
         Message::ToggleAbout => state.show_about = !state.show_about,
+        Message::SettingsPage(page) => state.settings_page = page,
+        Message::ShowShortcuts => {
+            state.show_about = false;
+            state.show_settings = true;
+            state.show_device_panel = false;
+            state.settings_page = crate::settings::SettingsPage::Shortcuts;
+        }
+        Message::ToggleResetMix => state.show_reset_mix = !state.show_reset_mix,
         Message::SetDemo(on) => {
             if state.no_device.is_some() {
                 state.no_device = Some(if on {
@@ -4619,17 +4644,17 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
         }
-        Message::OpenRepoUrl => {
+        Message::OpenUrl(url) => {
             // Fire and forget: the browser is not our child process, and a
             // minimal session may have no `xdg-open` to hand it to at all.
             if let Err(e) = std::process::Command::new("xdg-open")
-                .arg(about::REPO_URL)
+                .arg(url)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
             {
-                log::warn!("Could not open {}: {e}", about::REPO_URL);
+                log::warn!("Could not open {url}: {e}");
             }
         }
         Message::ClockSourceSelected(source) => {
@@ -4809,7 +4834,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.matrix_hover = None;
             }
         }
-        Message::ResetMix(kind) => apply_reset_mix(state, kind),
+        Message::ResetMix(kind) => {
+            state.show_reset_mix = false;
+            apply_reset_mix(state, kind);
+        }
         Message::StoreRecall => {
             state.main_recall = main_pair(state)
                 .and_then(|pair| state.device.outputs().get(pair * 2))
@@ -5212,7 +5240,9 @@ fn apply_reset_mix(state: &mut TuxMix, kind: ResetMix) {
         }
     };
     match result {
-        Ok(()) => state.notice = Some((format!("Reset Mix: {kind}"), Instant::now())),
+        Ok(()) => {
+            state.notice = Some((format!("{kind}: done. Ctrl+Z undoes it."), Instant::now()))
+        }
         Err(e) => fail(state, "reset_mix", &e),
     }
 }
@@ -5544,8 +5574,14 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
             Some((text, _)) => notice_toast(text, state.ui_scale),
             None => iced::widget::Space::new().into(),
         },
-        layer(state.show_settings, || settings_panel(state)),
         layer(state.show_channel_layout, || channel_layout_panel(state)),
+        // The Settings window and the Reset Mix dialog are modals, above
+        // the docked panels; About can open from Settings, so it is above
+        // both.
+        layer(state.show_settings, || crate::settings::settings_modal(state)),
+        layer(state.show_reset_mix, || {
+            crate::settings::reset_mix_modal(state)
+        }),
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
         // `about::about_modal`).
@@ -6263,121 +6299,6 @@ fn notice_toast(message: &str, scale: f32) -> Element<'_, Message> {
     .into()
 }
 
-/// The app's own settings (as opposed to the device's): how TuxMix behaves
-/// around its window, not what the card does.
-fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let header = row![
-        text("TuxMix settings")
-            .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
-        iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleSettings),
-    ]
-    .align_y(iced::Alignment::Center);
-    let section = row![
-        text("BACKGROUND")
-            .color(theme::TEXT_SEC)
-            .size(theme::TEXT_MICRO * scale),
-        iced::widget::rule::horizontal(1),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Center);
-    let toggle = |label: &'static str, active: bool, message: Message| {
-        iced::widget::button(text(label).size(theme::TEXT_XS * scale).center())
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            .style(theme::toggle_button(active, theme::ACCENT))
-            .on_press(message)
-    };
-    let mut background = column![section].spacing(theme::SPACE_SM * scale);
-    if state.tray_active {
-        background = background.push(toggle(
-            "Keep running in the tray when closed",
-            state.keep_in_tray,
-            Message::SetKeepInTray(!state.keep_in_tray),
-        ));
-    } else {
-        background = background.push(
-            text("No system tray found: closing the window quits.")
-                .color(theme::TEXT_SEC)
-                .size(theme::TEXT_XS * scale),
-        );
-    }
-    background = background.push(toggle(
-        "Start with the session, hidden in the tray",
-        state.autostart,
-        Message::SetAutostart(!state.autostart),
-    ));
-    let mut body = column![header, background]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fill);
-    let mut remote = column![row![
-        text("TOTALMIX REMOTE")
-            .color(theme::TEXT_SEC)
-            .size(theme::TEXT_MICRO * scale),
-        iced::widget::rule::horizontal(1),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Center)]
-    .spacing(theme::SPACE_SM * scale);
-    remote = remote.push(toggle(
-        "Let TotalMix Remote control this mixer",
-        state.remote_enabled,
-        Message::SetRemoteServer(!state.remote_enabled),
-    ));
-    let port = tuxmix_remote::DEFAULT_PORT;
-    let note = match (&state.remote, &state.remote_error) {
-        (_, Some(e)) => format!("Could not open port {port}: {e}."),
-        (Some(server), _) => match server.live_clients() {
-            0 => format!(
-                "Listening on port {port}, as \"{}\".",
-                crate::remote::device_name(state.device.model_name())
-            ),
-            1 => "1 client connected.".to_string(),
-            n => format!("{n} clients connected."),
-        },
-        (None, None) => format!("Off. Any computer on the network can connect on port {port}."),
-    };
-    remote = remote.push(
-        text(note)
-            .color(theme::TEXT_SEC)
-            .size(theme::TEXT_XS * scale),
-    );
-    // Only the kernel driver path knows when the card plays.
-    if state.device.rate_follows_sound_server() {
-        let mut audio = column![row![
-            text("AUDIO")
-                .color(theme::TEXT_SEC)
-                .size(theme::TEXT_MICRO * scale),
-            iced::widget::rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)]
-        .spacing(theme::SPACE_SM * scale);
-        audio = audio.push(toggle(
-            "Keep the CPUs awake while the card plays",
-            state.keep_cpu_awake,
-            Message::SetKeepCpuAwake(!state.keep_cpu_awake),
-        ));
-        let note = match &state.cpu_awake_error {
-            Some(e) => format!("Not allowed: {e}. The udev rule shipped with TuxMix grants it."),
-            None => "Fewer dropouts at small buffers, more power use.".to_string(),
-        };
-        audio = audio.push(
-            text(note)
-                .color(theme::TEXT_SEC)
-                .size(theme::TEXT_XS * scale),
-        );
-        body = body.push(audio);
-    }
-    body = body.push(remote);
-    popover(state, body.into(), Message::ToggleSettings, POPOVER_W)
-
-}
 
 /// A strip's colour tag, if the user gave it one.
 fn strip_tag_color(state: &TuxMix, cid: ChannelId) -> Option<Color> {
@@ -7211,19 +7132,9 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         .style(theme::ghost_button)
         .on_press(Message::ToggleAbout);
 
-    // TotalMix's Options > Reset Mix, beside the view tabs: a menu that
-    // never keeps a selection, so each entry can be chosen again.
-    let reset_mix = pick_list(RESET_MIX.to_vec(), None::<ResetMix>, Message::ResetMix)
-        .placeholder("RESET MIX")
-        .style(theme::pick_list)
-        .menu_style(theme::menu)
-        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-        .text_size(theme::TEXT_MD * scale);
-
     let mut bar = row![
         brand,
         tab_toggle,
-        reset_mix,
         // Everything right of here is the tool side of the bar: the
         // flexible space sits in the middle, so the session chip stays
         // against the right edge instead of floating at whatever width it
@@ -12026,14 +11937,67 @@ mod tests {
     fn about_modal_messages_are_not_undoable() {
         // Both are pure UI, so neither may push an undo step. Checked through
         // the predicate rather than by dispatching, because dispatching
-        // `OpenRepoUrl` would launch the machine's browser.
+        // `OpenUrl` would launch the machine's browser.
         assert!(!is_undoable(&Message::ToggleAbout));
-        assert!(!is_undoable(&Message::OpenRepoUrl));
+        assert!(!is_undoable(&Message::OpenUrl(crate::about::REPO_URL)));
 
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::ToggleAbout);
         assert!(state.show_about);
         assert!(state.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn settings_window_keeps_its_page_and_escape_closes_it() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleSettings);
+        assert!(state.show_settings);
+        let _ = update(
+            &mut state,
+            Message::SettingsPage(crate::settings::SettingsPage::Remote),
+        );
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.show_settings);
+        // Opened again, it is where it was left.
+        let _ = update(&mut state, Message::ToggleSettings);
+        assert_eq!(state.settings_page, crate::settings::SettingsPage::Remote);
+        assert!(state.undo_stack.is_empty());
+        assert!(!is_undoable(&Message::SettingsPage(
+            crate::settings::SettingsPage::General
+        )));
+    }
+
+    #[test]
+    fn about_shortcuts_open_the_settings_shortcuts_page() {
+        let mut state = new(true, None, None);
+        state.show_about = true;
+        let _ = update(&mut state, Message::ShowShortcuts);
+        assert!(!state.show_about);
+        assert!(state.show_settings);
+        assert_eq!(state.settings_page, crate::settings::SettingsPage::Shortcuts);
+    }
+
+    #[test]
+    fn a_reset_mix_entry_closes_its_dialog_and_says_how_to_undo() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleResetMix);
+        assert!(state.show_reset_mix);
+        assert!(!is_undoable(&Message::ToggleResetMix));
+        let _ = update(&mut state, Message::ResetMix(ResetMix::AllStereo));
+        assert!(!state.show_reset_mix);
+        let (notice, _) = state.notice.clone().expect("a notice");
+        assert!(notice.contains("Ctrl+Z"), "{notice}");
+        assert_eq!(state.undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn escape_closes_the_reset_dialog_before_settings() {
+        let mut state = new(true, None, None);
+        state.show_settings = true;
+        state.show_reset_mix = true;
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.show_reset_mix);
+        assert!(state.show_settings);
     }
 
     #[test]

@@ -1075,12 +1075,23 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         Message::SnapshotClicked,
         scale,
     ));
-    body = body.push(store_row(
-        "Mix",
-        state.active_snapshot,
-        Message::SnapshotStore,
-        scale,
-    ));
+    // TotalMix's Options > Reset Mix lives beside the stored mixes: both
+    // replace the mix in one click, and both are undone with Ctrl+Z.
+    body = body.push(
+        row![
+            button(text("reset mix\u{2026}").size(theme::TEXT_XS * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+                .style(theme::ghost_button)
+                .on_press(Message::ToggleResetMix),
+            store_row(
+                "Mix",
+                state.active_snapshot,
+                Message::SnapshotStore,
+                scale,
+            ),
+        ]
+        .align_y(iced::Alignment::Center),
+    );
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
