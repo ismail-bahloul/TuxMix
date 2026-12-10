@@ -10,6 +10,7 @@ pub mod fader;
 pub mod fx_slider;
 pub mod knob;
 pub mod panel_icon;
+pub mod sliders_icon;
 pub mod source_icon;
 pub mod splitter;
 pub mod strip;

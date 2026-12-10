@@ -32,7 +32,8 @@ Settings gear) or a drawer (OSC LOG) is a tool, not a view.
 
 Icons alone are kept for the few signs everyone reads without a word: the
 gear (TuxMix's settings), the cross (close), the sidebar toggle, and the
-device's status dot on the folded rail, which opens the device popover.
+sliders of the device card and the folded rail (the device's settings,
+their knobs moved over while the device popover is open).
 Each one has a tooltip. A button that does something says it in words.
 
 ## 3. Text sizes

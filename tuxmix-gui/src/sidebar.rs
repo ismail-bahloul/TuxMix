@@ -255,26 +255,21 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
     // the tab is centered so it doesn't move height between states.
     if !state.sidebar_open {
         // The rail keeps the device's status dot under the toggle, so a
-        // card that drops out is still visible with the panel folded. The
-        // dot is the folded device card: a click on it opens the device
-        // settings, and its tooltip says what the colour means. A separate
-        // "•••" under it read as a menu of the rail, not of the card.
-        let (status_color, status_label) = device_state(state);
+        // card that drops out is still visible with the panel folded.
+        let (status_color, _) = device_state(state);
         let rail = column![
             panel_toggle(false, scale),
+            text("\u{25CF}").size(theme::TEXT_XS * scale).color(status_color),
+            // The device card is folded away with the panel; its settings
+            // stay one click off, behind the card's own sign.
             hint(
-                button(
-                    text("\u{25CF}")
-                        .size(theme::TEXT_SM * scale)
-                        .color(status_color)
-                        .center()
-                )
+                button(sliders_icon(state.show_device_panel, scale))
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
                     .style(theme::slot_button(state.show_device_panel))
                     .on_press(Message::ToggleDevicePanel),
-                format!("{status_label}: device settings"),
+                "Device settings",
                 scale,
             ),
             // Reset Mix lives in the Snapshots panel, folded away with
@@ -514,11 +509,11 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
-                    // "More on this card": not a gear, which is the top
+                    // The card's settings: not a gear, which is the top
                     // bar's sign for the app's own settings.
-                    text("\u{2022}\u{2022}\u{2022}")
-                        .size(theme::TEXT_SM * scale)
-                        .color(theme::TEXT_PRIMARY),
+                    container(sliders_icon(state.show_device_panel, scale))
+                        .width(Length::Fixed(TOGGLE_W * scale))
+                        .height(Length::Fixed(theme::TEXT_MD * 1.4 * scale)),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center),
@@ -690,6 +685,19 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 
 /// A short tooltip under a sidebar control, in the same chip as the panel
 /// toggle's.
+/// The device's settings sign (`widgets::sliders_icon`), on the card and
+/// on the folded rail; its knobs move while the device popover is open.
+fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
+    iced::widget::canvas(crate::widgets::sliders_icon::SlidersIcon {
+        color: theme::TEXT_PRIMARY,
+        open,
+        scale,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
 fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
     label: impl iced::widget::text::IntoFragment<'a>,
