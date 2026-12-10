@@ -140,6 +140,8 @@ pub const TEXT_SM: f32 = 11.0;
 /// sidebar's dense 210px column — dropped back down to this tier).
 pub const TEXT_MD: f32 = 13.0;
 /// The "TuxMix" wordmark.
+/// Titles of windows and popovers, and the device card's gear.
+pub const TEXT_LG: f32 = 16.0;
 pub const TEXT_XL: f32 = 22.0;
 
 /// Adaptive UI scale — recomputed on every window resize (see
@@ -441,6 +443,13 @@ const PRESS_DARKEN: f32 = 0.30;
 const LIT_TINT: f32 = 0.2;
 const LIT_HOVER: f32 = 0.08;
 
+/// A button that does something once (clear, reset mix, copy, undo): the
+/// dark outlined box of a toggle that never lights, the same everywhere,
+/// so an action never looks like a setting or a lit mixer button.
+pub fn action_button(theme: &iced::Theme, status: button::Status) -> button::Style {
+    toggle_button(false, ACCENT)(theme, status)
+}
+
 pub fn toggle_button(
     active: bool,
     active_color: Color,
@@ -680,50 +689,6 @@ pub fn tab_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> butt
     }
 }
 
-/// One cell of a 2-way segmented switch (`sidebar::segmented_row`).
-///
-/// The option the switch currently points at gets a raised graphite fill
-/// (`ACCENT_DIM` plus a `FADER` border), not `toggle_button`'s
-/// full-strength `ACCENT` plus glow: a switch resting on one of its sides
-/// must not look as "engaged" as a channel that really is muted, or
-/// neither state carries meaning. Only what is actually *on* takes a
-/// state color (the mute azure, solo amber, a group link's white) while
-/// switch positions stay in the graphite family.
-///
-/// A fixed pair (`routing: submix`) renders as `segment_button(true)` with
-/// no `on_press` on either side and is still drawn lit, unlike
-/// `toggle_button`'s disabled look, which stays flat regardless of state.
-pub fn segment_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let pressed = matches!(status, button::Status::Pressed);
-
-        let background = if active {
-            SURFACE_HI
-        } else if hovered {
-            SURFACE
-        } else {
-            BG_DEEP
-        };
-        let border_color = if active || hovered { FADER } else { BORDER };
-
-        button::Style {
-            background: Some(Background::Color(if pressed {
-                blend(background, Color::BLACK, PRESS_DARKEN)
-            } else {
-                background
-            })),
-            text_color: if active { TEXT_PRIMARY } else { TEXT_SEC },
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: RADIUS_SM.into(),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
-    }
-}
 
 /// The shared track of a joined 2-way switch (`sidebar::segmented_row`):
 /// one recessed rounded body that both cells sit inside, so the pair
@@ -743,8 +708,8 @@ pub fn segment_track(_theme: &iced::Theme) -> container::Style {
 
 /// One cell inside a `segment_track`: the lit side is a raised graphite
 /// thumb, the other is bare text on the track that only gains a fill
-/// under the cursor. Same semantics as `segment_button` (a position, not
-/// an "on" state), minus the per-cell outline the track now provides.
+/// under the cursor: a position, not an "on" state, so it never takes the
+/// full-strength `ACCENT` of a `toggle_button`.
 pub fn segment_cell(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -781,24 +746,6 @@ pub fn segment_cell(active: bool) -> impl Fn(&iced::Theme, button::Status) -> bu
     }
 }
 
-pub fn plain_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Pressed => blend(SURFACE_HI, Color::BLACK, PRESS_DARKEN),
-        button::Status::Hovered => SURFACE_HI,
-        _ => SURFACE,
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: TEXT_PRIMARY,
-        border: Border {
-            color: BORDER,
-            width: 1.0,
-            radius: RADIUS_SM.into(),
-        },
-        shadow: Shadow::default(),
-        snap: false,
-    }
-}
 
 /// A collapsible section header (`sidebar::panel_header`): no fill at all,
 /// even under the cursor, since a hover box around a whole header row

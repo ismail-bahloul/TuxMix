@@ -27,6 +27,11 @@
   with "Copy debug info" and "Open config folder"), Remote control
   (TotalMix Remote, and now the OSC control surface, which only `--osc`
   could start) and Shortcuts.
+- GUI: one set of rules across the app (written down in
+  `docs/ui-rules.md`): one style for every action button, no readable text
+  under 10 px (the section titles of Settings and the device popover, the
+  strip panels' captions), the same title size for every window and
+  popover, and SETTINGS and OSC LOG no longer styled like the view tabs.
 - GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
   Link, EQ for Record, optical out) are slide switches, like the other
   settings, and the gear on the device card is larger.

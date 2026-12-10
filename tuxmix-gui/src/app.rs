@@ -5777,7 +5777,7 @@ fn no_device_screen(state: &TuxMix) -> Element<'_, Message> {
 
     let mut checks = column![text("CHECK THAT")
         .color(theme::TEXT_SEC)
-        .size(theme::TEXT_MICRO * scale)]
+        .size(theme::TEXT_XS * scale)]
     .spacing(theme::SPACE_SM * scale);
     for line in [
         "The interface is plugged in over USB and powered on.",
@@ -5898,20 +5898,20 @@ fn osc_log_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
 
     let header = row![
-        text("OSC DEBUG LOG")
+        text("OSC log")
             .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_SM * scale),
+            .size(theme::TEXT_LG * scale),
         text(format!("{} lines", state.osc_log.len()))
             .color(theme::TEXT_SEC)
             .size(theme::TEXT_XS * scale),
         iced::widget::Space::new().width(Length::Fill),
         iced::widget::button(text("Clear").size(theme::TEXT_XS * scale))
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .style(theme::plain_button)
+            .style(theme::action_button)
             .on_press(Message::ClearOscLog),
         iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .style(theme::plain_button)
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
             .on_press(Message::ToggleOscLog),
     ]
     .spacing(theme::SPACE_MD * scale)
@@ -5991,7 +5991,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         row![
             text(label)
                 .color(theme::TEXT_SEC)
-                .size(theme::TEXT_MICRO * scale),
+                .size(theme::TEXT_XS * scale),
             iced::widget::rule::horizontal(1),
         ]
         .spacing(theme::SPACE_MD * scale)
@@ -6002,7 +6002,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
     let header = row![
         text("Device")
             .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
+            .size(theme::TEXT_LG * scale),
         iced::widget::Space::new().width(Length::Fill),
         iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -6401,7 +6401,7 @@ fn notice_toast(message: &str, undo: bool, scale: f32) -> Element<'_, Message> {
         line = line.push(
             iced::widget::button(text("Undo").size(theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .style(theme::plain_button)
+                .style(theme::action_button)
                 .on_press(Message::NoticeUndo),
         );
     }
@@ -6749,7 +6749,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let header = row![
         text("Channel layout")
             .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
+            .size(theme::TEXT_LG * scale),
         iced::widget::Space::new().width(Length::Fill),
         button(text("Close").size(theme::TEXT_XS * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -6770,7 +6770,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
     let caption = |label: &'static str| {
         text(label)
             .color(theme::TEXT_SEC)
-            .size(theme::TEXT_MICRO * scale)
+            .size(theme::TEXT_XS * scale)
     };
     let columns = row![
         caption("CHANNEL").width(Length::Fill),
@@ -6927,7 +6927,7 @@ fn engine_section(state: &TuxMix, label_w: f32) -> Element<'_, Message> {
             "AUDIO ENGINE \u{00b7} PIPEWIRE"
         })
         .color(theme::TEXT_SEC)
-        .size(theme::TEXT_MICRO * scale),
+        .size(theme::TEXT_XS * scale),
         iced::widget::rule::horizontal(1),
     ]
     .spacing(theme::SPACE_MD * scale)
@@ -7200,7 +7200,7 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         submix.into()
     } else {
         row![
-            text("Submix")
+            text("SUBMIX")
                 .color(theme::TEXT_SEC)
                 .size(theme::TEXT_XS * scale),
             submix,
@@ -7267,9 +7267,9 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     // for the log to show, and the button would just be dead weight.
     if state.osc_config.is_some() {
         bar = bar.push(
-            iced::widget::button(text("OSC LOG").size(theme::TEXT_MD * scale))
-                .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-                .style(theme::tab_toggle(state.show_osc_log))
+            iced::widget::button(text("OSC LOG").size(theme::TEXT_XS * scale))
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                .style(theme::slot_button(state.show_osc_log))
                 .on_press(Message::ToggleOscLog),
         );
     }
@@ -7283,11 +7283,21 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     // The app's own settings (background, autostart, meters...): reachable
     // from the tray menu and Ctrl+, too, but a window without a tray had no
     // way to them that could be seen.
+    // A tool, not a fourth view: the view tabs' style made it read as one,
+    // though it opens a window. A gear and a quieter button, like the
+    // device card's own gear.
     bar = bar.push(
-        iced::widget::button(text("SETTINGS").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-            .style(theme::tab_toggle(state.show_settings))
-            .on_press(Message::ToggleSettings),
+        iced::widget::button(
+            row![
+                text("\u{2699}").size(theme::TEXT_LG * scale),
+                text("SETTINGS").size(theme::TEXT_XS * scale),
+            ]
+            .spacing(theme::SPACE_SM * scale)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+        .style(theme::slot_button(state.show_settings))
+        .on_press(Message::ToggleSettings),
     );
 
     // A fixed height (`theme::TOP_BAR_H`) the sidebar's title row is
@@ -7787,7 +7797,7 @@ fn route_popover(state: &TuxMix, width: f32, scale: f32) -> Element<'_, Message>
                 .width(Length::Fill)
                 // The bus a strip routes to is a position, not an "on"
                 // state: the graphite thumb, not the white fill.
-                .style(theme::segment_button(idx == state.sel_out))
+                .style(theme::segment_cell(idx == state.sel_out))
                 .on_press(Message::SelectOutput(idx)),
         );
     }
@@ -7919,7 +7929,7 @@ fn settings_popover(
         col = col.push(
             row![
                 text(caption)
-                    .size(theme::TEXT_MICRO * scale)
+                    .size(theme::TEXT_XS * scale)
                     .color(theme::TEXT_SEC)
                     .wrapping(iced::widget::text::Wrapping::None),
                 container(knob(Knob {
@@ -7956,7 +7966,7 @@ fn settings_popover(
         col = col.push(
             row![
                 text("width")
-                    .size(theme::TEXT_MICRO * scale)
+                    .size(theme::TEXT_XS * scale)
                     .color(theme::TEXT_SEC)
                     .wrapping(iced::widget::text::Wrapping::None),
                 container(knob(Knob {
@@ -8061,7 +8071,7 @@ fn settings_popover(
                 button(text(label).size(theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .style(theme::plain_button)
+                    .style(theme::action_button)
                     .on_press(Message::Sensitivity(idx, !p.sensitivity_plus4)),
             );
         } else {
@@ -8073,7 +8083,7 @@ fn settings_popover(
                 button(text(label).size(theme::TEXT_SM * scale).color(dim))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .style(theme::plain_button),
+                    .style(theme::action_button),
             );
         }
     }
@@ -8462,7 +8472,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .center_y(Length::Fixed(low_cut_h)),
         container(
             text("dB/oct")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC),
         )
         .width(Length::Fill)

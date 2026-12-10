@@ -91,7 +91,7 @@ pub fn dialog_header(title: &str, close: Message, scale: f32) -> Element<'_, Mes
     row![
         text(title)
             .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * 1.25 * scale),
+            .size(theme::TEXT_LG * scale),
         Space::new().width(Length::Fill),
         button(text("Close").size(theme::TEXT_XS * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -108,7 +108,7 @@ fn section(label: &str, scale: f32) -> Element<'_, Message> {
     row![
         text(label)
             .color(theme::TEXT_SEC)
-            .size(theme::TEXT_MICRO * scale),
+            .size(theme::TEXT_XS * scale),
         iced::widget::rule::horizontal(1),
     ]
     .spacing(theme::SPACE_MD * scale)
@@ -273,7 +273,7 @@ fn troubleshooting(scale: f32) -> Element<'static, Message> {
     let action = |label: &'static str, message: Message| {
         button(text(label).size(theme::TEXT_XS * scale).center())
             .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-            .style(theme::plain_button)
+            .style(theme::action_button)
             .on_press(message)
     };
     column![

@@ -24,9 +24,8 @@
 //! * Full-strength `ACCENT` is reserved for things that are actually on
 //!   (`theme::toggle_button`: the M/S pair, a group link). "Which side a
 //!   switch points at" and "which slot is selected" use the dim
-//!   graphite thumb instead (`theme::segment_button`, and
-//!   `theme::segment_cell` inside a joined `segmented_row`), so a
-//!   position no longer reads as a state.
+//!   graphite thumb instead (`theme::segment_cell` inside a
+//!   `segment_track`), so a position no longer reads as a state.
 //! * Secondary actions (undo/redo, "store", the collapse toggle) are flat
 //!   text (`theme::ghost_button`) instead of more boxes.
 //! * Rows inside a panel are `SPACE_TIGHT` apart, panels are twice that
@@ -513,7 +512,7 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                     // Large enough to read as "click here for settings":
                     // at the caption size it was a speck in the corner.
                     text("\u{2699}")
-                        .size(theme::TEXT_MD * 1.2 * scale)
+                        .size(theme::TEXT_LG * scale)
                         .color(theme::TEXT_PRIMARY),
                 ]
                 .spacing(theme::SPACE_SM * scale)
@@ -874,7 +873,7 @@ fn slot_grid<'a>(
                         .color_maybe(name_color),
                     text("\u{25CF}")
                         .size(theme::TEXT_MICRO * scale)
-                        .color(theme::YSIM),
+                        .color(theme::ACCENT),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center)
@@ -1108,7 +1107,7 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         )
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
-            .style(theme::toggle_button(false, theme::ACCENT))
+            .style(theme::action_button)
             .on_press(Message::ToggleResetMix),
     );
 
@@ -1191,23 +1190,31 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     }
 
     // Edit mode is a switch position, not a lit channel: it says where a
-    // click on the cells above will land, so it gets the dim pill. "clear"
-    // takes the same dark, outlined box at rest as "edit" and the cells
-    // above (a `toggle_button` that never lights), so the pair reads as
-    // one row: as a flat ghost beside a boxed "edit" it looked like a
-    // different kind of control, and as a `plain_button` it was the
-    // lightest box in the column, which read as the panel's main action.
+    // click on the cells above will land, so it is a one-cell segment (the
+    // graphite thumb when on). "clear" is an action, in the one action
+    // style (`theme::action_button`), the same dark outlined box at rest,
+    // so the pair still reads as one row.
     body = body.push(
         row![
-            button(text("edit").size(theme::TEXT_XS * scale).center())
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .style(theme::segment_button(state.group_editing))
-                .on_press(Message::GroupEditToggle),
+            container(
+                button(
+                    text("edit")
+                        .size(theme::TEXT_XS * scale)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .width(Length::Fill)
+                    .style(theme::segment_cell(state.group_editing))
+                    .on_press(Message::GroupEditToggle),
+            )
+            .padding(theme::SPACE_HAIRLINE)
+            .width(Length::Fill)
+            .style(theme::segment_track),
             button(text("clear").size(theme::TEXT_XS * scale).center())
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .style(theme::toggle_button(false, theme::ACCENT))
+                .style(theme::action_button)
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),
