@@ -14,9 +14,12 @@
 //! app keeps running, and stays one click away.
 //!
 //! The icon is a StatusNotifierItem (`ksni`, over D-Bus): KDE Plasma and most
-//! desktops with a tray speak it, GNOME needs an extension. When no service
-//! answers, `start` says so and the app behaves as before (closing quits), so
-//! a hidden window is never left without a way back.
+//! desktops with a tray speak it, GNOME needs an extension. The tray may come
+//! up after TuxMix when both start with the session (a GNOME extension loads
+//! late), so the icon waits for it: `Available` tells the app when a tray
+//! appears or goes away. While there is none, the app behaves as before
+//! (closing quits), so a hidden window is never left without a way back; a
+//! start hidden in the tray waits `TRAY_WAIT` for one, then shows the window.
 //!
 //! The icon's events reach the UI through one channel (`subscription`), the
 //! same way a second launch does: it connects to this instance's socket,
@@ -25,7 +28,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use iced::futures::{stream::BoxStream, StreamExt};
@@ -45,6 +50,25 @@ pub enum TrayEvent {
     /// Recall "Mix n" (1-8).
     Snapshot(u8),
     Quit,
+    /// A notification area appeared (`true`) or went away (`false`), or
+    /// none came up within `TRAY_WAIT` of the start (`false`).
+    Available(bool),
+}
+
+/// How long a start hidden in the tray waits for one to appear, as when the
+/// session starts TuxMix before the desktop's tray extension.
+pub const TRAY_WAIT: Duration = Duration::from_secs(20);
+
+/// A notification area holds the icon right now.
+static ONLINE: AtomicBool = AtomicBool::new(true);
+/// `start` has returned: the app hears about changes from then on.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+fn set_online(on: bool) {
+    ONLINE.store(on, Ordering::SeqCst);
+    if STARTED.load(Ordering::SeqCst) {
+        send(TrayEvent::Available(on));
+    }
 }
 
 type Channel = (
@@ -96,6 +120,17 @@ impl ksni::Tray for Icon {
 
     fn title(&self) -> String {
         "TuxMix".into()
+    }
+
+    fn watcher_online(&self) {
+        set_online(true);
+    }
+
+    /// No tray (yet, or any more): keep the service up, the icon comes back
+    /// when one appears.
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        set_online(false);
+        true
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -194,23 +229,49 @@ pub fn set_status(status: Status) {
     }
 }
 
-/// Puts the icon in the notification area. `false` when no service is
-/// listening (no tray, or none that speaks StatusNotifierItem): then the
-/// app must not hide its window, there would be no way back.
-pub fn start(status: Status) -> bool {
+/// Where the icon stands after `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// A notification area holds it.
+    Shown,
+    /// No notification area yet: an `Available(true)` follows if one
+    /// appears.
+    Waiting,
+    /// No icon at all (no D-Bus session): closing quits.
+    Off,
+}
+
+/// Puts the icon in the notification area, or waits for one. Without a tray
+/// the app must not hide its window, there would be no way back: with
+/// `wait`, an `Available(false)` is sent if none came up within
+/// `TRAY_WAIT`.
+pub fn start(status: Status, wait: bool) -> Start {
     use ksni::blocking::TrayMethods;
-    match (Icon { status }).spawn() {
+    match (Icon { status }).assume_sni_available(true).spawn() {
         Ok(handle) => {
             // The service runs while the handle lives: keep it for the whole
             // process.
             let _ = handle_cell().set(handle);
-            true
         }
         Err(e) => {
             log::info!("No notification area ({e}): closing the window quits");
-            false
+            return Start::Off;
         }
     }
+    STARTED.store(true, Ordering::SeqCst);
+    if ONLINE.load(Ordering::SeqCst) {
+        return Start::Shown;
+    }
+    log::info!("No notification area yet: waiting for one");
+    if wait {
+        std::thread::spawn(|| {
+            std::thread::sleep(TRAY_WAIT);
+            if !ONLINE.load(Ordering::SeqCst) {
+                send(TrayEvent::Available(false));
+            }
+        });
+    }
+    Start::Waiting
 }
 
 // ── One instance per session ─────────────────────────────────────

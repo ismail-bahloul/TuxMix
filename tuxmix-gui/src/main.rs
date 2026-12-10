@@ -160,13 +160,24 @@ fn main() -> iced::Result {
     }
     // The tray icon (not for the simulation, which would put a second icon
     // beside the real one). `--minimized` starts hidden in it, and only when
-    // there is one: a hidden window with no icon has no way back.
-    let tray_active = !mock
-        && tray::start(tray::Status {
-            window_visible: true,
-            dim: false,
-        });
-    let start_hidden = tray_active && args.iter().any(|a| a == "--minimized");
+    // there is one or one may still come up (a tray extension that loads
+    // after TuxMix at login): `tray::start` then sends `Available(false)` if
+    // none did in time, and the window shows. A hidden window with no icon
+    // has no way back.
+    let minimized = args.iter().any(|a| a == "--minimized");
+    let tray = if mock {
+        tray::Start::Off
+    } else {
+        tray::start(
+            tray::Status {
+                window_visible: true,
+                dim: false,
+            },
+            minimized,
+        )
+    };
+    let tray_active = tray == tray::Start::Shown;
+    let start_hidden = minimized && tray != tray::Start::Off;
 
     // A daemon, not a plain application: the window is opened and closed by
     // the app. Hiding it in the tray means closing it while the process
