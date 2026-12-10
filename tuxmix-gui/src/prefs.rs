@@ -79,6 +79,12 @@ pub struct Prefs {
     pub meter_rms: Option<bool>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,
+    /// Run the OSC control surface (loopback only), as `--osc` does. Only
+    /// an opt-in is written.
+    pub osc: Option<bool>,
+    /// The OSC dialect is RME's (oscmix) rather than TuxMix's own. Only an
+    /// opt-in is written.
+    pub osc_rme: Option<bool>,
     /// Strips hidden from the Mixer (see `TuxMix::hidden`).
     pub hidden: Vec<ChannelId>,
     /// Strip colour tags, as (strip, index into `theme::STRIP_TAGS`): a
@@ -169,6 +175,8 @@ mod tests {
             meter_post_fx: Some(true),
             meter_rms: Some(true),
             remote_server: Some(true),
+            osc: Some(true),
+            osc_rme: Some(true),
             hidden: vec![ChannelId::Playback(4)],
             strip_colors: vec![(ChannelId::Input(0), 3)],
             mirrors: vec![(2, 0)],

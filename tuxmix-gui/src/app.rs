@@ -1204,6 +1204,15 @@ impl DeviceHandle {
     pub fn is_mock(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
+    /// Which backend drives the card, in words (the debug info).
+    pub fn backend_label(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(_) => "ALSA (kernel driver)",
+            DeviceHandle::Mock(_) => "mock",
+            DeviceHandle::Usb(_) => "USB (libusb)",
+        }
+    }
     /// Whether the sound server, not this app, sets the card's sample rate
     /// and buffer size: true for the kernel driver (PipeWire opens the
     /// card), false for the USB backend, which streams the device itself.
@@ -1530,6 +1539,16 @@ pub enum Message {
     ToggleResetMix,
     /// Opens a link in the desktop's browser, from the About dialog.
     OpenUrl(&'static str),
+    /// Opens a folder in the desktop's file manager.
+    OpenPath(std::path::PathBuf),
+    /// The Settings switch for the OSC control surface.
+    SetOsc(bool),
+    SetOscDialect(osc::Dialect),
+    /// Copies what a bug report needs (versions, device, backend, desktop)
+    /// to the clipboard.
+    CopyDebugInfo,
+    /// Opens the folder holding `gui.json`.
+    OpenConfigFolder,
     ClockSourceSelected(String),
     SampleRateSelected(u32),
 
@@ -1941,6 +1960,11 @@ pub struct TuxMix {
     /// Port config for the OSC control surface — `None` unless `--osc` was
     /// passed, in which case `subscription()` starts the worker.
     pub osc_config: Option<OscConfig>,
+    /// The Settings window's OSC switch (saved): on, `osc_config` is set
+    /// and its subscription runs; off, it is dropped and the socket closes.
+    pub osc_on: bool,
+    /// The dialect the OSC switch starts with (saved).
+    pub osc_dialect: osc::Dialect,
     /// Sender for outgoing OSC feedback packets, handed back by the worker
     /// via `Message::OscReady` once it's actually bound and listening.
     /// `None` until then (or always, if OSC isn't enabled) — `notify_osc`
@@ -2415,6 +2439,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         selected: HashSet::new(),
         select_anchor: None,
         hovered_strip: None,
+        osc_on: osc_config.is_some(),
+        osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
         osc_tx: None,
         osc_log: VecDeque::new(),
@@ -2556,6 +2582,8 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         meter_post_fx: state.meter_post_fx.then_some(true),
         meter_rms: state.meter_rms.then_some(true),
         remote_server: state.remote_enabled.then_some(true),
+        osc: state.osc_on.then_some(true),
+        osc_rme: (state.osc_dialect == osc::Dialect::Rme).then_some(true),
         hidden: state.hidden.iter().copied().collect(),
         collapsed: {
             // Stable order, so an unchanged state writes an unchanged file.
@@ -2640,6 +2668,16 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.meter_rms = prefs.meter_rms.unwrap_or(false);
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
+    // `--osc` on the command line wins over the saved switch.
+    if state.osc_config.is_none() {
+        if prefs.osc_rme == Some(true) {
+            state.osc_dialect = osc::Dialect::Rme;
+        }
+        if prefs.osc == Some(true) {
+            state.osc_on = true;
+            state.osc_config = Some(osc_default_config(state.osc_dialect));
+        }
+    }
     state.hidden = prefs.hidden.iter().copied().collect();
     state.collapsed = prefs.collapsed.iter().copied().collect();
     state.active_layout = prefs.active_layout.filter(|n| (1..=state.layouts.len()).contains(n));
@@ -3507,6 +3545,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleResetMix
             | Message::NoticeUndo
             | Message::OpenUrl(_)
+            | Message::OpenPath(_)
+            | Message::SetOsc(_)
+            | Message::SetOscDialect(_)
+            | Message::CopyDebugInfo
+            | Message::OpenConfigFolder
             | Message::Undo
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
@@ -3937,6 +3980,39 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
+        }
+        Message::SetOsc(on) => {
+            state.osc_on = on;
+            // The subscription follows `osc_config` (see `subscription`):
+            // setting it binds the socket, dropping it closes it.
+            state.osc_config = on.then(|| {
+                state
+                    .osc_config
+                    .unwrap_or_else(|| osc_default_config(state.osc_dialect))
+            });
+            if !on {
+                state.osc_tx = None;
+            }
+        }
+        Message::SetOscDialect(dialect) => {
+            state.osc_dialect = dialect;
+            if let Some(config) = &mut state.osc_config {
+                // A new config is a new subscription: the worker restarts
+                // with the new address space.
+                config.dialect = dialect;
+                state.osc_tx = None;
+            }
+        }
+        Message::CopyDebugInfo => {
+            state.notice = Some(("Debug info copied.".to_string(), Instant::now()));
+            return iced::clipboard::write(debug_info(state));
+        }
+        Message::OpenConfigFolder => {
+            if let Some(dir) = crate::prefs::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                return update(state, Message::OpenPath(dir));
+            }
         }
         Message::RemoteTick => return remote_tick(state),
         Message::SetAutostart(on) => match crate::tray::set_autostart(on) {
@@ -4650,6 +4726,17 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 } else {
                     NoDevice::Waiting
                 });
+            }
+        }
+        Message::OpenPath(path) => {
+            if let Err(e) = std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                log::warn!("Could not open {}: {e}", path.display());
             }
         }
         Message::OpenUrl(url) => {
@@ -7213,6 +7300,62 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center)
         .width(Length::Fill)
         .into()
+}
+
+/// The OSC control surface as `--osc` starts it with no other option:
+/// loopback only, listening on 9000, replying to 9001.
+fn osc_default_config(dialect: osc::Dialect) -> OscConfig {
+    OscConfig {
+        recv_port: 9000,
+        send_port: 9001,
+        send_host: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        dialect,
+    }
+}
+
+/// What a bug report needs to start with, as plain lines to paste in an
+/// issue: TuxMix's version, the card and how it is driven, the kernel
+/// driver's version, and the desktop around the app (the tray included).
+pub(crate) fn debug_info(state: &TuxMix) -> String {
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .ok()
+    };
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| "-".to_string());
+    let mode = if !state.connected {
+        "disconnected"
+    } else if state.device.is_mock() {
+        "simulated"
+    } else if state.device.protocol_features() {
+        "proprietary"
+    } else {
+        "class-compliant"
+    };
+    let settings = state.device.settings();
+    [
+        format!("TuxMix {}", env!("CARGO_PKG_VERSION")),
+        format!("Device: {} ({mode})", state.device.model_name()),
+        format!("Backend: {}", state.device.backend_label()),
+        format!(
+            "Driver: {}",
+            read("/sys/module/snd_usb_babyface_pro/version")
+                .map(|v| format!("snd-usb-babyface-pro {v}"))
+                .unwrap_or_else(|| "snd-usb-babyface-pro not loaded".to_string())
+        ),
+        format!("Clock: {} Hz, {}", settings.sample_rate, settings.clock_source),
+        format!(
+            "Kernel: {}",
+            read("/proc/sys/kernel/osrelease").unwrap_or_else(|| "-".to_string())
+        ),
+        format!(
+            "Desktop: {} ({})",
+            env("XDG_CURRENT_DESKTOP"),
+            env("XDG_SESSION_TYPE")
+        ),
+        format!("Tray: {}", if state.tray_active { "found" } else { "none" }),
+    ]
+    .join("\n")
 }
 
 /// Whether playback channel `idx` has a real level. Mock has its own
@@ -11997,6 +12140,41 @@ mod tests {
         assert!(!is_undoable(&Message::SettingsPage(
             crate::settings::SettingsPage::General
         )));
+    }
+
+    #[test]
+    fn the_osc_switch_starts_and_stops_the_surface_and_is_saved() {
+        let mut state = new(true, None, None);
+        assert!(state.osc_config.is_none());
+        let _ = update(&mut state, Message::SetOsc(true));
+        let config = state.osc_config.expect("OSC on");
+        assert_eq!(config.recv_port, 9000);
+        assert!(config.send_host.is_loopback());
+        let _ = update(&mut state, Message::SetOscDialect(crate::osc::Dialect::Rme));
+        assert_eq!(state.osc_config.unwrap().dialect, crate::osc::Dialect::Rme);
+        let prefs = prefs_of(&state);
+        assert_eq!((prefs.osc, prefs.osc_rme), (Some(true), Some(true)));
+        assert!(state.undo_stack.is_empty());
+
+        // Read back at the next launch.
+        let mut next = new(true, None, None);
+        apply_prefs(&mut next, prefs);
+        assert!(next.osc_on);
+        assert_eq!(next.osc_config.unwrap().dialect, crate::osc::Dialect::Rme);
+
+        let _ = update(&mut next, Message::SetOsc(false));
+        assert!(next.osc_config.is_none());
+        assert_eq!(prefs_of(&next).osc, None);
+    }
+
+    #[test]
+    fn debug_info_names_the_version_the_card_and_the_backend() {
+        let state = new(true, None, None);
+        let info = super::debug_info(&state);
+        assert!(info.starts_with(&format!("TuxMix {}", env!("CARGO_PKG_VERSION"))));
+        assert!(info.contains("Backend: mock"), "{info}");
+        assert!(info.contains("(simulated)"), "{info}");
+        assert!(info.contains("Tray: "), "{info}");
     }
 
     #[test]

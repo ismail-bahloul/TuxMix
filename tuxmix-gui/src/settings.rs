@@ -31,14 +31,12 @@ use crate::theme;
 pub enum SettingsPage {
     #[default]
     General,
-    Audio,
     Remote,
     Shortcuts,
 }
 
-const PAGES: [SettingsPage; 4] = [
+const PAGES: [SettingsPage; 3] = [
     SettingsPage::General,
-    SettingsPage::Audio,
     SettingsPage::Remote,
     SettingsPage::Shortcuts,
 ];
@@ -47,8 +45,7 @@ impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
             SettingsPage::General => "General",
-            SettingsPage::Audio => "Audio",
-            SettingsPage::Remote => "TotalMix Remote",
+            SettingsPage::Remote => "Remote control",
             SettingsPage::Shortcuts => "Shortcuts",
         }
     }
@@ -238,14 +235,16 @@ fn general_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 )],
                 scale,
             ),
+            group("PERFORMANCE", vec![cpu_setting(state, scale)], scale),
+            group("TROUBLESHOOTING", vec![troubleshooting(scale)], scale),
         ],
         scale,
     )
 }
 
-fn audio_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+fn cpu_setting(state: &TuxMix, scale: f32) -> Element<'static, Message> {
     // Only the kernel driver path knows when the card plays.
-    let cpu = if state.device.rate_follows_sound_server() {
+    if state.device.rate_follows_sound_server() {
         let about = match &state.cpu_awake_error {
             Some(e) => format!("Not allowed: {e}. The udev rule shipped with TuxMix grants it."),
             None => "Fewer dropouts at small buffers, more power use.".to_string(),
@@ -265,8 +264,30 @@ fn audio_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             None,
             scale,
         )
+    }
+}
+
+/// The two buttons a bug report starts with: what is running, and where
+/// the settings file is.
+fn troubleshooting(scale: f32) -> Element<'static, Message> {
+    let action = |label: &'static str, message: Message| {
+        button(text(label).size(theme::TEXT_XS * scale).center())
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::plain_button)
+            .on_press(message)
     };
-    page(vec![group("LATENCY", vec![cpu], scale)], scale)
+    column![
+        text("For a bug report: the versions, the card and the desktop, ready to paste.")
+            .color(theme::TEXT_SEC)
+            .size(theme::TEXT_XS * scale),
+        row![
+            action("Copy debug info", Message::CopyDebugInfo),
+            action("Open config folder", Message::OpenConfigFolder),
+        ]
+        .spacing(theme::SPACE_SM * scale),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .into()
 }
 
 fn remote_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
@@ -283,28 +304,86 @@ fn remote_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         },
         (None, None) => format!("Off. Any computer on the network can connect on port {port}."),
     };
-    page(
-        vec![group(
-            "SERVER",
-            vec![
-                setting(
-                    "Let TotalMix Remote control this mixer",
-                    status,
-                    state.remote_enabled,
-                    Some(Message::SetRemoteServer),
-                    scale,
-                ),
-                text(
-                    "RME's TotalMix Remote app, on a phone, a tablet or another \
-                     computer, finds this mixer on the local network. Open the UDP \
-                     port in your firewall if it does not."
-                )
+    // OSC: the same switch `--osc` is, plus its address space.
+    let osc = match state.osc_config {
+        None => {
+            "Off. For control surfaces and scripts on this computer only (loopback).".to_string()
+        }
+        Some(c) if state.osc_tx.is_some() => format!(
+            "Listening on 127.0.0.1:{}, replying to {}:{}.",
+            c.recv_port, c.send_host, c.send_port
+        ),
+        Some(c) => match state.osc_log.iter().find(|l| l.contains("failed to bind")) {
+            Some(line) => line.clone(),
+            None => format!("Starting on port {}...", c.recv_port),
+        },
+    };
+    let dialect_cell = |label: &'static str, dialect: crate::osc::Dialect| {
+        button(text(label).size(theme::TEXT_XS * scale).center())
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::segment_cell(state.osc_dialect == dialect))
+            .on_press(Message::SetOscDialect(dialect))
+    };
+    let dialect = row![
+        column![
+            text("Address space")
+                .color(theme::TEXT_PRIMARY)
+                .size(theme::TEXT_SM * scale),
+            text("TuxMix's own, or RME's (the one oscmix speaks).")
                 .color(theme::TEXT_SEC)
-                .size(theme::TEXT_XS * scale)
-                .into(),
-            ],
-            scale,
-        )],
+                .size(theme::TEXT_XS * scale),
+        ]
+        .spacing(theme::SPACE_TIGHT * scale)
+        .width(Length::Fill),
+        container(
+            row![
+                dialect_cell("TuxMix", crate::osc::Dialect::Native),
+                dialect_cell("RME", crate::osc::Dialect::Rme),
+            ]
+            .padding(theme::SPACE_HAIRLINE),
+        )
+        .style(theme::segment_track),
+    ]
+    .spacing(theme::SPACE_XL * scale)
+    .align_y(Alignment::Center);
+    page(
+        vec![
+            group(
+                "TOTALMIX REMOTE",
+                vec![
+                    setting(
+                        "Let TotalMix Remote control this mixer",
+                        status,
+                        state.remote_enabled,
+                        Some(Message::SetRemoteServer),
+                        scale,
+                    ),
+                    text(
+                        "RME's TotalMix Remote app, on a phone, a tablet or another \
+                     computer, finds this mixer on the local network. Open the UDP \
+                     port in your firewall if it does not.",
+                    )
+                    .color(theme::TEXT_SEC)
+                    .size(theme::TEXT_XS * scale)
+                    .into(),
+                ],
+                scale,
+            ),
+            group(
+                "OSC",
+                vec![
+                    setting(
+                        "OSC control surface",
+                        osc,
+                        state.osc_on,
+                        Some(Message::SetOsc),
+                        scale,
+                    ),
+                    dialect.into(),
+                ],
+                scale,
+            ),
+        ],
         scale,
     )
 }
@@ -322,7 +401,10 @@ const KEYS: [(&str, &str); 6] = [
 ];
 
 const GESTURES: [(&str, &str); 6] = [
-    ("Ctrl / Shift + click", "Select strips; their faders move together"),
+    (
+        "Ctrl / Shift + click",
+        "Select strips; their faders move together",
+    ),
     ("Double-click a name", "Rename the strip"),
     ("Double-click a dB value", "Type a level"),
     ("Double-click a fader", "Reset it"),
@@ -330,7 +412,10 @@ const GESTURES: [(&str, &str); 6] = [
     ("Shift + drag", "Fine adjustment"),
 ];
 
-fn shortcut_rows(list: &'static [(&'static str, &'static str)], scale: f32) -> Element<'static, Message> {
+fn shortcut_rows(
+    list: &'static [(&'static str, &'static str)],
+    scale: f32,
+) -> Element<'static, Message> {
     let mut col = column![].spacing(theme::SPACE_MD * scale);
     for (keys, action) in list {
         col = col.push(
@@ -391,16 +476,13 @@ pub fn settings_modal(state: &TuxMix) -> Element<'_, Message> {
 
     let body = match state.settings_page {
         SettingsPage::General => general_page(state, scale),
-        SettingsPage::Audio => audio_page(state, scale),
         SettingsPage::Remote => remote_page(state, scale),
         SettingsPage::Shortcuts => shortcuts_page(scale),
     };
-    let body = scrollable(
-        container(body).padding(iced::Padding {
-            right: theme::SPACE_XL * scale,
-            ..iced::Padding::ZERO
-        }),
-    )
+    let body = scrollable(container(body).padding(iced::Padding {
+        right: theme::SPACE_XL * scale,
+        ..iced::Padding::ZERO
+    }))
     .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
     .style(theme::scrollable)
     .width(Length::Fill)

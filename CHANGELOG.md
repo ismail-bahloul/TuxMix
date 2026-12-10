@@ -22,6 +22,11 @@
   folded sidebar has a button for it too.
 - GUI: shorter tooltips, and slightly larger, brighter small text in the
   sidebar (empty snapshot slots, group captions).
+- GUI: Settings has three pages: General (window, startup, the CPU
+  setting that was alone on an Audio page, and a Troubleshooting section
+  with "Copy debug info" and "Open config folder"), Remote control
+  (TotalMix Remote, and now the OSC control surface, which only `--osc`
+  could start) and Shortcuts.
 - GUI: the Global switches of the device popover (MS Proc, AN 1>2, Input
   Link, EQ for Record, optical out) are slide switches, like the other
   settings, and the gear on the device card is larger.
