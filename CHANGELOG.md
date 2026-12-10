@@ -20,10 +20,6 @@
   ("reset mix..."). It opens a dialog that groups the entries and says
   what each one does; the notice after each one has an Undo button. The
   folded sidebar has a button for it too.
-- GUI: the device settings (clock, audio engine, output, global switches,
-  Control Room) moved from the popover beside the device card into the
-  Settings window, as its Device and Control Room pages. The device card
-  and its gear open them.
 - GUI: shorter tooltips, and slightly larger, brighter small text in the
   sidebar (empty snapshot slots, group captions).
 

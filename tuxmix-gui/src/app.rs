@@ -1956,6 +1956,9 @@ pub struct TuxMix {
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
     pub show_settings: bool,
+    /// The device popover beside the sidebar's device card (see
+    /// `device_panel`).
+    pub show_device_panel: bool,
     /// The Settings window's category, kept while it is closed.
     pub settings_page: crate::settings::SettingsPage,
     pub show_reset_mix: bool,
@@ -2418,6 +2421,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         show_osc_log: false,
         show_about: false,
         show_settings: false,
+        show_device_panel: false,
         settings_page: crate::settings::SettingsPage::default(),
         show_reset_mix: false,
         backend,
@@ -3897,6 +3901,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             crate::tray::TrayEvent::Settings => {
                 state.show_settings = true;
+                state.show_device_panel = false;
                 return show_window(state);
             }
             crate::tray::TrayEvent::Dim => return update(state, Message::DimToggle),
@@ -4041,6 +4046,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.show_settings = false;
             } else if state.strip_menu.is_some() {
                 state.strip_menu = None;
+            } else if state.show_device_panel {
+                state.show_device_panel = false;
             } else if state.show_channel_layout {
                 state.show_channel_layout = false;
             } else if route_popover_open(state) {
@@ -4620,20 +4627,19 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::ToggleOscLog => state.show_osc_log = !state.show_osc_log,
         Message::ClearOscLog => state.osc_log.clear(),
         Message::ToggleDevicePanel => {
-            use crate::settings::SettingsPage;
-            if device_page_open(state) {
-                state.show_settings = false;
-            } else {
-                state.show_settings = true;
-                state.settings_page = SettingsPage::Device;
-            }
+            state.show_device_panel = !state.show_device_panel;
+            state.show_settings = false;
         }
-        Message::ToggleSettings => state.show_settings = !state.show_settings,
+        Message::ToggleSettings => {
+            state.show_settings = !state.show_settings;
+            state.show_device_panel = false;
+        }
         Message::ToggleAbout => state.show_about = !state.show_about,
         Message::SettingsPage(page) => state.settings_page = page,
         Message::ShowShortcuts => {
             state.show_about = false;
             state.show_settings = true;
+            state.show_device_panel = false;
             state.settings_page = crate::settings::SettingsPage::Shortcuts;
         }
         Message::ToggleResetMix => state.show_reset_mix = !state.show_reset_mix,
@@ -5578,6 +5584,7 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
     }
     stack(vec![
         base,
+        layer(state.show_device_panel, || device_panel(state)),
         match &state.notice {
             Some((text, at)) => {
                 notice_toast(text, state.notice_undo == Some(*at), state.ui_scale)
@@ -5869,11 +5876,11 @@ fn osc_log_panel(state: &TuxMix) -> Element<'_, Message> {
 /// window allows from the field that opened it. A card under that field,
 /// closed by a click anywhere outside it (or by the field / Close), is
 /// what the field promises, and sections give the flags a structure.
-/// The device's own settings, as pages of the Settings window: the clock,
-/// the audio engine, the output knobs and the global switches (`room`
-/// false), or TotalMix's Control Room assignments (`room` true). They used
-/// to be one tall popover beside the sidebar's device card.
-pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
+/// The device's own settings (clock, audio engine, output, Control Room,
+/// global switches), in a popover beside the sidebar's device card: they
+/// are live controls, used while mixing, so they stay beside the mixer
+/// rather than in the Settings window, which holds the app's preferences.
+fn device_panel(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let settings = state.device.settings();
     let modifiers = state.modifiers;
@@ -5904,6 +5911,18 @@ pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center)
         .into()
     };
+
+    let header = row![
+        text("Device")
+            .color(theme::TEXT_PRIMARY)
+            .size(theme::TEXT_MD * scale),
+        iced::widget::Space::new().width(Length::Fill),
+        iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleDevicePanel),
+    ]
+    .align_y(iced::Alignment::Center);
 
     // The device's supported sample-rate classes (alt 1/2/3 — see
     // PROTOCOL.md "Sample rate"): 32/44.1/48/64/88.2, 96/128, 176.4/192.
@@ -5952,11 +5971,11 @@ pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
         ))
     };
 
-    let mut body = if room { column![] } else { column![clock] }
-        .spacing(theme::SPACE_XXL * scale)
+    let mut body = column![header, clock]
+        .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
 
-    if !room && (state.device.rate_follows_sound_server() || state.device.is_mock()) {
+    if state.device.rate_follows_sound_server() || state.device.is_mock() {
         body = body.push(engine_section(state, LABEL_W));
     }
 
@@ -6079,12 +6098,10 @@ pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
             }
             grid = grid.push(line);
         }
-        if !room {
-            body = body.push(output);
-        }
+        body = body.push(output);
         // TotalMix's Mixer Settings for the Control Room's Ext. Input and
         // Talkback buttons.
-        if room && main_pair(state).is_some() {
+        if main_pair(state).is_some() {
             let inputs = state.device.inputs();
             let mut choices = vec![ExtChoice {
                 pair: None,
@@ -6216,10 +6233,8 @@ pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
                 .spacing(theme::SPACE_MD * scale),
             );
         }
-        if !room {
-            body = body.push(grid);
-        }
-    } else if !room {
+        body = body.push(grid);
+    } else {
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
@@ -6236,28 +6251,13 @@ pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
         );
     }
 
-    body.into()
-}
-
-/// Whether the Settings window is open on one of the device's pages (the
-/// sidebar's device card shows it as pressed).
-pub(crate) fn device_page_open(state: &TuxMix) -> bool {
-    use crate::settings::SettingsPage;
-    state.show_settings
-        && matches!(
-            state.settings_page,
-            SettingsPage::Device | SettingsPage::ControlRoom
-        )
-}
-
-/// Whether the device has a Control Room page: TotalMix's assignments need
-/// the RME protocol and a Main output.
-pub(crate) fn has_control_room(state: &TuxMix) -> bool {
-    state.device.protocol_features() && main_pair(state).is_some()
+    popover(state, body.into(), Message::ToggleDevicePanel, POPOVER_W)
 }
 
 /// The card of a popover docked beside the sidebar, closing on `close` when
 /// a click lands outside it.
+/// The width of the device popover.
+const POPOVER_W: f32 = 320.0;
 fn popover<'a>(
     state: &'a TuxMix,
     body: Element<'a, Message>,
@@ -12051,27 +12051,15 @@ mod tests {
     }
 
     #[test]
-    fn the_device_card_opens_settings_on_the_device_page() {
+    fn escape_closes_the_device_popover_after_the_modal() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::ToggleDevicePanel);
-        assert!(super::device_page_open(&state));
-        // A second click closes it, like the popover did.
-        let _ = update(&mut state, Message::ToggleDevicePanel);
-        assert!(!state.show_settings);
-        // Open on another page, the card brings the device page up.
-        let _ = update(&mut state, Message::ToggleSettings);
-        let _ = update(
-            &mut state,
-            Message::SettingsPage(crate::settings::SettingsPage::General),
-        );
-        let _ = update(&mut state, Message::ToggleDevicePanel);
-        assert!(super::device_page_open(&state));
         state.show_about = true;
+        state.show_device_panel = true;
         let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_about);
-        assert!(state.show_settings);
+        assert!(state.show_device_panel);
         let _ = update(&mut state, Message::EscapePressed);
-        assert!(!state.show_settings);
+        assert!(!state.show_device_panel);
     }
 
     #[test]

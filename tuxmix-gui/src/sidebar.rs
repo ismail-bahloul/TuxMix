@@ -528,7 +528,7 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         )
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
-        .style(theme::chip_button(crate::app::device_page_open(state)))
+        .style(theme::chip_button(state.show_device_panel))
         .on_press(Message::ToggleDevicePanel)
         // A narrow sidebar clips a long model name instead of letting it
         // run past the card's border.
