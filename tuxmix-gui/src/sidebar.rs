@@ -273,6 +273,18 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
                 "Device settings",
                 scale,
             ),
+            // Reset Mix lives in the Snapshots panel, folded away with
+            // the rest: one click off here too.
+            hint(
+                button(text("\u{21ba}").size(theme::TEXT_SM * scale).center())
+                    .padding(0)
+                    .width(Length::Fixed(TOGGLE_W * scale))
+                    .height(Length::Fixed(TOGGLE_H * scale))
+                    .style(theme::ghost_button)
+                    .on_press(Message::ToggleResetMix),
+                "Reset mix",
+                scale,
+            ),
         ]
         .spacing(theme::SPACE_LG * scale)
         // The toggle centered on the top bar's line, where it sits when
@@ -516,12 +528,12 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         )
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
-        .style(theme::chip_button(state.show_device_panel))
+        .style(theme::chip_button(crate::app::device_page_open(state)))
         .on_press(Message::ToggleDevicePanel)
         // A narrow sidebar clips a long model name instead of letting it
         // run past the card's border.
         .clip(true),
-        "Device settings: clock, sample rate, pitch, global options",
+        "Device settings",
         scale,
     )
 }
@@ -624,9 +636,9 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 ))
                 .on_press(Message::GlobalMuteToggle),
             if mute_held {
-                "Mute master: bring the held mutes back"
+                "Restore mutes"
             } else {
-                "Mute master: switch the active mutes off"
+                "Unmute all"
             },
             scale,
         ),
@@ -639,9 +651,9 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 ))
                 .on_press(Message::GlobalSoloToggle),
             if solo_held {
-                "Solo master: bring the held solos back"
+                "Restore solos"
             } else {
-                "Solo master: switch the active solos off"
+                "Clear all solos"
             },
             scale,
         ),
@@ -649,7 +661,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             cell("F")
                 .style(theme::toggle_button(has_group, theme::ACCENT))
                 .on_press_maybe(has_group.then_some(Message::ClearSelection)),
-            "Fader group (Ctrl/Shift-click strips): clear it",
+            "Clear the fader group",
             scale,
         ),
     ]
@@ -663,7 +675,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                     theme::ACCENT,
                 ))
                 .on_press(Message::DimToggle),
-            "Dim the phones output (also the front-panel DIM button)",
+            "Dim",
             scale,
         ));
     }
@@ -847,7 +859,7 @@ fn slot_grid<'a>(
                 None
             } else {
                 Some(Color {
-                    a: 0.7,
+                    a: 0.85,
                     ..theme::TEXT_SEC
                 })
             };
@@ -996,7 +1008,7 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         if has_labels {
             names
         } else {
-            hint(names, "Double-click a strip's name to rename it", scale)
+            hint(names, "Double-click a name to rename", scale)
         },
         scale,
     ));
@@ -1125,23 +1137,23 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
-    // Column captions at `TEXT_MICRO`, a tier below the `M1`/`S1`/`1`
-    // labels they sit over, so the cells read as the panel's content and
-    // these as their headers.
+    // Column captions in the secondary colour over the `M1`/`S1`/`1`
+    // cells, so the cells read as the panel's content and these as their
+    // headers. (They were a size smaller too, 8 px: too small to read.)
     body = body.push(
         row![
             text("mute")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),
             text("solo")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),
             text("fader")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),

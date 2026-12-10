@@ -18,7 +18,14 @@
   and the shortcuts, which moved to Settings.
 - GUI: Reset Mix left the top bar for the Snapshots panel of the sidebar
   ("reset mix..."). It opens a dialog that groups the entries and says
-  what each one does; a notice after each one says Ctrl+Z undoes it.
+  what each one does; the notice after each one has an Undo button. The
+  folded sidebar has a button for it too.
+- GUI: the device settings (clock, audio engine, output, global switches,
+  Control Room) moved from the popover beside the device card into the
+  Settings window, as its Device and Control Room pages. The device card
+  and its gear open them.
+- GUI: shorter tooltips, and slightly larger, brighter small text in the
+  sidebar (empty snapshot slots, group captions).
 
 ### Fixed
 - A tray that comes up after TuxMix at login (a GNOME extension that loads

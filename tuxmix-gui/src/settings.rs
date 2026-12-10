@@ -29,6 +29,8 @@ use crate::theme;
 /// The Settings window's categories, in the order of its sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
+    Device,
+    ControlRoom,
     #[default]
     General,
     Audio,
@@ -36,7 +38,9 @@ pub enum SettingsPage {
     Shortcuts,
 }
 
-const PAGES: [SettingsPage; 4] = [
+/// The card's pages, then the app's: two groups in the window's sidebar.
+const DEVICE_PAGES: [SettingsPage; 2] = [SettingsPage::Device, SettingsPage::ControlRoom];
+const APP_PAGES: [SettingsPage; 4] = [
     SettingsPage::General,
     SettingsPage::Audio,
     SettingsPage::Remote,
@@ -46,6 +50,8 @@ const PAGES: [SettingsPage; 4] = [
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
+            SettingsPage::Device => "Device",
+            SettingsPage::ControlRoom => "Control Room",
             SettingsPage::General => "General",
             SettingsPage::Audio => "Audio",
             SettingsPage::Remote => "TotalMix Remote",
@@ -57,7 +63,7 @@ impl SettingsPage {
 /// The Settings card's size caps at `ui_scale == 1.0`. Capped rather than
 /// fixed, so a small window shrinks the card instead of clipping it.
 const SETTINGS_W: f32 = 640.0;
-const SETTINGS_H: f32 = 440.0;
+const SETTINGS_H: f32 = 520.0;
 const NAV_W: f32 = 150.0;
 /// The Reset Mix card's width cap.
 const RESET_W: f32 = 460.0;
@@ -366,15 +372,31 @@ fn shortcuts_page(scale: f32) -> Element<'static, Message> {
 pub fn settings_modal(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
 
-    let mut nav = column![].spacing(theme::SPACE_TIGHT * scale);
-    for page in PAGES {
-        nav = nav.push(
-            button(text(page.title()).size(theme::TEXT_SM * scale))
-                .padding([theme::SPACE_MD * scale, theme::SPACE_LG * scale])
-                .width(Length::Fill)
-                .style(theme::segment_cell(state.settings_page == page))
-                .on_press(Message::SettingsPage(page)),
-        );
+    let entry = |page: SettingsPage| {
+        button(text(page.title()).size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_MD * scale, theme::SPACE_LG * scale])
+            .width(Length::Fill)
+            .style(theme::segment_cell(state.settings_page == page))
+            .on_press(Message::SettingsPage(page))
+    };
+    let caption = |label: &'static str| {
+        container(
+            text(label)
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_MICRO * scale),
+        )
+        .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+    };
+    let mut nav = column![caption("THIS CARD")].spacing(theme::SPACE_TIGHT * scale);
+    for page in DEVICE_PAGES {
+        if page != SettingsPage::ControlRoom || crate::app::has_control_room(state) {
+            nav = nav.push(entry(page));
+        }
+    }
+    nav = nav.push(Space::new().height(Length::Fixed(theme::SPACE_LG * scale)));
+    nav = nav.push(caption("TUXMIX"));
+    for page in APP_PAGES {
+        nav = nav.push(entry(page));
     }
     nav = nav.push(Space::new().height(Length::Fill));
     nav = nav.push(
@@ -390,6 +412,16 @@ pub fn settings_modal(state: &TuxMix) -> Element<'_, Message> {
         .height(Length::Fill);
 
     let body = match state.settings_page {
+        SettingsPage::Device => crate::app::device_page(state, false),
+        SettingsPage::ControlRoom if crate::app::has_control_room(state) => {
+            crate::app::device_page(state, true)
+        }
+        SettingsPage::ControlRoom => text(
+            "The Control Room needs the RME protocol and a Main output.",
+        )
+        .color(theme::TEXT_SEC)
+        .size(theme::TEXT_XS * scale)
+        .into(),
         SettingsPage::General => general_page(state, scale),
         SettingsPage::Audio => audio_page(state, scale),
         SettingsPage::Remote => remote_page(state, scale),
@@ -473,13 +505,13 @@ const RESET_GROUPS: [(&str, &[(ResetMix, &str)]); 4] = [
 ];
 
 /// The Reset Mix dialog. Every entry is undoable (Ctrl+Z), so a click
-/// applies it at once and a notice says how to take it back, rather than a
+/// applies it at once and a notice offers an Undo button, rather than a
 /// second "are you sure" click.
 pub fn reset_mix_modal(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let effects = state.device.protocol_features();
 
-    let mut list = column![text("Each one is undone with Ctrl+Z.")
+    let mut list = column![text("Each one can be undone (Ctrl+Z).")
         .color(theme::TEXT_SEC)
         .size(theme::TEXT_XS * scale)]
     .spacing(theme::SPACE_LG * scale);

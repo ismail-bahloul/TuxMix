@@ -1537,6 +1537,8 @@ pub enum Message {
     /// Pops `undo_stack`, pushes the current state onto `redo_stack`,
     /// applies the popped one. No-op if `undo_stack` is empty.
     Undo,
+    /// The Undo button of a notice: undoes, and takes the notice away.
+    NoticeUndo,
     /// Mirror of `Undo` against `redo_stack`.
     Redo,
     /// Expands/collapses one of the 4 sidebar panels (each has its own
@@ -1877,6 +1879,10 @@ pub struct TuxMix {
     /// The last failure worth telling the user about (a device write that
     /// was refused), shown for `NOTICE_FOR`.
     pub notice: Option<(String, Instant)>,
+    /// The time of a notice that carries an Undo button (a Reset Mix
+    /// entry): matched against the notice's own, so a later notice that
+    /// replaces it does not inherit the button.
+    pub notice_undo: Option<Instant>,
     /// The open window, if any: none while hidden in the tray.
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
@@ -1946,9 +1952,6 @@ pub struct TuxMix {
     /// opening the panel after a burst of activity isn't a blank page.
     pub osc_log: VecDeque<String>,
     pub show_osc_log: bool,
-    /// Docked drawer for global device settings (clock source, SPDIF
-    /// flags) — same pattern as `show_osc_log`, see `device_panel`.
-    pub show_device_panel: bool,
     /// Whether the About modal is open: the version, the icon and the
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
@@ -2390,6 +2393,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_in_tray: true,
         window_hidden: false,
         notice: stuck_notice(&stuck),
+        notice_undo: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
@@ -2412,7 +2416,6 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         osc_tx: None,
         osc_log: VecDeque::new(),
         show_osc_log: false,
-        show_device_panel: false,
         show_about: false,
         show_settings: false,
         settings_page: crate::settings::SettingsPage::default(),
@@ -3498,6 +3501,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SettingsPage(_)
             | Message::ShowShortcuts
             | Message::ToggleResetMix
+            | Message::NoticeUndo
             | Message::OpenUrl(_)
             | Message::Undo
             | Message::Redo
@@ -3893,7 +3897,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             crate::tray::TrayEvent::Settings => {
                 state.show_settings = true;
-                state.show_device_panel = false;
                 return show_window(state);
             }
             crate::tray::TrayEvent::Dim => return update(state, Message::DimToggle),
@@ -4038,8 +4041,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.show_settings = false;
             } else if state.strip_menu.is_some() {
                 state.strip_menu = None;
-            } else if state.show_device_panel {
-                state.show_device_panel = false;
             } else if state.show_channel_layout {
                 state.show_channel_layout = false;
             } else if route_popover_open(state) {
@@ -4619,19 +4620,20 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::ToggleOscLog => state.show_osc_log = !state.show_osc_log,
         Message::ClearOscLog => state.osc_log.clear(),
         Message::ToggleDevicePanel => {
-            state.show_device_panel = !state.show_device_panel;
-            state.show_settings = false;
+            use crate::settings::SettingsPage;
+            if device_page_open(state) {
+                state.show_settings = false;
+            } else {
+                state.show_settings = true;
+                state.settings_page = SettingsPage::Device;
+            }
         }
-        Message::ToggleSettings => {
-            state.show_settings = !state.show_settings;
-            state.show_device_panel = false;
-        }
+        Message::ToggleSettings => state.show_settings = !state.show_settings,
         Message::ToggleAbout => state.show_about = !state.show_about,
         Message::SettingsPage(page) => state.settings_page = page,
         Message::ShowShortcuts => {
             state.show_about = false;
             state.show_settings = true;
-            state.show_device_panel = false;
             state.settings_page = crate::settings::SettingsPage::Shortcuts;
         }
         Message::ToggleResetMix => state.show_reset_mix = !state.show_reset_mix,
@@ -4669,6 +4671,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
 
         // ── Right sidebar ────────────────────────────────────────────
+        Message::NoticeUndo => {
+            state.notice = None;
+            state.notice_undo = None;
+            return update(state, Message::Undo);
+        }
         Message::Undo => {
             state.undo_gesture = None;
             if let Some(scene) = state.undo_stack.pop() {
@@ -5241,7 +5248,9 @@ fn apply_reset_mix(state: &mut TuxMix, kind: ResetMix) {
     };
     match result {
         Ok(()) => {
-            state.notice = Some((format!("{kind}: done. Ctrl+Z undoes it."), Instant::now()))
+            let now = Instant::now();
+            state.notice = Some((format!("{kind}: done."), now));
+            state.notice_undo = Some(now);
         }
         Err(e) => fail(state, "reset_mix", &e),
     }
@@ -5569,9 +5578,10 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
     }
     stack(vec![
         base,
-        layer(state.show_device_panel, || device_panel(state)),
         match &state.notice {
-            Some((text, _)) => notice_toast(text, state.ui_scale),
+            Some((text, at)) => {
+                notice_toast(text, state.notice_undo == Some(*at), state.ui_scale)
+            }
             None => iced::widget::Space::new().into(),
         },
         layer(state.show_channel_layout, || channel_layout_panel(state)),
@@ -5859,7 +5869,11 @@ fn osc_log_panel(state: &TuxMix) -> Element<'_, Message> {
 /// window allows from the field that opened it. A card under that field,
 /// closed by a click anywhere outside it (or by the field / Close), is
 /// what the field promises, and sections give the flags a structure.
-fn device_panel(state: &TuxMix) -> Element<'_, Message> {
+/// The device's own settings, as pages of the Settings window: the clock,
+/// the audio engine, the output knobs and the global switches (`room`
+/// false), or TotalMix's Control Room assignments (`room` true). They used
+/// to be one tall popover beside the sidebar's device card.
+pub(crate) fn device_page(state: &TuxMix, room: bool) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let settings = state.device.settings();
     let modifiers = state.modifiers;
@@ -5890,18 +5904,6 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center)
         .into()
     };
-
-    let header = row![
-        text("Device settings")
-            .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
-        iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(text("Close").size(theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleDevicePanel),
-    ]
-    .align_y(iced::Alignment::Center);
 
     // The device's supported sample-rate classes (alt 1/2/3 — see
     // PROTOCOL.md "Sample rate"): 32/44.1/48/64/88.2, 96/128, 176.4/192.
@@ -5950,11 +5952,11 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         ))
     };
 
-    let mut body = column![header, clock]
-        .spacing(theme::SPACE_XL * scale)
+    let mut body = if room { column![] } else { column![clock] }
+        .spacing(theme::SPACE_XXL * scale)
         .width(Length::Fill);
 
-    if state.device.rate_follows_sound_server() || state.device.is_mock() {
+    if !room && (state.device.rate_follows_sound_server() || state.device.is_mock()) {
         body = body.push(engine_section(state, LABEL_W));
     }
 
@@ -6077,10 +6079,12 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             }
             grid = grid.push(line);
         }
-        body = body.push(output);
+        if !room {
+            body = body.push(output);
+        }
         // TotalMix's Mixer Settings for the Control Room's Ext. Input and
         // Talkback buttons.
-        if main_pair(state).is_some() {
+        if room && main_pair(state).is_some() {
             let inputs = state.device.inputs();
             let mut choices = vec![ExtChoice {
                 pair: None,
@@ -6212,8 +6216,10 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                 .spacing(theme::SPACE_MD * scale),
             );
         }
-        body = body.push(grid);
-    } else {
+        if !room {
+            body = body.push(grid);
+        }
+    } else if !room {
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
@@ -6230,14 +6236,28 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         );
     }
 
-    popover(state, body.into(), Message::ToggleDevicePanel, POPOVER_W)
+    body.into()
+}
+
+/// Whether the Settings window is open on one of the device's pages (the
+/// sidebar's device card shows it as pressed).
+pub(crate) fn device_page_open(state: &TuxMix) -> bool {
+    use crate::settings::SettingsPage;
+    state.show_settings
+        && matches!(
+            state.settings_page,
+            SettingsPage::Device | SettingsPage::ControlRoom
+        )
+}
+
+/// Whether the device has a Control Room page: TotalMix's assignments need
+/// the RME protocol and a Main output.
+pub(crate) fn has_control_room(state: &TuxMix) -> bool {
+    state.device.protocol_features() && main_pair(state).is_some()
 }
 
 /// The card of a popover docked beside the sidebar, closing on `close` when
 /// a click lands outside it.
-/// The width of the device and settings popovers.
-const POPOVER_W: f32 = 320.0;
-
 fn popover<'a>(
     state: &'a TuxMix,
     body: Element<'a, Message>,
@@ -6281,13 +6301,24 @@ fn popover<'a>(
 /// A refused device write, as a small card at the foot of the window. It
 /// takes no clicks (a `Space`-sized layer would levitate the cursor for the
 /// mixer below): the card alone is as big as its text.
-fn notice_toast(message: &str, scale: f32) -> Element<'_, Message> {
+/// With `undo`, the card carries an Undo button (only the button takes
+/// clicks).
+fn notice_toast(message: &str, undo: bool, scale: f32) -> Element<'_, Message> {
+    let mut line = row![text(message.to_string())
+        .size(theme::TEXT_SM * scale)
+        .color(theme::TEXT_PRIMARY)]
+    .spacing(theme::SPACE_LG * scale)
+    .align_y(iced::Alignment::Center);
+    if undo {
+        line = line.push(
+            iced::widget::button(text("Undo").size(theme::TEXT_SM * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::plain_button)
+                .on_press(Message::NoticeUndo),
+        );
+    }
     container(
-        container(
-            text(message.to_string())
-                .size(theme::TEXT_SM * scale)
-                .color(theme::TEXT_PRIMARY),
-        )
+        container(line)
         .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
         .style(theme::dialog),
     )
@@ -7696,12 +7727,12 @@ fn settings_popover(
     let can_toggle = !matches!(cid, ChannelId::Playback(_)) || p.protocol_features;
     let tip = match (cid, can_toggle) {
         (ChannelId::Playback(_), false) => {
-            "Splitting a playback pair needs the RME protocol (not in Class Compliant mode)"
+            "Needs the RME protocol"
         }
         (ChannelId::Playback(_), true) => {
-            "Stereo: one strip for the pair. Off: two mono strips, split L/R into AN1/2"
+            "Stereo pair (off: two mono strips)"
         }
-        _ => "Stereo: one strip for the pair. Off: the two channels as separate strips",
+        _ => "Stereo pair (off: two mono strips)",
     };
     col = col.push(hint(
         button(text("stereo").size(theme::TEXT_SM * scale))
@@ -8040,9 +8071,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::switch)
             .on_toggle(move |on| Message::EqEnabled(idx, on)),
         if eq.enabled {
-            "EQ on (click to bypass)"
+            "EQ on"
         } else {
-            "EQ bypassed (click to turn on)"
+            "EQ bypassed"
         },
         scale,
     ))
@@ -8332,9 +8363,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::switch)
             .on_toggle(move |on| Message::EqLowCutEnabled(idx, on)),
         if low_cut_on {
-            "Low cut on (click to switch off)"
+            "Low cut on"
         } else {
-            "Low cut off (click to switch on)"
+            "Low cut off"
         },
         scale,
     ));
@@ -11978,16 +12009,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_mix_entry_closes_its_dialog_and_says_how_to_undo() {
+    fn a_reset_mix_entry_closes_its_dialog_and_offers_an_undo() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::ToggleResetMix);
         assert!(state.show_reset_mix);
         assert!(!is_undoable(&Message::ToggleResetMix));
         let _ = update(&mut state, Message::ResetMix(ResetMix::AllStereo));
         assert!(!state.show_reset_mix);
-        let (notice, _) = state.notice.clone().expect("a notice");
-        assert!(notice.contains("Ctrl+Z"), "{notice}");
+        let (_, at) = state.notice.clone().expect("a notice");
+        assert_eq!(state.notice_undo, Some(at), "the notice has an Undo button");
         assert_eq!(state.undo_stack.len(), 1);
+        // Its Undo button takes the reset back and the notice away.
+        let _ = update(&mut state, Message::NoticeUndo);
+        assert!(state.notice.is_none());
+        assert!(state.undo_stack.is_empty());
     }
 
     #[test]
@@ -12016,15 +12051,27 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_device_popover_after_the_modal() {
+    fn the_device_card_opens_settings_on_the_device_page() {
         let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleDevicePanel);
+        assert!(super::device_page_open(&state));
+        // A second click closes it, like the popover did.
+        let _ = update(&mut state, Message::ToggleDevicePanel);
+        assert!(!state.show_settings);
+        // Open on another page, the card brings the device page up.
+        let _ = update(&mut state, Message::ToggleSettings);
+        let _ = update(
+            &mut state,
+            Message::SettingsPage(crate::settings::SettingsPage::General),
+        );
+        let _ = update(&mut state, Message::ToggleDevicePanel);
+        assert!(super::device_page_open(&state));
         state.show_about = true;
-        state.show_device_panel = true;
         let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_about);
-        assert!(state.show_device_panel);
+        assert!(state.show_settings);
         let _ = update(&mut state, Message::EscapePressed);
-        assert!(!state.show_device_panel);
+        assert!(!state.show_settings);
     }
 
     #[test]
