@@ -430,7 +430,13 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         group_gaps: in_groups.saturating_sub(1) + pb_groups.saturating_sub(1),
     };
     let pad = theme::SPACE_LG;
-    let scale = fit_scale(state.ui_scale, &dims, size, pad);
+    // Sized by the scale once one was picked (`TuxMix::strips_fit`); the
+    // grid then scrolls inside its panel, as before it fitted.
+    let scale = if state.strips_fit {
+        fit_scale(&dims, size, pad)
+    } else {
+        state.ui_scale
+    };
     let hovered_col = state.matrix_hover.map(|(_, c)| c);
 
     // ── Column header: individual output channels ("Out 1".."Out 12"),
@@ -648,11 +654,10 @@ impl GridDims {
 }
 
 /// The scale the grid is drawn at: the largest that fits the panel whole,
-/// with no scrolling, capped at `SCALE_MAX`, and never below the manual
-/// zoom. At 1.0 the grid filled a third of a 1080p window; the Mixer keeps
-/// its fixed geometry, but a grid has no reason to stay small. Zooming in
-/// past the fit still works, and scrolls as before.
-fn fit_scale(zoom: f32, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
+/// with no scrolling, with no floor nor cap, as the Mixer's strips follow
+/// the window (`app::mixer_fit_scale`). Used while `TuxMix::strips_fit` is
+/// on; a picked scale sizes the grid instead (`grid_view`).
+fn fit_scale(dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
     // Every size above is `a * scale + b`: solve for the scale that fills
     // the room. The 4 px are the panel's border and a margin for layout
     // rounding, without which an exact fit could still scroll by a pixel.
@@ -663,11 +668,14 @@ fn fit_scale(zoom: f32, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
     let (bh, ah) = (h(0.0), h(1.0) - h(0.0));
     let fit = ((room_w - bw) / aw).min((room_h - bh) / ah);
     if fit.is_finite() {
-        zoom.max(fit.min(theme::SCALE_MAX))
+        fit.max(FIT_SCALE_MIN)
     } else {
-        zoom
+        theme::SCALE_DEFAULT
     }
 }
+
+/// Only keeps the grid's scale positive in a panel too small to hold it.
+const FIT_SCALE_MIN: f32 = 0.05;
 
 #[cfg(test)]
 mod tests {

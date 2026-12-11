@@ -234,18 +234,14 @@ pub fn window_settings(size: Size, fullscreen: bool) -> window::Settings {
         // hide in the tray, or save and quit.
         exit_on_close_request: false,
         size,
-        // See `app::MIN_WINDOW`.
-        min_size: Some(Size::new(app::MIN_WINDOW.0, app::MIN_WINDOW.1)),
+        // No minimum, as TotalMix FX: see `app::MIN_WINDOW`.
+        min_size: None,
         fullscreen,
         icon: window_icon(),
         platform_specific: window::settings::PlatformSpecific {
             application_id: APP_ID.to_owned(),
             ..Default::default()
         },
-        // No enforced minimum — the adaptive scale (down to `SCALE_MIN`)
-        // plus per-row horizontal scroll and the page's vertical scroll
-        // handle small windows fine now, so a fixed 960×600 floor is just
-        // an outdated restriction on shrinking.
         ..window::Settings::default()
     }
 }

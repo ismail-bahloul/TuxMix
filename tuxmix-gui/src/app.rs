@@ -1338,19 +1338,27 @@ pub enum Message {
     /// width in `TuxMix::window_width` (coalesced, `RESIZE_THROTTLE`) so
     /// `responsive_row` can decide whether a strip row fits or scrolls.
     /// This no longer rescales anything: strips keep their current
-    /// `ui_scale` (changed only by the manual `Zoom*` / `WheelZoom`
-    /// messages), so a window drag is pure scroll/clip.
+    /// `ui_scale` (changed only by the interface size messages); the
+    /// strips' own scale follows the layout size (`mixer_fit_scale`).
     WindowResized(f32),
     /// The window's full size, kept for the preferences (`window_size`).
     WindowSize(f32, f32),
 
-    /// Ctrl+wheel — zooms the UI in/out (see `zoom`). Ignored unless Ctrl
-    /// is held (`TuxMix::modifiers`); plain wheel scrolls as normal.
-    WheelZoom(f32),
-    /// Discrete manual zoom (Ctrl+= / Ctrl+- / Ctrl+0).
+    /// The scale one step up or down (Ctrl+= / Ctrl+-, `theme::SCALE_STEP`),
+    /// or back to 100 % (Ctrl+0). As picking one in Settings, it turns
+    /// `strips_fit` off.
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// A scale picked in Settings.
+    SetInterfaceSize(f32),
+    /// A mouse wheel or touchpad scroll, in wheel notches (`WheelZoom`'s
+    /// handler only acts on it with Ctrl held: Ctrl+wheel steps the scale
+    /// by `theme::SCALE_FINE_STEP` a notch).
+    WheelZoom(f32),
+    /// The strips follow the window (true: the fit button, or the switch
+    /// in Settings) or the scale (false).
+    SetStripsFit(bool),
     /// The monitor's logical size, asked once at the first launch to pick
     /// a sensible starting zoom (`initial_zoom_for`).
     MonitorSize(Option<iced::Size>),
@@ -1860,12 +1868,25 @@ pub struct TuxMix {
     /// TotalMix's Mixer Settings > Talkback > Input: the input channel the
     /// talkback mic is on. Talkback does nothing without one.
     pub talkback_input: Option<usize>,
-    /// Manual UI zoom for the mixer/matrix views — every text size and
-    /// widget dimension there is multiplied by this. Changed only by
-    /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
-    /// to window size, so resizing never rescales anything — strips keep
-    /// fixed geometry and rows/pages scroll. `SCALE_DEFAULT` is the default.
+    /// The scale, as TotalMix FX's "Set Scale to": between
+    /// `theme::SCALE_MIN` and `theme::SCALE_MAX` on the
+    /// `theme::SCALE_FINE_STEP` grid, picked in Settings (quick picks
+    /// `theme::INTERFACE_SIZES`) or stepped by `ZoomIn`/`ZoomOut`/
+    /// `ZoomReset` and Ctrl+wheel. It always sizes the sidebar, the top
+    /// bar, the panels and menus; it sizes the strips too once picking it
+    /// has turned `strips_fit` off.
     pub ui_scale: f32,
+    /// Whether the strips follow the window (`mixer_fit_scale`,
+    /// `matrix::fit_scale`, `quick_fit`) rather than `ui_scale`. On by
+    /// default; picking a scale turns it off and the fit button at the
+    /// corner of the page (`with_fit_button`) turns it back on, as in TotalMix.
+    pub strips_fit: bool,
+    /// Whether the user ever set `strips_fit`, so the default is never
+    /// saved as a choice (see `prefs::Prefs::strips_fit`).
+    pub strips_fit_chosen: bool,
+    /// Ctrl+wheel notches not yet turned into a scale step (see
+    /// `Message::WheelZoom`).
+    pub wheel_zoom_acc: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
     /// its own, in which case this only affects the next F11 toggle.
@@ -1927,9 +1948,6 @@ pub struct TuxMix {
     pub remote_error: Option<String>,
     /// The first launch has no saved zoom: pick one from the monitor.
     pub initial_zoom_pending: bool,
-    /// The sidebar was folded by a narrow window (not by the user), so it
-    /// reopens when the window widens again.
-    pub auto_folded: bool,
     /// When the last resize was actually applied to `window_width`/
     /// `ui_scale` (`None` = never) — the resize coalescing throttle (see
     /// `RESIZE_THROTTLE`) compares against this so a stream of `Resized`
@@ -2411,6 +2429,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         talkback_dim_db: -20.0,
         talkback_input: None,
         ui_scale: theme::SCALE_DEFAULT,
+        strips_fit: true,
+        strips_fit_chosen: false,
+        wheel_zoom_acc: 0.0,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
@@ -2432,7 +2453,6 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         remote: None,
         remote_error: None,
         initial_zoom_pending: false,
-        auto_folded: false,
         window_width: 1280.0,
         last_resize_applied: None,
         pending_resize_width: None,
@@ -2564,6 +2584,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         two_row: None,
         row_mode: Some(state.row_mode),
         ui_scale: Some(state.ui_scale),
+        strips_fit: state.strips_fit_chosen.then_some(state.strips_fit),
         labels,
         show_original_names: state.show_original_names,
         window_size: state.window_size,
@@ -2631,8 +2652,14 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         _ => RowMode::Auto,
     };
     if let Some(z) = prefs.ui_scale {
-        state.ui_scale = z.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-    } else {
+        // Hand-edited or out-of-range values land on the grid.
+        state.ui_scale = snap_scale(z);
+    }
+    if let Some(fit) = prefs.strips_fit {
+        state.strips_fit = fit;
+        state.strips_fit_chosen = true;
+    }
+    if prefs.ui_scale.is_none() {
         // Never saved: the first launch, see `Message::MonitorSize`.
         state.initial_zoom_pending = true;
     }
@@ -2850,10 +2877,12 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
             | Message::SetRowMode(_)
-            | Message::WheelZoom(_)
             | Message::ZoomIn
             | Message::ZoomOut
             | Message::ZoomReset
+            | Message::SetInterfaceSize(_)
+            | Message::SetStripsFit(_)
+            | Message::WheelZoom(_)
             | Message::SetKeepInTray(_)
             | Message::SetMainOut(_)
             | Message::SetExtInput(_)
@@ -3506,10 +3535,12 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EscapePressed
             | Message::WindowResized(_)
             | Message::WindowSize(..)
-            | Message::WheelZoom(_)
             | Message::ZoomIn
             | Message::ZoomOut
             | Message::ZoomReset
+            | Message::SetInterfaceSize(_)
+            | Message::SetStripsFit(_)
+            | Message::WheelZoom(_)
             | Message::MonitorSize(_)
             | Message::CloseRequested
             | Message::WindowClosed(_)
@@ -4057,16 +4088,39 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.view = v;
             state.matrix_hover = None;
         }
-        Message::WheelZoom(y) => {
-            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own).
-            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
-                zoom(state, if y > 0.0 { ZOOM_STEP } else { -ZOOM_STEP });
+        // Picking a scale sizes the strips by it, as TotalMix's "Set Scale
+        // to" does, until the fit button turns the window fit back on.
+        Message::ZoomIn => set_scale(state, state.ui_scale + theme::SCALE_STEP),
+        Message::ZoomOut => set_scale(state, state.ui_scale - theme::SCALE_STEP),
+        Message::ZoomReset => set_scale(state, theme::SCALE_DEFAULT),
+        Message::SetInterfaceSize(size) => set_scale(state, size),
+        Message::WheelZoom(notches) => {
+            // Ctrl+wheel steps the scale, as Ctrl+= / Ctrl+- (and so, from
+            // the fit, picks a scale as they do). A plain wheel is left to
+            // the scrollables, faders and knobs (which ignore it with Ctrl
+            // held). One notch is `theme::SCALE_FINE_STEP`; notches add
+            // up, since a touchpad sends many small ones, and one step per
+            // event would race through the range.
+            if !state.modifiers.contains(keyboard::Modifiers::CTRL) {
+                state.wheel_zoom_acc = 0.0;
+            } else {
+                // A turn the other way starts afresh: what was left of
+                // the other direction would eat the first notch.
+                if state.wheel_zoom_acc * notches < 0.0 {
+                    state.wheel_zoom_acc = 0.0;
+                }
+                state.wheel_zoom_acc += notches;
+                let whole = state.wheel_zoom_acc.trunc();
+                if whole != 0.0 {
+                    state.wheel_zoom_acc -= whole;
+                    set_scale(state, state.ui_scale + whole * theme::SCALE_FINE_STEP);
+                }
             }
         }
-        Message::ZoomIn => zoom(state, ZOOM_STEP),
-        Message::ZoomOut => zoom(state, -ZOOM_STEP),
-        Message::ZoomReset => state.ui_scale = theme::SCALE_DEFAULT,
+        Message::SetStripsFit(on) => {
+            state.strips_fit = on;
+            state.strips_fit_chosen = true;
+        }
         Message::MonitorSize(size) => {
             if std::mem::take(&mut state.initial_zoom_pending) {
                 if let Some(size) = size {
@@ -4086,19 +4140,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::ModifiersChanged(m) => state.modifiers = m,
         Message::WindowSize(w, h) => {
-            // A narrow window folds the sidebar, and a wider one brings it
-            // back (only if the window folded it: a user's own fold stays).
-            let was_narrow = state
-                .window_size
-                .is_some_and(|(pw, _)| sidebar_does_not_fit(state, pw));
-            let narrow = sidebar_does_not_fit(state, w);
-            if narrow && !was_narrow && state.sidebar_open {
-                state.sidebar_open = false;
-                state.auto_folded = true;
-            } else if !narrow && was_narrow && state.auto_folded {
-                state.sidebar_open = true;
-                state.auto_folded = false;
-            }
+            // The sidebar stays as the user left it, whatever the width
+            // (it used to fold itself in a narrow window).
             state.window_size = Some((w, h));
             return update(state, Message::WindowResized(w));
         }
@@ -4795,7 +4838,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::ToggleSidebar => {
             state.sidebar_open = !state.sidebar_open;
-            state.auto_folded = false;
         }
         Message::SidebarResize(dx) => {
             state.sidebar_width =
@@ -5590,15 +5632,14 @@ fn handle_global_event(
         iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
             Some(Message::PointerReleased)
         }
-        iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta, .. }) => {
-            // Reported every wheel tick; `update` decides whether it's a
-            // zoom (Ctrl held) or leaves it alone (plain scroll handled by
-            // the widget tree).
-            let y = match delta {
+        iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
+            // In wheel notches: a touchpad reports pixels, about
+            // `WHEEL_PX_PER_NOTCH` of them to a notch.
+            let notches = match delta {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
-                iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => y / WHEEL_PX_PER_NOTCH,
             };
-            Some(Message::WheelZoom(y))
+            Some(Message::WheelZoom(notches))
         }
         iced::Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowSize(size.width, size.height))
@@ -5621,6 +5662,7 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
         View::Mixer => mixer_view(state),
         View::Matrix => matrix_view(state),
     };
+    let content = with_fit_button(state, content);
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
     // child the real window height for layout/hit-testing, even though
@@ -7109,12 +7151,24 @@ fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
 /// the window height. The Mixer puts a `responsive` between this and
 /// `page_frame`, to size its faders to the height it is given.
 fn page_scroll<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    // With a spacing the scrollbar is embedded: while the page overflows it
+    // gets a lane of its own (`PAGE_SCROLLBAR_LANE`) instead of floating
+    // over the strips at the right edge (it ran over the Control Room's
+    // buttons). A page that fits gives the lane back.
     scrollable(body)
-        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .direction(scrollable::Direction::Vertical(
+            theme::thin_scrollbar().spacing(PAGE_SCROLLBAR_SPACING),
+        ))
         .width(Length::Fill)
         .style(theme::scrollable)
         .into()
 }
+
+/// The gap between the page's scrollbar and its content.
+const PAGE_SCROLLBAR_SPACING: f32 = theme::SPACE_SM;
+/// The width the page's scrollbar takes while the page scrolls: the bar
+/// (`theme::thin_scrollbar`, 4 px) and its gap.
+const PAGE_SCROLLBAR_LANE: f32 = 4.0 + PAGE_SCROLLBAR_SPACING;
 
 /// A page's frame: the root background and padding, filling the window,
 /// and the click on empty space that clears the selection.
@@ -7642,31 +7696,20 @@ fn apply_pending_resize(state: &mut TuxMix) {
 
 // ── Scale: initial zoom, fit, sidebar ────────────────────────────
 
-/// The smallest window the app opens at (logical px). Width: a strip row at
-/// the minimum zoom plus the folded rail and the top bar's tools; height: one
-/// row of strips under the top bar (the rest scrolls). It was 960x600, a
-/// round number rather than a measured one, and it kept a window that fits
-/// everything at 80 % from being any smaller.
-pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+/// The smallest saved size the window reopens at (logical px), so a broken
+/// `window_size` in the prefs never opens a window too small to find. The
+/// window itself has no minimum: as in TotalMix FX it shrinks as far as the
+/// user drags it, the strips scaling down with the height and the rows
+/// scrolling sideways. It was 640x420 until 2026-12-11 (and 960x600
+/// before that).
+pub(crate) const MIN_WINDOW: (f32, f32) = (200.0, 150.0);
 /// See `top_bar`: in window pixels at a UI scale of 1.0.
 const TOP_BAR_COMPACT_W: f32 = 1000.0;
 
-/// Whether, in a window `w` wide, the sidebar would leave the widest strip
-/// row less room than it needs at the current zoom (the sidebar then folds
-/// itself, see `Message::WindowSize`). Measured against the real row widths
-/// rather than a fixed threshold: at 80 % everything fits beside the
-/// sidebar in 970 px, at 130 % it needs more than 1300.
-fn sidebar_does_not_fit(state: &TuxMix, w: f32) -> bool {
-    let (inputs, playbacks, outputs) = unit_row_widths(state);
-    let row = inputs.max(playbacks).max(outputs) * state.ui_scale;
-    let sidebar = state.sidebar_width * sidebar_scale(state);
-    // Slack so the fold is not on the very edge of "just fits".
-    w < row + sidebar + 2.0 * theme::SPACE_XL + 4.0 + 24.0
-}
-/// The sidebar scales with the zoom only up to this: it is a column of
-/// small controls, and at the strips' 175 % it was as wide as half a
-/// small window for no gain.
-const SIDEBAR_SCALE_MAX: f32 = 1.25;
+/// The sidebar follows the scale all the way up (it stopped at 125 % when
+/// the zoom drove the strips alone; it never folds itself now, so a large
+/// scale in a small window is the user's call).
+const SIDEBAR_SCALE_MAX: f32 = theme::SCALE_MAX;
 /// Where a low cut that was never on starts when it is switched on: a common
 /// rumble filter, where 20 Hz would do nothing audible and read as a switch
 /// that does not work.
@@ -7683,8 +7726,6 @@ pub(crate) fn initial_zoom_for(height: f32) -> f32 {
         1.5
     } else if height >= 1300.0 {
         1.25
-    } else if height >= 1100.0 {
-        1.1
     } else {
         theme::SCALE_DEFAULT
     }
@@ -7696,71 +7737,75 @@ pub(crate) fn sidebar_scale(state: &TuxMix) -> f32 {
     state.ui_scale.clamp(SIDEBAR_SCALE_MIN, SIDEBAR_SCALE_MAX)
 }
 
-/// One strip's width at scale 1 (collapsed or full).
-fn unit_strip_width(state: &TuxMix, cid: ChannelId) -> f32 {
-    if state.collapsed.contains(&cid) {
-        strip::COLLAPSED_W
-    } else {
-        strip::full_width(cid)
+/// The page with, at its bottom right corner, the button that makes the
+/// strips follow the window again, as the square at the corner of TotalMix
+/// FX's mixer after "Set Scale to". Only while they follow the scale: with
+/// the fit on there is nothing to bring back (the switch in Settings turns
+/// it off). Sits in the corner the page's scrollbars leave free.
+fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Element<'a, Message> {
+    if state.strips_fit {
+        return content;
     }
+    let scale = state.ui_scale;
+    let size = 22.0 * scale;
+    let fit = hint(
+        button(
+            iced::widget::canvas(crate::widgets::fit_icon::FitIcon {
+                color: theme::TEXT_PRIMARY,
+                scale,
+            })
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
+        )
+        .padding(0)
+        .style(theme::action_button)
+        .on_press(Message::SetStripsFit(true)),
+        "Fit the strips to the window",
+        scale,
+    );
+    stack![
+        content,
+        container(fit)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(theme::SPACE_SM),
+    ]
+    .into()
 }
 
-/// The widths, at scale 1, of the mixer's three rows (inputs, playbacks,
-/// outputs): a linked pair is one strip, a split one two.
-fn unit_row_widths(state: &TuxMix) -> (f32, f32, f32) {
-    let row = |n_pairs: usize, linked: &dyn Fn(usize) -> bool, id: &dyn Fn(usize) -> ChannelId| {
-        let mut w = 0.0;
-        let mut n = 0usize;
-        for pair in 0..n_pairs {
-            let l = pair * 2;
-            let shown: &[usize] = if linked(pair) { &[0] } else { &[0, 1] };
-            for k in shown {
-                w += unit_strip_width(state, id(l + k));
-                n += 1;
-            }
-        }
-        w + n.saturating_sub(1) as f32 * theme::SPACE_MD
-    };
-    (
-        row(
-            state.device.inputs().len() / 2,
-            &|p| state.device.input_pair_linked(p),
-            &ChannelId::Input,
-        ),
-        row(
-            state.device.playbacks().len() / 2,
-            &|p| state.device.playback_linked(p),
-            &ChannelId::Playback,
-        ),
-        row(
-            state.device.output_pair_count(),
-            &|p| state.device.output_linked(p),
-            &ChannelId::Output,
-        ),
-    )
+/// Touchpad scroll pixels to one wheel notch, for Ctrl+wheel scaling.
+const WHEEL_PX_PER_NOTCH: f32 = 50.0;
+
+/// Picks `size` as the scale, and with it sizes the strips by it.
+fn set_scale(state: &mut TuxMix, size: f32) {
+    state.ui_scale = snap_scale(size);
+    state.strips_fit = false;
+    state.strips_fit_chosen = true;
 }
 
-/// How much one zoom step changes `ui_scale` (a Ctrl+molette notch, or one
-/// Ctrl+= / Ctrl+- press). The scale is decoupled from window size — fixed
-/// geometry, rows and pages scroll — so this is the only thing that moves it.
-const ZOOM_STEP: f32 = 0.1;
-
-/// Moves `ui_scale` by `delta`, clamped to the manual-zoom range
-/// (`SCALE_MIN`..`SCALE_MAX`). `ZoomReset` sets `SCALE_DEFAULT` directly.
-fn zoom(state: &mut TuxMix, delta: f32) {
-    state.ui_scale = (state.ui_scale + delta).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+/// `size` on the `theme::SCALE_FINE_STEP` grid, between `theme::SCALE_MIN`
+/// and `theme::SCALE_MAX`, so repeated steps never drift (1.2999...) and
+/// a preset compares equal.
+fn snap_scale(size: f32) -> f32 {
+    let size = if size.is_finite() { size } else { theme::SCALE_DEFAULT };
+    // Divided by a whole number of steps per unit, so 21 steps give the
+    // f32 nearest to 1.05, not 21 * 0.05 = 1.0500001.
+    let per_unit = (1.0 / theme::SCALE_FINE_STEP).round();
+    ((size * per_unit).round() / per_unit).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever
 /// `strip::strip()` actually renders (collapsed vs. full) — used to
 /// decide if a row fits without scrolling, see `responsive_row`.
-fn rendered_strip_width(state: &TuxMix, cid: ChannelId) -> f32 {
+fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let w = if state.collapsed.contains(&cid) {
         strip::COLLAPSED_W
     } else {
         strip::full_width(cid)
     };
-    w * state.ui_scale
+    w * scale
 }
 
 /// Wraps a strip row: always left-aligned (stuck to the window's left
@@ -8565,6 +8610,7 @@ fn with_flyout<'a>(
     row_element: Element<'a, Message>,
     open: Option<(f32, f32)>,
     room: f32,
+    scale: f32,
 ) -> Element<'a, Message> {
     let Some((right, strip_w)) = open else {
         return row_element;
@@ -8581,7 +8627,7 @@ fn with_flyout<'a>(
     {
         return row_element;
     }
-    let content = route_popover(state, strip::FLYOUT_W, state.ui_scale);
+    let content = route_popover(state, strip::FLYOUT_W, scale);
     // `opaque` captures clicks across its *own* widget's bounds — those
     // have to be just the small popover itself (its natural, tightly-fit
     // size), not the Length::Fill positioning container around it. Get
@@ -8622,27 +8668,27 @@ fn with_flyout<'a>(
 }
 
 /// The Mixer view. The body is laid out inside a `responsive`, so it knows
-/// the height the page gives it and can stretch the faders to fill it
-/// (`mixer_fader_extra`).
+/// the room the page gives it: its scale follows the height, as TotalMix
+/// FX's does (`mixer_fit_scale`), and is worked out again on every layout
+/// pass, so it follows a window drag frame by frame.
 fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
     page_frame(iced::widget::responsive(move |size| {
-        page_scroll(mixer_body(state, size.height))
+        page_scroll(mixer_body(state, size))
     }))
 }
 
-/// A full strip card's height at scale 1 with the base `FADER_H` fader,
-/// measured on screen (the card is the sum of many small rows, several of
-/// them text, so it is not derived on paper). Only used to work out how
-/// much room is left for the faders: erring high leaves a few pixels
-/// unused, erring low would make the page scroll.
-const STRIP_CARD_H: f32 = 331.0;
+/// A full strip card's height with the base `FADER_H` fader is
+/// `STRIP_CARD_H * scale + STRIP_CARD_FIXED`: part of it (borders, some
+/// padding, text rounded to whole pixels) does not scale. Measured on
+/// screen at 63, 91, 118 and 165 % (the card is the sum of many small rows,
+/// several of them text, so it is not derived on paper); a plain `331 *
+/// scale` was right at 100 % but 15 px too tall per row at 165 %, which
+/// showed as an empty band under the outputs. A section header is counted
+/// in with it, as `SECTION_HEADER_H * scale`.
+const STRIP_CARD_H: f32 = 324.0;
+const STRIP_CARD_FIXED: f32 = 7.0;
 /// A section header's height at scale 1 (`section_header`).
 const SECTION_HEADER_H: f32 = 18.0;
-/// The submix hint's height at scale 1 (`TEXT_XS` on one line).
-const SUBMIX_HINT_H: f32 = 14.0;
-/// Room kept free under each row for a horizontal scrollbar, when a row
-/// is wider than the window.
-const ROW_SLACK: f32 = 8.0;
 /// The tallest a fader grows, as a multiple of its base height: past this
 /// a very tall window gets a long fader for no gain in resolution.
 const FADER_STRETCH_MAX: f32 = 2.0;
@@ -8652,21 +8698,22 @@ const FADER_STRETCH_MAX: f32 = 2.0;
 const FADER_SHRINK_MIN: f32 = 0.8;
 
 /// Fader height (pixels) to add to the base one so that `rows` rows of
-/// strips fill `height`, the page's inner height. Negative when the rows
+/// strips fill `height`, the page's inner height. A row that scrolls
+/// sideways needs no room for its scrollbar: `theme::thin_scrollbar` floats
+/// over the strips (measured: the rows are as tall either way). Negative
+/// when the rows
 /// are a bit too tall at the base size: the faders shrink so nothing
 /// scrolls. When even `FADER_SHRINK_MIN` would not fit, they keep their
 /// base size and the page scrolls: shorter faders would only cost
 /// resolution there.
 fn mixer_fader_extra(height: f32, rows: usize, scale: f32) -> f32 {
     let rows_f = rows as f32;
-    // Each row has a header and the gap under it; the first one also has
-    // the submix hint and its gap; the sections are one gap apart.
+    // Each row has a header and the gap under it; the sections are one
+    // gap apart.
     let chrome = rows_f * (SECTION_HEADER_H * scale + theme::SPACE_LG)
-        + SUBMIX_HINT_H * scale
-        + theme::SPACE_LG
         + (rows_f - 1.0) * theme::SPACE_LG;
-    let strips = rows_f * (STRIP_CARD_H * scale + ROW_SLACK);
-    let spare = (height - chrome - strips) / rows_f;
+    let strips = rows_f * (STRIP_CARD_H * scale + STRIP_CARD_FIXED);
+    let spare = (height - chrome - strips) / rows_f - MIXER_FIT_MARGIN;
     let base = strip::FADER_H * scale;
     if spare < base * (FADER_SHRINK_MIN - 1.0) {
         return 0.0;
@@ -8674,19 +8721,62 @@ fn mixer_fader_extra(height: f32, rows: usize, scale: f32) -> f32 {
     spare.min(base * (FADER_STRETCH_MAX - 1.0))
 }
 
+/// The smallest the Mixer's strips get on a low window. No real floor, as
+/// in TotalMix FX: this only keeps the scale positive on a window too low
+/// to hold anything.
+const MIXER_SCALE_MIN: f32 = 0.05;
+/// The largest they get on a tall one: no cap, as in TotalMix FX.
+const MIXER_SCALE_MAX: f32 = f32::INFINITY;
+/// Pixels kept free per row, so that the text rows, which round up to
+/// whole pixels (about one per row, measured at 82 %), never make an exact
+/// fit scroll by a pixel. Left out of the faders' stretch too, or they
+/// would take it back.
+const MIXER_FIT_MARGIN: f32 = 2.0;
+
+/// The scale at which `rows` rows of strips fill `height`, the page's
+/// inner height, between `MIXER_SCALE_MIN` and `MIXER_SCALE_MAX`. TotalMix
+/// FX sizes its mixer the same way: from the window's height, the rows
+/// always in view, while a row wider than the window scrolls sideways.
+/// Every height `mixer_fader_extra` adds up is `a * scale + b`: this solves
+/// it for the scale with no fader stretch.
+fn mixer_fit_scale(height: f32, rows: usize) -> f32 {
+    let rows_f = rows as f32;
+    let per_scale = rows_f * (SECTION_HEADER_H + STRIP_CARD_H);
+    let fixed = (2.0 * rows_f - 1.0) * theme::SPACE_LG
+        + rows_f * (STRIP_CARD_FIXED + MIXER_FIT_MARGIN);
+    let fit = (height - fixed) / per_scale;
+    if fit.is_finite() {
+        fit.clamp(MIXER_SCALE_MIN, MIXER_SCALE_MAX)
+    } else {
+        theme::SCALE_DEFAULT
+    }
+}
+
+/// The largest scale at which a row `width(scale)` wide fits `available`.
+/// A row's width is `a * scale + b` (strips and panels scale, the gaps
+/// between strips do not), so two samples give it exactly.
+fn width_fit_scale(width: impl Fn(f32) -> f32, available: f32) -> f32 {
+    let b = width(0.0);
+    let a = width(1.0) - b;
+    if a <= 0.0 {
+        return f32::INFINITY;
+    }
+    (available - b) / a
+}
+
 /// The width an open Settings, EQ or Trim panel adds beside a strip in the
 /// Mixer (the panel and the gap before it), or 0 with none open. These
 /// panels push the row rather than overlaying it (see `with_flyout`).
-fn pushed_panel_width(state: &TuxMix, cid: ChannelId) -> f32 {
+fn pushed_panel_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let open = |kind| state.flyout_open.contains(&(cid, kind));
     let panel = if open(strip::FlyoutKind::Settings) {
         // Same width as the strip itself (see the reference design).
-        strip::full_width(cid) * state.ui_scale
+        strip::full_width(cid) * scale
     } else if !matches!(cid, ChannelId::Input(_)) {
         // Only inputs have EQ and Trim panels.
         return 0.0;
     } else if open(strip::FlyoutKind::Eq) {
-        strip::EQ_FLYOUT_W * state.ui_scale
+        strip::EQ_FLYOUT_W * scale
     } else if open(strip::FlyoutKind::Trim) {
         strip::FLYOUT_W
     } else {
@@ -8712,19 +8802,16 @@ fn shown_channels(
 }
 
 /// A row's on-screen width: its strips, their open panels and the gaps.
-fn strips_row_width(state: &TuxMix, cids: &[ChannelId]) -> f32 {
+fn strips_row_width(state: &TuxMix, cids: &[ChannelId], scale: f32) -> f32 {
     let content: f32 = cids
         .iter()
-        .map(|&cid| rendered_strip_width(state, cid) + pushed_panel_width(state, cid))
+        .map(|&cid| rendered_strip_width(state, cid, scale) + pushed_panel_width(state, cid, scale))
         .sum();
     content + cids.len().saturating_sub(1) as f32 * theme::SPACE_MD
 }
 
-fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
-    // Whether inputs and playbacks share a row decides how many rows the
-    // height is shared between, so it is worked out first, from the
-    // widths alone (they do not depend on the fader height).
-    let scale = state.ui_scale;
+fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
+    let height = size.height;
     let mut input_cids = shown_channels(
         state.device.inputs().len() / 2,
         |p| state.device.input_pair_linked(p),
@@ -8737,29 +8824,61 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     );
     input_cids.retain(|c| !state.hidden.contains(c));
     pb_cids.retain(|c| !state.hidden.contains(c));
-    // `page_frame`'s own horizontal padding, plus a small safety margin so a
-    // borderline-fitting row biases toward scrolling instead of clipping.
-    // The sidebar's width comes off too: the mixer only gets what is left
-    // of the window beside it (this used to measure against the whole
-    // window, so a row could overflow under the sidebar without ever
-    // switching to its scrolling form).
-    let sidebar_w = sidebar_px(state);
-    let available_width = (state.window_width - sidebar_w - 2.0 * theme::SPACE_XL - 4.0).max(0.0);
-    let side_gap = theme::SPACE_XXL * scale;
-    let side_by_side_width =
-        strips_row_width(state, &input_cids) + side_gap + strips_row_width(state, &pb_cids);
-    // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
-    // side, outputs underneath. Always honored once chosen: when the two
-    // blocks are wider than the window, the top row scrolls sideways like
-    // any other over-wide strip row. (It used to fall back to the stacked
-    // layout instead, so on a narrower window the switch lit up and
-    // nothing changed.)
-    let two_rows = match state.row_mode {
-        RowMode::Two => true,
-        RowMode::Three => false,
-        RowMode::Auto => side_by_side_width <= available_width,
+    // The page's inner width, beside the sidebar and inside `page_frame`'s
+    // padding, as this layout pass sees it (the throttled `window_width`
+    // would lag a drag), less a small margin so a borderline-fitting row
+    // biases toward scrolling instead of clipping.
+    // At a chosen scale the page may scroll down, and its scrollbar then
+    // takes a lane at the right (`page_scroll`): keep it out of the rows'
+    // width so they are not pushed into a sideways scroll by it. Fitted,
+    // the page never scrolls down.
+    let lane = if state.strips_fit { 0.0 } else { PAGE_SCROLLBAR_LANE };
+    let available_width = (size.width - 4.0 - lane).max(0.0);
+    let side_by_side_width = |scale: f32| {
+        strips_row_width(state, &input_cids, scale)
+            + theme::SPACE_XXL * scale
+            + strips_row_width(state, &pb_cids, scale)
     };
+    // The scale follows the height (`mixer_fit_scale`), so how many rows
+    // share it is decided first. TotalMix's "2 Row" (Options panel):
+    // inputs and playbacks side by side, outputs underneath. Always
+    // honored once chosen: when the two blocks are wider than the window,
+    // the top row scrolls sideways like any other over-wide strip row.
+    // Auto takes whichever layout gives the larger strips: two rows as
+    // large as both the height and the width allow, or three.
+    let three = mixer_fit_scale(height, 3);
+    let (two_rows, scale) = if !state.strips_fit {
+        // Sized by the scale: rows that do not fit scroll, as before the
+        // fit (and as TotalMix after "Set Scale to").
+        let scale = state.ui_scale;
+        let two_rows = match state.row_mode {
+            RowMode::Two => true,
+            RowMode::Three => false,
+            RowMode::Auto => side_by_side_width(scale) <= available_width,
+        };
+        (two_rows, scale)
+    } else {
+        match state.row_mode {
+        RowMode::Two => (true, mixer_fit_scale(height, 2)),
+        RowMode::Three => (false, three),
+        RowMode::Auto => {
+            let two = mixer_fit_scale(height, 2)
+                // A hair under the exact fit, so float rounding cannot
+                // make the row a fraction wider than the room and scroll.
+                .min(width_fit_scale(side_by_side_width, available_width) - 0.001);
+            if two > three {
+                (true, two)
+            } else {
+                (false, three)
+            }
+        }
+        }
+    };
+    let side_gap = theme::SPACE_XXL * scale;
+    let side_by_side_width = side_by_side_width(scale);
+    // Zero at an exact fit.
     let fader_extra = mixer_fader_extra(height, if two_rows { 2 } else { 3 }, scale);
+
 
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
     // as ONE strip driving both channels; a split pair shows its two
@@ -8797,6 +8916,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
             }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
+            params.scale = scale;
             if linked {
                 // Combined "AN1/2"-style label for the linked bus. EQ
                 // (idx < 4 only) still only reaches this representative
@@ -8815,7 +8935,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 params.meter2_available = state.device.has_input_meter(l + 1);
             }
             let strip_widget = strip_with_menu(state, params);
-            let mut item_width = rendered_strip_width(state, cid);
+            let mut item_width = rendered_strip_width(state, cid, scale);
             // Settings/EQ push the row instead of overlaying it (see
             // `with_flyout`'s doc comment for why) — done here, by
             // widening this loop iteration's own item, rather than in
@@ -8831,10 +8951,10 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 // a dropdown list of bus names and a settings panel of
                 // knobs/buttons don't need to match each other's width,
                 // just their own strip's.
-                let panel_w = strip::full_width(cid) * state.ui_scale;
+                let panel_w = strip::full_width(cid) * scale;
                 input_strips = input_strips.push(strip_with_panel(
                     strip_widget,
-                    settings_popover(state, cid, panel_w, state.ui_scale),
+                    settings_popover(state, cid, panel_w, scale),
                 ));
                 item_width += panel_w;
             } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Eq)) {
@@ -8842,10 +8962,10 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 // matrix rather than matching the (much narrower) strip
                 // width. `EQ_FLYOUT_W` is the width at scale 1.0, so the
                 // manual zoom scales the panel with its contents.
-                let panel_w = strip::EQ_FLYOUT_W * state.ui_scale;
+                let panel_w = strip::EQ_FLYOUT_W * scale;
                 input_strips = input_strips.push(strip_with_panel(
                     strip_widget,
-                    eq_popover(state, cid, panel_w, state.ui_scale),
+                    eq_popover(state, cid, panel_w, scale),
                 ));
                 item_width += panel_w;
             } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Trim)) {
@@ -8856,7 +8976,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 let panel_w = strip::FLYOUT_W;
                 input_strips = input_strips.push(strip_with_panel(
                     strip_widget,
-                    trim_popover(state, cid, panel_w, state.ui_scale),
+                    trim_popover(state, cid, panel_w, scale),
                 ));
                 item_width += panel_w;
             } else {
@@ -8899,6 +9019,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
             }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
+            params.scale = scale;
             if linked {
                 if let Some(right) = state.device.playbacks().get(l + 1) {
                     params.name = pair_bus_label(&params.name, &right.name);
@@ -8908,15 +9029,15 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 params.meter2_available = playback_meter_available(state, l + 1);
             }
             let strip_widget = strip_with_menu(state, params);
-            let mut item_width = rendered_strip_width(state, cid);
+            let mut item_width = rendered_strip_width(state, cid, scale);
             if state
                 .flyout_open
                 .contains(&(cid, strip::FlyoutKind::Settings))
             {
-                let panel_w = strip::full_width(cid) * state.ui_scale;
+                let panel_w = strip::full_width(cid) * scale;
                 pb_strips = pb_strips.push(strip_with_panel(
                     strip_widget,
-                    settings_popover(state, cid, panel_w, state.ui_scale),
+                    settings_popover(state, cid, panel_w, scale),
                 ));
                 item_width += panel_w;
             } else {
@@ -8969,6 +9090,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
             }
             let mut params = strip_params(state, cid, state.sel_out);
             params.fader_extra = fader_extra;
+            params.scale = scale;
             if linked {
                 if let Some(right) = state.device.outputs().get(l + 1) {
                     params.name = pair_bus_label(&params.name, &right.name);
@@ -8981,13 +9103,13 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                 }
             }
             let strip_widget = strip_with_menu(state, params);
-            let mut item_width = rendered_strip_width(state, cid);
+            let mut item_width = rendered_strip_width(state, cid, scale);
             if state
                 .flyout_open
                 .contains(&(cid, strip::FlyoutKind::Settings))
             {
-                let panel_w = strip::full_width(cid) * state.ui_scale;
-                let panel = settings_popover(state, cid, panel_w, state.ui_scale);
+                let panel_w = strip::full_width(cid) * scale;
+                let panel = settings_popover(state, cid, panel_w, scale);
                 item_width += panel_w;
                 if is_main {
                     main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
@@ -9011,29 +9133,19 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     out_width += out_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
     main_width += main_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
 
-    let submix_hint = || {
-        text(format!(
-            "Submix: {} \u{00b7} Tab for Matrix",
-            out_label(state, state.sel_out)
-        ))
-        .color(theme::TEXT_SEC)
-        .size(theme::TEXT_XS * scale)
-    };
+    // No "Submix: X · Tab for Matrix" line under the first header any more:
+    // it repeated the top bar's Submix field, and the strips use its height.
     let sources: Element<'_, Message> = if two_rows {
         let side_by_side = row![
             column![
                 section_header("HARDWARE INPUTS", scale),
-                submix_hint(),
-                with_flyout(state, input_strips.into(), input_open_x, input_width),
+                with_flyout(state, input_strips.into(), input_open_x, input_width, scale),
             ]
             .spacing(theme::SPACE_LG)
             .width(Length::Fixed(input_width)),
             column![
                 section_header("SOFTWARE PLAYBACK", scale),
-                // Keeps the playback strips level with the input strips,
-                // which have the submix hint above them.
-                text(" ").size(theme::TEXT_XS * scale),
-                with_flyout(state, pb_strips.into(), pb_open_x, pb_width),
+                with_flyout(state, pb_strips.into(), pb_open_x, pb_width, scale),
             ]
             .spacing(theme::SPACE_LG)
             .width(Length::Fixed(pb_width)),
@@ -9043,13 +9155,13 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
     } else {
         column![
             section_header("HARDWARE INPUTS", scale),
-            submix_hint(),
             responsive_row(
                 with_flyout(
                     state,
                     input_strips.into(),
                     input_open_x,
                     input_width.max(available_width),
+                    scale,
                 ),
                 input_width,
                 available_width,
@@ -9061,6 +9173,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                     pb_strips.into(),
                     pb_open_x,
                     pb_width.max(available_width),
+                    scale,
                 ),
                 pb_width,
                 available_width,
@@ -9095,6 +9208,7 @@ fn mixer_body(state: &TuxMix, height: f32) -> Element<'_, Message> {
                             state,
                             buttons_w,
                             row_width <= available_width,
+                            scale,
                         )
                     ]
                         .spacing(theme::SPACE_MD),
@@ -9135,8 +9249,12 @@ const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
 /// infinite (and its scrollbar, drawn at that height, off screen, which
 /// the software renderer cannot even build). Such a row gets the card at its
 /// natural height instead.
-fn control_room_buttons(state: &TuxMix, width: f32, stretch: bool) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+fn control_room_buttons(
+    state: &TuxMix,
+    width: f32,
+    stretch: bool,
+    scale: f32,
+) -> Element<'_, Message> {
     let cell = move |label: &'static str| {
         button(
             container(text(label).size(theme::TEXT_XS * scale))
@@ -9302,38 +9420,55 @@ fn quick_channel_options(state: &TuxMix) -> Vec<(ChannelId, String)> {
     opts
 }
 
-/// How much bigger than a normal strip the two Quick Control blocks are:
-/// the point of this view is that the one source and one destination that
-/// matter are large, easy targets, not a dense grid. A plain multiple of
-/// `scale`, like every other dimension, so Ctrl+wheel zoom grows the strips
-/// too, and the view scrolls once they no longer fit. Sizing them to the
-/// window instead would cancel the zoom out: the fit would hand back exactly
-/// the room the zoom had just taken away.
-///
-/// 1.8 rather than 2 so the whole group still fits, centered, in the default
-/// 1280x800 window at 100%. That is now the floor: a taller window grows
-/// the strips up to `QUICK_SCALE_MAX` (see `quick_fit`), where at 1080p a
-/// fixed 1.8 left the bottom half of the view empty.
-const QUICK_SCALE_MULT: f32 = 1.8;
-/// The largest the Quick strips grow on a tall window.
-const QUICK_SCALE_MAX: f32 = 3.0;
+/// Only keeps the Quick strips' scale positive in a view too small to
+/// hold them.
+const QUICK_SCALE_MIN: f32 = 0.05;
+/// The Quick strips' size as a multiple of the scale, when they follow the
+/// scale rather than the window (`TuxMix::strips_fit` off).
+const QUICK_MANUAL_MULT: f32 = 1.8;
 
-/// The strip multiple that fills `height` (the view's height at zoom 1),
-/// between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at zoom 1
-/// and then multiplied by the zoom, so the zoom keeps growing the strips
-/// (and the view scrolls once they no longer fit) instead of being
-/// cancelled by a fit that hands back the room it took.
-fn quick_fit(height: f32) -> f32 {
-    ((height - QUICK_CHROME) / QUICK_STRIP_UNIT).clamp(QUICK_SCALE_MULT, QUICK_SCALE_MAX)
+/// The scale of the two Quick Control strips: the largest at which the
+/// group fits `size`, the view's inner size, as the Mixer's strips follow
+/// the window (`mixer_fit_scale`). The point of this view is that the one
+/// source and one destination that matter are large, easy targets, so they
+/// take all the room there is, in height and in width (the two strips, the
+/// panel either has open, and the gaps, which all grow with the strips).
+/// The header and the captions are sized by the scale, `scale`; once a
+/// scale is picked (`strips_fit` off) the strips take it too, see
+/// `quick_view`.
+fn quick_fit(size: iced::Size, scale: f32, panels_unit: f32) -> f32 {
+    let by_height = (size.height - QUICK_CHROME * scale) / QUICK_STRIP_UNIT;
+    let width_unit = 2.0 * strip::STRIP_W + 2.0 * theme::SPACE_XL + panels_unit;
+    let by_width = (size.width - theme::TEXT_XL * scale) / width_unit;
+    let fit = by_height.min(by_width);
+    if fit.is_finite() {
+        fit.max(QUICK_SCALE_MIN)
+    } else {
+        theme::SCALE_DEFAULT
+    }
 }
 
-/// The Quick content's height at `scale` 1, split between the part that does
-/// not grow with the strips (the header, the picker, the captions) and the
-/// part the two strips take per unit of strip scale. Only used to choose
-/// between the centered form and the scrolling one, never to size anything,
-/// and deliberately a little high: erring high means scrolling a touch
-/// early, while erring low would pick the centered form for a group that
-/// does not fit and clip it off at both ends.
+/// The width, at strip scale 1, of the panel `cid`'s Quick block has open
+/// beside its strip (see `quick_block`), or 0 with none.
+fn quick_panel_unit(state: &TuxMix, cid: ChannelId) -> f32 {
+    use strip::FlyoutKind::{Eq, Route, Settings, Trim};
+    let open = |k| state.flyout_open.contains(&(cid, k));
+    if open(Settings) {
+        strip::STRIP_W
+    } else if open(Eq) {
+        strip::EQ_FLYOUT_W
+    } else if open(Trim) || open(Route) {
+        strip::FLYOUT_W
+    } else {
+        0.0
+    }
+}
+
+/// The Quick content's height, split between the part sized by the zoom
+/// (the header, the captions: `QUICK_CHROME` at zoom 1) and the part the
+/// two strips and their pickers take per unit of strip scale. Deliberately
+/// a little high: erring high leaves a few pixels free, while erring low
+/// would size a group that does not fit and clip it off at both ends.
 const QUICK_CHROME: f32 = 110.0;
 const QUICK_STRIP_UNIT: f32 = 330.0;
 
@@ -9543,17 +9678,25 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
     // layout bug (asked to be removed, 2026-10-16). The height is per unit
     // of `scale`, so it grows with the zoom the same way the content it
     // measures does.
+    let panels_unit = quick_panel_unit(state, quick_channel) + quick_panel_unit(state, dest_cid);
+    let strips_fit = state.strips_fit;
     let content = responsive(move |size| {
-        let fit = quick_fit(size.height);
-        let needed = (QUICK_CHROME + QUICK_STRIP_UNIT * fit) * scale;
+        // Sized by the scale once one was picked: 1.8 strips, the size
+        // the Quick strips had before they followed the window.
+        let fit = if strips_fit {
+            quick_fit(size, scale, panels_unit)
+        } else {
+            scale * QUICK_MANUAL_MULT
+        };
+        let needed = QUICK_CHROME * scale + QUICK_STRIP_UNIT * fit;
         if size.height >= needed {
-            container(build_content(scale * fit))
+            container(build_content(fit))
                 .center_x(Length::Fill)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
         } else {
-            scrollable(build_content(scale * fit))
+            scrollable(build_content(fit))
                 .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
                 .width(Length::Fill)
                 .style(theme::scrollable)
@@ -9577,8 +9720,8 @@ mod tests {
     use super::{
         any_channel_muted, any_channel_soloed, apply_pending_resize, apply_prefs, channel_is_muted,
         channel_is_soloed, is_undoable, mixer_fader_extra, mute_armed, FADER_SHRINK_MIN, new,
-        power_sum_output_meters, prefs_of, route_popover_open, shown_channels, title, update, window, zoom, ChannelId, EditField, Message, MeterAnim,
-        NoDevice, ResetMix, RowMode, TuxMix, View, LOW_CUT_ON_HZ, RESET_MIX, ZOOM_STEP,
+        power_sum_output_meters, prefs_of, route_popover_open, shown_channels, title, update, window, ChannelId, EditField, Message, MeterAnim,
+        NoDevice, ResetMix, RowMode, TuxMix, View, LOW_CUT_ON_HZ, RESET_MIX,
     };
     use crate::sidebar;
     use crate::theme;
@@ -9782,28 +9925,100 @@ mod tests {
     }
 
     #[test]
-    fn zoom_in_steps_up_from_default() {
+    fn the_scale_steps_by_ten_percent_within_its_range() {
+        use crate::theme::{SCALE_MAX, SCALE_MIN};
         let mut state = new(true, None, None);
         assert_eq!(state.ui_scale, crate::theme::SCALE_DEFAULT);
-        zoom(&mut state, ZOOM_STEP);
-        assert!(
-            (state.ui_scale - (crate::theme::SCALE_DEFAULT + ZOOM_STEP)).abs() < 1e-6,
-            "one zoom-in should add exactly ZOOM_STEP: {}",
-            state.ui_scale
-        );
+        let _ = update(&mut state, Message::ZoomIn);
+        assert_eq!(state.ui_scale, 1.1);
+        let _ = update(&mut state, Message::ZoomIn);
+        assert_eq!(state.ui_scale, 1.2);
+        let _ = update(&mut state, Message::ZoomOut);
+        assert_eq!(state.ui_scale, 1.1);
+        let _ = update(&mut state, Message::ZoomReset);
+        assert_eq!(state.ui_scale, 1.0);
+        // Stays at both ends, on the grid.
+        for _ in 0..40 {
+            let _ = update(&mut state, Message::ZoomOut);
+        }
+        assert_eq!(state.ui_scale, SCALE_MIN);
+        for _ in 0..40 {
+            let _ = update(&mut state, Message::ZoomIn);
+        }
+        assert_eq!(state.ui_scale, SCALE_MAX);
+        // Settings picks one directly, and from there the steps are exact.
+        let _ = update(&mut state, Message::SetInterfaceSize(1.25));
+        assert_eq!(state.ui_scale, 1.25);
+        for _ in 0..5 {
+            let _ = update(&mut state, Message::ZoomIn);
+        }
+        assert_eq!(state.ui_scale, 1.75);
     }
 
     #[test]
-    fn zoom_clamps_to_min_and_max() {
+    fn ctrl_wheel_steps_the_scale_and_a_plain_wheel_does_not() {
         let mut state = new(true, None, None);
-        for _ in 0..200 {
-            zoom(&mut state, -ZOOM_STEP);
+        // A plain wheel scrolls: the scale and the fit stay.
+        let _ = update(&mut state, Message::WheelZoom(3.0));
+        assert_eq!(state.ui_scale, 1.0);
+        assert!(state.strips_fit);
+        // Ctrl+wheel up: 5 % a notch, and the strips take it.
+        state.modifiers = iced::keyboard::Modifiers::CTRL;
+        let _ = update(&mut state, Message::WheelZoom(1.0));
+        assert_eq!(state.ui_scale, 1.05);
+        assert!(!state.strips_fit);
+        // A fast spin: several notches in one event.
+        let _ = update(&mut state, Message::WheelZoom(3.0));
+        assert_eq!(state.ui_scale, 1.2);
+        // A touchpad's small steps add up to one notch, not one per event.
+        for _ in 0..4 {
+            let _ = update(&mut state, Message::WheelZoom(0.2));
         }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MIN);
-        for _ in 0..400 {
-            zoom(&mut state, ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MAX);
+        assert_eq!(state.ui_scale, 1.2);
+        let _ = update(&mut state, Message::WheelZoom(0.25));
+        assert_eq!(state.ui_scale, 1.25);
+        // Down.
+        let _ = update(&mut state, Message::WheelZoom(-2.0));
+        assert_eq!(state.ui_scale, 1.15);
+    }
+
+    #[test]
+    fn picking_a_scale_stops_the_fit_and_the_fit_button_brings_it_back() {
+        let mut state = new(true, None, None);
+        assert!(state.strips_fit, "the strips follow the window by default");
+        // The default is not a choice: nothing is saved for it.
+        assert_eq!(prefs_of(&state).strips_fit, None);
+        // As TotalMix's "Set Scale to": the strips take the scale.
+        let _ = update(&mut state, Message::ZoomIn);
+        assert!(!state.strips_fit);
+        assert_eq!(prefs_of(&state).strips_fit, Some(false));
+        // The fit button: back to the window, the scale kept for the
+        // sidebar and the top bar.
+        let _ = update(&mut state, Message::SetStripsFit(true));
+        assert!(state.strips_fit);
+        assert_eq!(state.ui_scale, 1.1);
+        assert_eq!(prefs_of(&state).strips_fit, Some(true));
+        // Read back from the file.
+        let mut again = new(true, None, None);
+        apply_prefs(
+            &mut again,
+            crate::prefs::Prefs {
+                strips_fit: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!again.strips_fit);
+    }
+
+    #[test]
+    fn a_saved_scale_lands_on_the_grid_within_the_range() {
+        use super::snap_scale;
+        assert_eq!(snap_scale(0.75), 0.75);
+        assert_eq!(snap_scale(1.1), 1.1);
+        assert_eq!(snap_scale(1.12), 1.1);
+        assert_eq!(snap_scale(0.1), crate::theme::SCALE_MIN);
+        assert_eq!(snap_scale(9.0), crate::theme::SCALE_MAX);
+        assert_eq!(snap_scale(f32::NAN), crate::theme::SCALE_DEFAULT);
     }
 
     #[test]
@@ -11794,23 +12009,21 @@ mod tests {
     }
 
     #[test]
-    fn quick_strips_fill_a_tall_view_within_bounds() {
-        use super::{quick_fit, QUICK_SCALE_MAX, QUICK_SCALE_MULT};
-        assert_eq!(
-            quick_fit(500.0),
-            QUICK_SCALE_MULT,
-            "a short view keeps the floor"
-        );
-        assert_eq!(
-            quick_fit(5000.0),
-            QUICK_SCALE_MAX,
-            "a huge one stops at the cap"
-        );
-        let f = quick_fit(1000.0);
-        assert!(
-            f > QUICK_SCALE_MULT && f < QUICK_SCALE_MAX,
-            "1080p grows: {f}"
-        );
+    fn quick_strips_fill_the_view() {
+        use super::quick_fit;
+        use iced::Size;
+        // A wide view: the height decides, and a taller one grows them.
+        let short = quick_fit(Size::new(3000.0, 700.0), 1.0, 0.0);
+        let tall = quick_fit(Size::new(3000.0, 1000.0), 1.0, 0.0);
+        assert!(tall > short, "{short} {tall}");
+        // A narrow one: the width decides, and an open panel leaves the
+        // strips less of it.
+        let narrow = quick_fit(Size::new(500.0, 2000.0), 1.0, 0.0);
+        assert!(narrow < tall, "{narrow}");
+        assert!(quick_fit(Size::new(500.0, 2000.0), 1.0, strip::EQ_FLYOUT_W) < narrow);
+        // A larger interface makes the header taller, which the strips
+        // give back, but does not grow them.
+        assert!(quick_fit(Size::new(3000.0, 1000.0), 1.5, 0.0) < tall);
     }
 
     #[test]
@@ -11818,7 +12031,7 @@ mod tests {
         use super::initial_zoom_for;
         assert_eq!(initial_zoom_for(1080.0), 1.0);
         assert_eq!(initial_zoom_for(768.0), 1.0);
-        assert_eq!(initial_zoom_for(1200.0), 1.1);
+        assert_eq!(initial_zoom_for(1200.0), 1.0);
         assert_eq!(initial_zoom_for(1440.0), 1.25);
         assert_eq!(initial_zoom_for(2160.0), 1.5);
     }
@@ -11855,36 +12068,22 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_window_folds_the_sidebar_and_a_wide_one_brings_it_back() {
+    fn a_narrow_window_leaves_the_sidebar_as_it_is() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::WindowSize(1400.0, 900.0));
         assert!(state.sidebar_open);
-        let _ = update(&mut state, Message::WindowSize(800.0, 900.0));
-        assert!(!state.sidebar_open && state.auto_folded);
-        let _ = update(&mut state, Message::WindowSize(1400.0, 900.0));
-        assert!(state.sidebar_open && !state.auto_folded);
-        // A fold the user made stays folded.
+        let _ = update(&mut state, Message::WindowSize(300.0, 200.0));
+        assert!(state.sidebar_open, "the window never folds the sidebar");
         let _ = update(&mut state, Message::ToggleSidebar);
-        let _ = update(&mut state, Message::WindowSize(800.0, 900.0));
         let _ = update(&mut state, Message::WindowSize(1400.0, 900.0));
-        assert!(!state.sidebar_open, "the user's own fold is respected");
-    }
-
-    #[test]
-    fn the_fold_threshold_follows_the_zoom() {
-        // Everything fits beside the sidebar at 80 % in ~970 px, not at 130 %.
-        let mut state = new(true, None, None);
-        state.ui_scale = 0.8;
-        assert!(!super::sidebar_does_not_fit(&state, 971.0));
-        state.ui_scale = 1.3;
-        assert!(super::sidebar_does_not_fit(&state, 971.0));
+        assert!(!state.sidebar_open, "nor opens it");
     }
 
     #[test]
     fn the_sidebar_follows_the_zoom_between_its_bounds() {
         let mut state = new(true, None, None);
         state.ui_scale = 1.75;
-        assert_eq!(super::sidebar_scale(&state), 1.25);
+        assert_eq!(super::sidebar_scale(&state), 1.75);
         state.ui_scale = 1.0;
         assert_eq!(super::sidebar_scale(&state), 1.0);
         state.ui_scale = 0.9;
@@ -12576,7 +12775,7 @@ mod tests {
     fn mixer_faders_fit_the_height_between_the_floor_and_the_cap() {
         // A bit short for two rows at their base size: the faders shrink
         // instead of the page scrolling.
-        let short = mixer_fader_extra(730.0, 2, 1.0);
+        let short = mixer_fader_extra(710.0, 2, 1.0);
         assert!(short < 0.0 && short >= -strip::FADER_H * (1.0 - FADER_SHRINK_MIN), "{short}");
         // Far too short: shrinking would not save the scroll, so the
         // faders keep their base size.
@@ -12590,6 +12789,37 @@ mod tests {
         assert_eq!(mixer_fader_extra(10_000.0, 2, 1.0), strip::FADER_H);
         // Zooming in leaves less room to grow into.
         assert!(mixer_fader_extra(1024.0, 2, 1.2) < extra);
+    }
+
+    #[test]
+    fn mixer_scale_follows_the_height() {
+        use super::{
+            mixer_fit_scale, width_fit_scale, MIXER_SCALE_MIN,
+        };
+        // At the fitted scale the rows fill the height with no fader
+        // stretch: the extra is zero.
+        for (h, rows) in [(900.0, 3), (1200.0, 3), (700.0, 2), (1000.0, 2)] {
+            let s = mixer_fit_scale(h, rows);
+            assert!(s > MIXER_SCALE_MIN, "{h} {rows}: {s}");
+            let extra = mixer_fader_extra(h, rows, s);
+            assert!(extra.abs() < 1e-3, "{h} {rows}: {extra}");
+        }
+        // Taller window, larger strips; fewer rows, larger strips.
+        assert!(mixer_fit_scale(1200.0, 3) > mixer_fit_scale(900.0, 3));
+        assert!(mixer_fit_scale(900.0, 2) > mixer_fit_scale(900.0, 3));
+        // Continuous: one pixel of height moves the scale by a hair, never
+        // by a step.
+        let step = mixer_fit_scale(901.0, 3) - mixer_fit_scale(900.0, 3);
+        assert!(step > 0.0 && step < 0.002, "{step}");
+        // No floor nor cap, as in TotalMix FX: a low window still fits
+        // the rows, a tall one keeps growing them.
+        assert!(mixer_fit_scale(500.0, 3) < 0.5);
+        assert!(mixer_fit_scale(10_000.0, 3) > 9.0);
+        // Only kept positive.
+        assert_eq!(mixer_fit_scale(10.0, 3), MIXER_SCALE_MIN);
+        // A row 100 px of strips plus 20 px of gaps fits 320 px at 3.0.
+        let fit = width_fit_scale(|s| 100.0 * s + 20.0, 320.0);
+        assert!((fit - 3.0).abs() < 1e-4, "{fit}");
     }
 
     #[test]

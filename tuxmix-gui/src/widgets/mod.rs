@@ -7,6 +7,7 @@ pub mod crosspoint;
 pub mod eq_plot;
 pub mod eq_shape;
 pub mod fader;
+pub mod fit_icon;
 pub mod fx_slider;
 pub mod knob;
 pub mod panel_icon;

@@ -214,47 +214,66 @@ fn general_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             scale,
         )
     };
-    let zoom_cell = |label: &'static str, message: Message| {
-        button(text(label).size(theme::TEXT_XS * scale).center())
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::segment_cell(false))
-            .on_press(message)
-    };
-    // The middle cell shows the zoom and resets it, as in the sidebar's
-    // own zoom bar: built apart, since its label is not 'static.
+    // The scale, as TotalMix FX's "Set Scale to": quick picks
+    // (`theme::INTERFACE_SIZES`), and any size in between or beyond with
+    // Ctrl+wheel or Ctrl + / Ctrl -. Picking one sizes the strips by it
+    // too, until the fit (below, or the button at the corner of the page)
+    // is back on.
     let zoom = {
-        let pct = format!("{:.0}%", state.ui_scale * 100.0);
+        let mut cells = row![];
+        for size in theme::INTERFACE_SIZES {
+            let on = (state.ui_scale - size).abs() < 1e-3;
+            cells = cells.push(
+                button(
+                    text(format!("{:.0}%", size * 100.0))
+                        .size(theme::TEXT_XS * scale)
+                        .center(),
+                )
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::segment_cell(on))
+                .on_press(Message::SetInterfaceSize(size)),
+            );
+        }
         row![
             column![
-                text("Zoom")
+                text("Scale")
                     .color(theme::TEXT_PRIMARY)
                     .size(theme::TEXT_SM * scale),
-                text("Also Ctrl+wheel, Ctrl + and Ctrl -. Click the value for 100%.")
+                text(format!(
+                    "{:.0}% now. Sidebar, top bar and panels, and the strips when they do not fit the window. Ctrl+wheel in 5% steps, Ctrl + and Ctrl - in 10%, from {:.0} to {:.0}%.",
+                    state.ui_scale * 100.0,
+                    theme::SCALE_MIN * 100.0,
+                    theme::SCALE_MAX * 100.0,
+                ))
                     .color(theme::TEXT_SEC)
                     .size(theme::TEXT_XS * scale),
             ]
             .spacing(theme::SPACE_TIGHT * scale)
             .width(Length::Fill),
-            container(
-                row![
-                    zoom_cell("\u{2212}", Message::ZoomOut),
-                    button(text(pct).size(theme::TEXT_XS * scale).center())
-                        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                        .width(Length::Fixed(52.0 * scale))
-                        .style(theme::segment_cell(true))
-                        .on_press(Message::ZoomReset),
-                    zoom_cell("+", Message::ZoomIn),
-                ]
-                .padding(theme::SPACE_HAIRLINE),
-            )
-            .style(theme::segment_track),
+            container(cells.padding(theme::SPACE_HAIRLINE)).style(theme::segment_track),
         ]
         .spacing(theme::SPACE_XL * scale)
         .align_y(Alignment::Center)
     };
     page(
         vec![
-            group("WINDOW", vec![tray, zoom.into()], scale),
+            group(
+                "WINDOW",
+                vec![
+                    tray,
+                    zoom.into(),
+                    setting(
+                        "Fit the strips to the window",
+                        "The strips follow the window's size. Picking a scale turns it off; \
+                         the button at the corner of the page turns it back on."
+                            .to_string(),
+                        state.strips_fit,
+                        Some(Message::SetStripsFit),
+                        scale,
+                    ),
+                ],
+                scale,
+            ),
             group(
                 "STARTUP",
                 vec![setting(
@@ -422,10 +441,11 @@ fn remote_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 /// Every key and gesture the app answers to, in one place: most of them
 /// (double-clicks, Ctrl/Shift-clicks, the Matrix drags) are otherwise only
 /// discoverable by accident or by a tooltip you have to hover first.
-const KEYS: [(&str, &str); 6] = [
+const KEYS: [(&str, &str); 7] = [
     ("Tab", "Next view (Quick, Mixer, Matrix)"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-    ("Ctrl + / Ctrl - / Ctrl 0", "Zoom in / out / reset"),
+    ("Ctrl + / Ctrl - / Ctrl 0", "Scale larger / smaller / 100%"),
+    ("Ctrl + wheel", "Scale larger / smaller, in 5% steps"),
     ("Ctrl ,", "Settings"),
     ("F11", "Full screen"),
     ("Esc", "Close a dialog, cancel an edit"),

@@ -4289,3 +4289,160 @@ The chip behind says "Waiting".
 Verified in Xvfb with no card: the screen, the demo and its banner, back to
 the screen, and the window titles; a 3 s TUI run printed the message once.
 Not verified: the switch when the card is plugged in (no card here).
+
+## 2026-12-11: the strips follow the window, the zoom is the interface size
+
+User asked whether TuxMix could size itself to the window as TotalMix FX
+does. Looked at TotalMix FX 2.10 in the VM, offline (Options, Offline-Device
+Setup, a simulated Babyface Pro: the card stayed on Linux): the mixer area's
+scale follows the window's height continuously, the three rows always in
+view, with no floor or cap seen; a narrower window does not scale anything,
+the row gets a scrollbar and page buttons; the right panel keeps its size;
+Window, Set Scale to (100/135/200/270 %) resizes the window and scales the
+right panel too.
+
+This is not the October fit mode (2026-10-22, removed). That one took the
+tighter of width and height, so a long stretch of widths changed nothing
+("resizing does nothing"). This one follows the height only, as TotalMix,
+and a wider row scrolls sideways. The user tried it and kept it
+("ergonomique"), and asked for no floor and no cap either.
+
+- Mixer: `mixer_fit_scale` solves the rows' height (`a * scale + b`, the
+  numbers `mixer_fader_extra` adds up) for the page's inner height, from
+  the `responsive` size on every layout pass, so a drag rescales frame by
+  frame (the throttled `window_width` is no longer used there). No steps:
+  one pixel of height moves the scale by about 0.1 %. Auto rows takes the
+  layout that gives the larger strips: two rows as large as both height and
+  width allow (`width_fit_scale`), or three. The scale is threaded through
+  the strip, panel and popover helpers instead of `ui_scale`.
+- Matrix: `matrix::fit_scale` is the plain fit, no longer floored by the
+  zoom nor capped.
+- Quick: `quick_fit` fills the view in height and width (the two strips,
+  an open panel, the gaps), no longer multiplied by the zoom.
+- The zoom (Ctrl +/-, the sidebar's bar, Settings) is the interface size:
+  sidebar, top bar, panels and menus. Labels say so ("Interface size",
+  "Larger interface"). The sidebar follows it up to 175 % (its 125 % cap
+  dated from when the zoom also drove the strips). The sidebar's auto-fold
+  takes the widest row at scale 1, its size at 100 % before.
+
+Verified in Xvfb with `--mock`: Mixer at 1280x800 (two rows, nothing
+scrolls, where main scrolled at 125 %), 1280x450 (rows still fit, about
+0.35), 1400x2300 (about 1.6, rows scroll sideways), 175 % interface
+(sidebar and top bar grow, strips unchanged); Matrix and Quick at 1280x800,
+Quick at 900x1200 (width-bound). Not verified: how smooth a real window
+drag feels (Xvfb has no compositor and canvases do not draw there).
+
+**Follow-up (same day): the interface size is a setting, in fixed steps.**
+User: the manual scale still felt odd. It sat at the foot of the sidebar
+like a mixer zoom, yet the strips did not move; worse, a larger interface
+grows the top bar and the sidebar, leaving the strips less room, so they
+shrank. It is a setting chosen once per screen, as TotalMix's Window, Set
+Scale to. Now: `theme::INTERFACE_SIZES` = 100/125/150/175 %, a segmented
+choice in Settings (`Message::SetInterfaceSize`), Ctrl+= / Ctrl+- step
+through them (`interface_size_step`), Ctrl+0 is 100 %. Removed: the
+sidebar's zoom bar, `Message::WheelZoom` and Ctrl+wheel (over the strips it
+promised a mixer zoom it no longer gives), `ZOOM_STEP`, `zoom`,
+`SCALE_MIN`. A saved free zoom (75 %, 110 %...) lands on the nearest size
+(`nearest_interface_size`); the first-launch size from the monitor is 100 %
+up to 1300 px, 125 % to 2000, 150 % above. Verified in Xvfb: the sidebar
+without its zoom bar. Not verified there: the Settings window (it did not
+open under Xvfb, by click or by Ctrl+,).
+
+**Follow-up (same day): the empty band under the outputs.** User showed an
+empty band below the last row. Three causes, measured: `ROW_SLACK` kept 8 px
+per row for a horizontal scrollbar, but `theme::thin_scrollbar` has no
+spacing, so iced floats it over the strips and it takes no height (rows
+measured as tall scrolling or not): the 16-24 px went to the bottom. The
+card was modelled as `331 * scale`; measured at 63, 91, 118 and 165 % it is
+`324 * scale + 7` (borders and pixel-rounded text do not scale), so the
+model was right at 100 % and 15 px too tall per row at 165 %. And the fit's
+2 px margin was taken back by the faders' stretch, so removing the slack
+alone made 82 % overflow by about 3 px and show a page scrollbar. Now:
+`STRIP_CARD_H` 324 + `STRIP_CARD_FIXED` 7, no `ROW_SLACK`, a margin of 2 px
+per row kept out of the stretch. Checked in Xvfb at 800x700 to 800x1900,
+1280x800, 1400x1000, 1100x1500 and 1900x1050: no page scrollbar, and the
+same gap under the last row everywhere (the page's bottom padding plus the
+margin, about 12-14 px), where it grew with the scale before.
+
+**Follow-up (same day): the submix hint is gone.** The "Submix: X · Tab for
+Matrix" line under Hardware Inputs repeated the top bar's Submix field, and
+the shortcut is listed in Settings; its height now goes to the strips
+(`SUBMIX_HINT_H` and the playback column's blank spacer removed, the fit
+counts one gap less). Checked in Xvfb at 1280x800, 800x1000, 1900x1050: no
+page scrollbar.
+
+**Follow-up (same day): picking a scale sizes the strips, a button fits
+them again.** User, from TotalMix: "Set Scale to" changes the strips' scale
+too and turns the automatic scale off; a square button at the corner of
+the mixer turns it back on. Seen in this morning's VM captures: after "Set
+Scale to" 135 % then 100 %, the mixer has a vertical scrollbar and the
+square sits at its foot; in the automatic captures that corner has no
+square (not checked further: the VM was in use by the user at the time,
+with the card, and was not touched). Now `TuxMix::strips_fit` (default on):
+`ZoomIn`/`ZoomOut`/`ZoomReset`/`SetInterfaceSize` set the scale and turn it
+off (`set_scale`); `Message::SetStripsFit` turns it back on, from the
+`fit_button` drawn at the page's bottom right only while it is off
+(`widgets::fit_icon`, four corner brackets) or from the "Fit the strips to
+the window" switch in Settings. Off: the Mixer is the September model
+(`ui_scale`, faders stretched, rows and page scroll; Auto rows by the
+width), the Matrix grid takes `ui_scale` and scrolls, the Quick strips are
+1.8 x the scale. The sidebar's auto-fold uses the rows at `ui_scale` when
+off. The preference `strips_fit` is written only once the user chose
+(`strips_fit_chosen`), the lesson of 2026-10-22. Verified in Xvfb: manual
+at 125 % (page scrolls, button in the corner), a click on the button fits
+the strips and saves `strips_fit: true`. Not verified: the Settings window
+(does not open under Xvfb).
+
+**Follow-up (same day): Ctrl+wheel is back, as Ctrl+= / Ctrl+-.** Removed
+earlier because it promised a mixer zoom it no longer gave; with "picking a
+scale sizes the strips" it does again. It steps `INTERFACE_SIZES` in both
+modes, so from the fit it picks a scale like Ctrl+= (one rule for every
+scale gesture; the corner button brings the fit back). `Message::WheelZoom`
+carries notches (touchpad pixels / `WHEEL_PX_PER_NOTCH` = 50) added up in
+`wheel_zoom_acc`, one step per whole notch, so a touchpad does not race
+through the four sizes. Faders and knobs already ignore Ctrl+scroll; a
+page scrollable under the pointer still scrolls too. Tested by
+`ctrl_wheel_steps_the_scale_and_a_plain_wheel_does_not`; not tried for real:
+Xvfb without a window manager does not give the app the keyboard, so it
+never sees Ctrl.
+
+**Follow-up (same day): the scale is free again, on a 5 % grid.** User:
+four sizes were too coarse for a manual scale, it needs more range and
+precision. Now `theme::SCALE_MIN`..`SCALE_MAX` = 50..250 %; Ctrl+wheel
+steps `SCALE_FINE_STEP` (5 %) a notch, Ctrl+= / Ctrl+- `SCALE_STEP`
+(10 %), and `INTERFACE_SIZES` are only the quick picks in Settings, which
+also shows the current value. Every scale goes through `snap_scale` (grid
++ range; it divides by 20 steps per unit instead of multiplying by 0.05,
+which gave 1.0500001 and broke preset equality). A saved scale keeps its
+value instead of landing on a preset; `nearest_interface_size` and
+`interface_size_step` are gone. The wheel accumulator drops its remainder
+when the turn changes direction. The sidebar still follows the scale up to
+`SCALE_MAX`. Tested by `the_scale_steps_by_ten_percent_within_its_range`,
+the Ctrl+wheel test, `a_saved_scale_lands_on_the_grid_within_the_range`.
+
+**Follow-up (same day): no window minimum, no sidebar auto-fold.** User:
+the sidebar should not fold itself, and the window should shrink without
+limit in both directions, as TotalMix. `min_size: None` in
+`window_settings`; `MIN_WINDOW` (now 200x150) only floors a saved size
+when reopening, so a broken `window_size` cannot open an unfindable
+window. Removed: `auto_folded`, `sidebar_does_not_fit`, `unit_row_widths`,
+`unit_strip_width`, and their two tests (replaced by
+`a_narrow_window_leaves_the_sidebar_as_it_is`). Checked in Xvfb at
+250x160, 420x300, 500x400, 700x260 (Quick and Mixer): no panic, strips
+scale with the height and rows scroll sideways. Known: below ~550 px wide
+the top bar's submix picker and gear overlap the tabs, and the open
+sidebar takes most of a narrow window (the user folds it by hand).
+
+**Follow-up (same day): the page scrollbar has its own lane.** User: at a
+chosen scale the page's vertical scrollbar ran over the Control Room's
+buttons (`thin_scrollbar` floats when it has no spacing). `page_scroll`
+now gives it a spacing (`PAGE_SCROLLBAR_SPACING`), which in iced 0.14
+embeds it: the content is padded by bar + spacing only while the page
+overflows. `mixer_body` takes that lane (`PAGE_SCROLLBAR_LANE`, 8 px) off
+the rows' width when `strips_fit` is off, so the lane does not push a
+just-fitting row into a sideways scroll. Seen in Xvfb at 150 %, 1280x800.
+
+Testing note: the GUI is single-instance per session (`tray::claim`), so a
+test launch beside the user's own `--mock` window only asks theirs to show
+itself; use `TUXMIX_MULTIPLE_INSTANCES=1`, and stop the test process by its
+pid, never by name.

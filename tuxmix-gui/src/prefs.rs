@@ -35,6 +35,11 @@ pub struct Prefs {
     pub two_row: Option<bool>,
     pub row_mode: Option<crate::app::RowMode>,
     pub ui_scale: Option<f32>,
+    /// Whether the strips follow the window (`TuxMix::strips_fit`). Only
+    /// written once the user chose (picked a scale, or pressed the fit
+    /// button): a default saved as if it were a choice froze an earlier
+    /// fit mode off (GUI-NOTES.md, 2026-10-22).
+    pub strips_fit: Option<bool>,
     /// User channel names, keyed by the strip they were typed on. A list
     /// of pairs rather than a map: JSON object keys must be strings, and
     /// `ChannelId` serializes as a tagged value.
@@ -157,6 +162,7 @@ mod tests {
             two_row: None,
             row_mode: Some(crate::app::RowMode::Two),
             ui_scale: Some(1.25),
+            strips_fit: Some(false),
             labels: vec![(ChannelId::Input(0), "Vocal".into())],
             show_original_names: true,
             engine_force_rate: Some(96_000),

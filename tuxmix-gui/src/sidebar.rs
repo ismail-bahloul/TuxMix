@@ -246,8 +246,7 @@ fn edge_line(scale: f32) -> Element<'static, Message> {
 /// the whole point being asked for ("rabattable"), not just a visual
 /// nicety.
 pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
-    // Capped (`app::sidebar_scale`): a column of small controls gains
-    // nothing from the strips' full zoom.
+    // The zoom, kept readable at the low end (`app::sidebar_scale`).
     let scale = crate::app::sidebar_scale(state);
 
     // Collapsed, the rail is exactly the tab plus its own padding — the
@@ -350,7 +349,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         container(
             row![
                 resize_strip(scale),
-                column![content, zoom_bar(state, scale)].width(Length::Fill)
+                column![content].width(Length::Fill)
             ]
             .height(Length::Fill),
         )
@@ -359,51 +358,6 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         .style(theme::top_bar),
     )
     .on_double_click(Message::ToggleSidebar)
-    .into()
-}
-
-/// The zoom control, fixed at the foot of the column: `-  100%  +`.
-/// The zoom was Ctrl+wheel / Ctrl+= only, which nothing on screen
-/// mentioned. The percentage resets to 100 %. (A fit-to-window mode lived
-/// next to it for a day and was removed: see GUI-NOTES.md.)
-fn zoom_bar(state: &TuxMix, scale: f32) -> Element<'_, Message> {
-    let pct = format!("{:.0}%", state.ui_scale * 100.0);
-    let cell = |label: &'static str| {
-        button(text(label).size(theme::TEXT_SM * scale).center())
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-            .width(Length::Fixed(26.0 * scale))
-    };
-    container(
-        row![
-            hint(
-                cell("\u{2212}")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomOut),
-                "Zoom out (Ctrl -)",
-                scale,
-            ),
-            hint(
-                button(text(pct).size(theme::TEXT_XS * scale).center())
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                    .width(Length::Fill)
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomReset),
-                "Reset to 100% (Ctrl 0)",
-                scale,
-            ),
-            hint(
-                cell("+")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomIn),
-                "Zoom in (Ctrl +)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .width(Length::Fill)
     .into()
 }
 
@@ -1113,7 +1067,7 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     // grey text beside "select a slot to store" it read as one more hint.
     body = body.push(
         button(
-            text("reset mix\u{2026}")
+            text("reset mix")
                 .size(theme::TEXT_XS * scale)
                 .width(Length::Fill)
                 .center(),
@@ -1305,20 +1259,25 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         scale,
     ));
     // TotalMix's Channel Layout: which strips the Mixer shows. Stored in
-    // the slot with the collapsed strips.
+    // the slot with the collapsed strips. A boxed button like Snapshots'
+    // "reset mix", so both panels end the same way (slots, hint, action):
+    // as flat grey text under "select a slot to store" it read as one more
+    // hint.
     let channels = match state.hidden.len() {
-        0 => "channels".to_string(),
-        n => format!("channels \u{00b7} {n} hidden"),
+        0 => "channel layout".to_string(),
+        n => format!("channel layout \u{00b7} {n} hidden"),
     };
     body = body.push(
-        container(
-            button(text(channels).size(theme::TEXT_XS * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                .style(theme::ghost_button)
-                .on_press(Message::ToggleChannelLayout),
+        button(
+            text(channels)
+                .size(theme::TEXT_XS * scale)
+                .width(Length::Fill)
+                .center(),
         )
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
-        .align_x(iced::Alignment::End),
+        .style(theme::action_button)
+        .on_press(Message::ToggleChannelLayout),
     );
 
     column![header, body]
