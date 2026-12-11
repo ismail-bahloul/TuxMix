@@ -3990,10 +3990,15 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             crate::tray::TrayEvent::Available(on) => {
                 // A tray that came up after the app (a GNOME extension that
                 // loads late) holds the icon from now on: closing can hide.
-                // One that went away, or never came for a start hidden in
-                // it, leaves no way back to a hidden window: show it.
-                state.tray_active = on;
-                if !on && state.window_hidden {
+                // One that never came, for a start hidden in it, leaves a
+                // window nobody has seen yet: show it. One that went away
+                // leaves a hidden window hidden: GNOME turns its extensions
+                // off on the lock screen, the tray with them, and back on
+                // at unlock, so showing it there opened the window at every
+                // screen lock or blank (#158). Launching TuxMix again still
+                // brings it back (`tray::claim`) if the tray never returns.
+                let was_active = std::mem::replace(&mut state.tray_active, on);
+                if !on && !was_active && state.window_hidden {
                     return show_window(state);
                 }
             }
@@ -9955,10 +9960,9 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_window_comes_back_when_no_tray_holds_its_icon() {
-        // Started hidden while waiting for a tray that never came, or a
-        // tray that went away: the window must show, there is no other way
-        // back to it.
+    fn a_hidden_window_comes_back_when_no_tray_ever_held_its_icon() {
+        // Started hidden while waiting for a tray that never came: the
+        // window must show, nobody has seen it yet.
         let mut state = new(true, None, None);
         state.window_hidden = true;
         let _ = update(
@@ -9993,6 +9997,27 @@ mod tests {
                 .unwrap()
         };
         assert!(full_from(true) > full_from(false));
+    }
+
+    #[test]
+    fn a_tray_that_goes_away_and_comes_back_leaves_the_window_hidden() {
+        // GNOME's lock screen (a screen blank locks it by default) turns
+        // the tray extension off and on again: a window hidden in the tray
+        // stays hidden (#158).
+        let mut state = new(true, None, None);
+        let tray = |on| Message::Tray(crate::tray::TrayEvent::Available(on));
+        let _ = update(&mut state, tray(true));
+        let _ = update(&mut state, Message::CloseRequested);
+        assert!(state.window_hidden && state.window_id.is_none());
+        let _ = update(&mut state, tray(false));
+        assert!(state.window_hidden, "the lock screen must not open it");
+        assert!(state.window_id.is_none());
+        assert!(!state.tray_active, "closing quits while there is no tray");
+        let _ = update(&mut state, tray(true));
+        assert!(state.window_hidden && state.tray_active);
+        // Launching TuxMix again still brings it back.
+        let _ = update(&mut state, Message::Tray(crate::tray::TrayEvent::Show));
+        assert!(!state.window_hidden && state.window_id.is_some());
     }
 
     #[test]
