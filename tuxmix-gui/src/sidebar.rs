@@ -643,7 +643,10 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
 /// on the folded rail; its knobs move while the device popover is open.
 fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
     iced::widget::canvas(crate::widgets::sliders_icon::SlidersIcon {
-        color: theme::TEXT_PRIMARY,
+        // The idle grey of the buttons beside it (the panel toggle, the
+        // top bar's gear), white while its popover is open, as
+        // `theme::slot_button` does for a label.
+        color: if open { theme::TEXT_PRIMARY } else { theme::TEXT_SEC },
         open,
         scale,
     })

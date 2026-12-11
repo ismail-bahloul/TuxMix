@@ -7184,11 +7184,86 @@ fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messa
     .into()
 }
 
+/// How much of the top bar fits its width (`top_bar_fit`), from all of it
+/// down to the tightest spacing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopBarFit {
+    /// The wordmark and the "SUBMIX" label.
+    Full,
+    /// The mark alone and the bare Submix field.
+    Compact,
+    /// As compact, with the tabs' and the bar's spacing pulled in.
+    Tight,
+    /// Not even tight fits: the bar scrolls sideways rather than letting
+    /// its tools ride over the tabs.
+    Scroll,
+}
+
+// The top bar's parts at scale 1 (logical px, measured), to pick its fit
+// from the width it gets: the window has no minimum (`MIN_WINDOW`), and
+// below its natural width a row lets its last items ride over the first
+// (the gear over MATRIX).
+/// The mark alone, in its button.
+const TOP_BAR_MARK_W: f32 = 36.0;
+/// The wordmark beside the mark.
+const TOP_BAR_WORDMARK_W: f32 = 74.0;
+/// The three view tabs at their usual padding, and what tight padding saves.
+const TOP_BAR_TABS_W: f32 = 200.0;
+const TOP_BAR_TABS_TIGHT_SAVE: f32 = 48.0;
+/// The Submix field, and its "SUBMIX" label with its gap.
+const TOP_BAR_SUBMIX_W: f32 = 90.0;
+const TOP_BAR_SUBMIX_LABEL_W: f32 = 46.0;
+/// The settings gear.
+const TOP_BAR_GEAR_W: f32 = 22.0;
+/// The "OSC LOG" button, when `--osc` runs.
+const TOP_BAR_OSC_W: f32 = 56.0;
+/// Room for what the measures above round off (a longer Submix name).
+const TOP_BAR_SLACK: f32 = 12.0;
+
+/// The fit of a top bar `width` wide at `scale`.
+fn top_bar_fit(width: f32, scale: f32, osc: bool) -> TopBarFit {
+    let items = if osc { 5.0 } else { 4.0 };
+    let base = TOP_BAR_MARK_W
+        + TOP_BAR_TABS_W
+        + TOP_BAR_SUBMIX_W
+        + TOP_BAR_GEAR_W
+        + if osc { TOP_BAR_OSC_W } else { 0.0 }
+        + TOP_BAR_SLACK;
+    // Padding on both sides, gaps between the items (the flexible space
+    // adds one), both unscaled for the gaps as `row` spacing is.
+    let compact = base * scale + 2.0 * theme::SPACE_XXL * scale + items * theme::SPACE_XXL;
+    let full = compact + (TOP_BAR_WORDMARK_W + TOP_BAR_SUBMIX_LABEL_W) * scale;
+    let tight = (base - TOP_BAR_TABS_TIGHT_SAVE) * scale
+        + 2.0 * theme::SPACE_SM * scale
+        + items * theme::SPACE_SM;
+    if width >= full {
+        TopBarFit::Full
+    } else if width >= compact {
+        TopBarFit::Compact
+    } else if width >= tight {
+        TopBarFit::Tight
+    } else {
+        TopBarFit::Scroll
+    }
+}
+
+/// The top bar, laid out for the width it actually gets (beside the
+/// sidebar, whatever the window), at the fixed height the sidebar's title
+/// row lines up with.
 fn top_bar(state: &TuxMix) -> Element<'_, Message> {
-    // Below this width the bar's natural width no longer fits beside the
-    // sidebar, and the Submix field would slide under it.
-    let compact = state.window_width < TOP_BAR_COMPACT_W * state.ui_scale;
+    container(responsive(move |size| top_bar_at(state, size.width)))
+        .height(Length::Fixed(theme::TOP_BAR_H * state.ui_scale))
+        .width(Length::Fill)
+        .into()
+}
+
+fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     let scale = state.ui_scale;
+    let fit = top_bar_fit(width, scale, state.osc_config.is_some());
+    let compact = fit != TopBarFit::Full;
+    let tight = matches!(fit, TopBarFit::Tight | TopBarFit::Scroll);
+    let tab_pad_x = if tight { theme::SPACE_SM } else { theme::SPACE_XL } * scale;
+    let gap = if tight { theme::SPACE_SM } else { theme::SPACE_XXL };
 
     // The device identity chip (name + connected/simulated status) used
     // to live here — removed as a straight duplicate now that the
@@ -7206,15 +7281,15 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     // target — Tab-key was the only way to switch).
     let tab_toggle = row![
         iced::widget::button(text("QUICK").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .padding([theme::SPACE_SM * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Quick))
             .on_press(Message::SetView(View::Quick)),
         iced::widget::button(text("MIXER").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .padding([theme::SPACE_SM * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Mixer))
             .on_press(Message::SetView(View::Mixer)),
         iced::widget::button(text("MATRIX").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .padding([theme::SPACE_SM * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Matrix))
             .on_press(Message::SetView(View::Matrix)),
     ]
@@ -7296,17 +7371,15 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         .style(theme::ghost_button)
         .on_press(Message::ToggleAbout);
 
-    let mut bar = row![
-        brand,
-        tab_toggle,
-        // Everything right of here is the tool side of the bar: the
-        // flexible space sits in the middle, so the session chip stays
-        // against the right edge instead of floating at whatever width it
-        // used to claim for itself.
-        iced::widget::Space::new().width(Length::Fill),
-    ]
-    .spacing(theme::SPACE_XXL)
-    .align_y(iced::Alignment::Center);
+    let mut bar = row![brand, tab_toggle];
+    // Everything right of here is the tool side of the bar: the flexible
+    // space sits in the middle, so the session chip stays against the
+    // right edge instead of floating at whatever width it used to claim
+    // for itself. Not in a bar that scrolls: there is no edge to hold.
+    if fit != TopBarFit::Scroll {
+        bar = bar.push(iced::widget::Space::new().width(Length::Fill));
+    }
+    let mut bar = bar.spacing(gap).align_y(iced::Alignment::Center);
 
     // Only when `--osc` is actually running — otherwise there's nothing
     // for the log to show, and the button would just be dead weight.
@@ -7350,15 +7423,33 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         .gap(4.0 * scale),
     );
 
-    // A fixed height (`theme::TOP_BAR_H`) the sidebar's title row is
-    // aligned to: the bar spans the mixer's width only, and the sidebar
-    // runs the window's full height beside it, its title on the same line.
+    // A fixed height (`theme::TOP_BAR_H`, see `top_bar`) the sidebar's
+    // title row is aligned to: the bar spans the mixer's width only, and
+    // the sidebar runs the window's full height beside it, its title on
+    // the same line.
+    let pad = if tight { theme::SPACE_SM } else { theme::SPACE_XXL } * scale;
+    let bar: Element<'_, Message> = if fit == TopBarFit::Scroll {
+        // No visible scrollbar: it would sit on the tabs. The wheel and a
+        // drag on a touchpad still reach the tools.
+        scrollable(container(bar).padding([0.0, pad]).height(Length::Fill).align_y(iced::Alignment::Center))
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(bar)
+            .padding([0.0, pad])
+            .height(Length::Fill)
+            .align_y(iced::Alignment::Center)
+            .width(Length::Fill)
+            .into()
+    };
     container(bar)
         .style(theme::top_bar)
-        .padding([0.0, theme::SPACE_XXL * scale])
-        .height(Length::Fixed(theme::TOP_BAR_H * scale))
-        .align_y(iced::Alignment::Center)
         .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 
@@ -7703,8 +7794,6 @@ fn apply_pending_resize(state: &mut TuxMix) {
 /// scrolling sideways. It was 640x420 until 2026-12-11 (and 960x600
 /// before that).
 pub(crate) const MIN_WINDOW: (f32, f32) = (200.0, 150.0);
-/// See `top_bar`: in window pixels at a UI scale of 1.0.
-const TOP_BAR_COMPACT_W: f32 = 1000.0;
 
 /// The sidebar follows the scale all the way up (it stopped at 125 % when
 /// the zoom drove the strips alone; it never folds itself now, so a large
@@ -7751,7 +7840,8 @@ fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Elem
     let fit = hint(
         button(
             iced::widget::canvas(crate::widgets::fit_icon::FitIcon {
-                color: theme::TEXT_PRIMARY,
+                // The idle grey of `theme::action_button`'s labels.
+                color: theme::TEXT_SEC,
                 scale,
             })
             .width(Length::Fixed(size))
@@ -9878,6 +9968,31 @@ mod tests {
         assert!(!state.tray_active);
         assert!(!state.window_hidden);
         assert!(state.window_id.is_some());
+    }
+
+    #[test]
+    fn the_top_bar_gives_up_room_step_by_step_as_it_narrows() {
+        use super::{top_bar_fit, TopBarFit};
+        let fits: Vec<TopBarFit> = (100..1200)
+            .rev()
+            .map(|w| top_bar_fit(w as f32, 1.0, false))
+            .collect();
+        // From wide to narrow, each fit comes once and in order.
+        let mut order = fits.clone();
+        order.dedup();
+        assert_eq!(
+            order,
+            [TopBarFit::Full, TopBarFit::Compact, TopBarFit::Tight, TopBarFit::Scroll]
+        );
+        // A larger scale needs a wider bar, and the OSC button too.
+        assert_eq!(top_bar_fit(700.0, 1.0, false), TopBarFit::Full);
+        assert_ne!(top_bar_fit(700.0, 1.5, false), TopBarFit::Full);
+        let full_from = |osc| {
+            (100..2000)
+                .find(|&w| top_bar_fit(w as f32, 1.0, osc) == TopBarFit::Full)
+                .unwrap()
+        };
+        assert!(full_from(true) > full_from(false));
     }
 
     #[test]
