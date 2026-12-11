@@ -18,8 +18,11 @@
 //! up after TuxMix when both start with the session (a GNOME extension loads
 //! late), so the icon waits for it: `Available` tells the app when a tray
 //! appears or goes away. While there is none, the app behaves as before
-//! (closing quits), so a hidden window is never left without a way back; a
-//! start hidden in the tray waits `TRAY_WAIT` for one, then shows the window.
+//! (closing quits); a start hidden in the tray waits `TRAY_WAIT` for one,
+//! then shows the window. A tray that goes away leaves a hidden window
+//! hidden: GNOME's lock screen mode, on every blank, turns the extension
+//! off and on again (#158), and launching TuxMix again brings the window
+//! back anyway.
 //!
 //! The icon's events reach the UI through one channel (`subscription`), the
 //! same way a second launch does: it connects to this instance's socket,
@@ -51,7 +54,8 @@ pub enum TrayEvent {
     Snapshot(u8),
     Quit,
     /// A notification area appeared (`true`) or went away (`false`), or
-    /// none came up within `TRAY_WAIT` of the start (`false`).
+    /// none came up within `TRAY_WAIT` of the start (`false`). Only the
+    /// last shows a hidden window (see `app`'s handler).
     Available(bool),
 }
 
@@ -65,6 +69,9 @@ static ONLINE: AtomicBool = AtomicBool::new(true);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 fn set_online(on: bool) {
+    // In the log so a window that showed or stayed hidden can be traced to
+    // the tray coming and going (a screen lock does it on GNOME).
+    log::info!("Notification area {}", if on { "available" } else { "gone" });
     ONLINE.store(on, Ordering::SeqCst);
     if STARTED.load(Ordering::SeqCst) {
         send(TrayEvent::Available(on));
