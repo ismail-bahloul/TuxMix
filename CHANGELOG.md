@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.19 (2026-12-11)
 
 ### Changed
 - GUI: the strips follow the window, as in TotalMix FX. In the Mixer the
@@ -15,25 +15,17 @@
   of following the window. A button at the corner of the page, or "Fit
   the strips to the window" in Settings, makes them follow the window
   again. The zoom bar at the foot of the sidebar is gone.
-- GUI: the window has no minimum size any more, as in TotalMix FX: it
-  shrinks as far as you drag it, the strips getting smaller with the
-  height. The sidebar no longer folds itself in a narrow window; it stays
-  as you left it.
-- GUI: the top bar fits a narrow window: it drops the wordmark and the
-  "SUBMIX" label, then pulls its spacing in, and below that scrolls
-  sideways, instead of letting the Submix field and the gear ride over
-  the tabs.
-- GUI: the device settings sign (on the card and the folded sidebar) is
-  the same idle grey as the buttons beside it, white only while its panel
-  is open.
-- GUI: the page's scrollbar no longer runs over the strips at the right
-  edge (the Control Room's buttons): it takes its own lane while the page
-  scrolls.
-- GUI: the Mixer no longer shows "Submix: ... · Tab for Matrix" under
-  Hardware Inputs: it repeated the top bar's Submix field.
-- GUI: the Mixer Layout panel's "channels" is now a "channel layout"
-  button like Snapshots' "reset mix" (no more "..."): as grey text it read
-  as a hint.
+- GUI: the window has no minimum size any more, as in TotalMix FX. The
+  top bar fits a narrow window (it drops the wordmark and the "SUBMIX"
+  label, pulls its spacing in, and at the very least scrolls sideways),
+  and the sidebar no longer folds itself: it stays as you left it.
+- GUI: the page's scrollbar takes its own lane while the page scrolls,
+  instead of running over the Control Room's buttons.
+- GUI: smaller things: the Mixer no longer shows "Submix: ... · Tab for
+  Matrix" under Hardware Inputs (it repeated the top bar); the Mixer
+  Layout panel's "channels" is a "channel layout" button, and buttons
+  lose their "..."; the device settings sign rests in the same grey as
+  the buttons beside it.
 
 ### Fixed
 - GUI: a window hidden in the tray no longer opens by itself when the
