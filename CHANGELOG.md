@@ -37,8 +37,9 @@
 
 ### Fixed
 - GUI: a window hidden in the tray no longer opens by itself when the
-  screen locks or blanks on GNOME (#158). The lock screen turns GNOME's
-  tray extension off and back on, and TuxMix took that for a tray gone for
+  screen blanks or locks on GNOME (#158). GNOME goes into its lock screen
+  mode on every blank, even with automatic lock off, and that mode turns
+  its tray extension off and back on; TuxMix took that for a tray gone for
   good. A tray that never appears still shows the window at the start.
 
 ## 0.3.18 (2026-12-10)

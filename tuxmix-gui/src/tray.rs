@@ -20,8 +20,9 @@
 //! appears or goes away. While there is none, the app behaves as before
 //! (closing quits); a start hidden in the tray waits `TRAY_WAIT` for one,
 //! then shows the window. A tray that goes away leaves a hidden window
-//! hidden: GNOME's lock screen turns the extension off and on again (#158),
-//! and launching TuxMix again brings the window back anyway.
+//! hidden: GNOME's lock screen mode, on every blank, turns the extension
+//! off and on again (#158), and launching TuxMix again brings the window
+//! back anyway.
 //!
 //! The icon's events reach the UI through one channel (`subscription`), the
 //! same way a second launch does: it connects to this instance's socket,
