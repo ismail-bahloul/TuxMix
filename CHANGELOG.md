@@ -19,6 +19,13 @@
   shrinks as far as you drag it, the strips getting smaller with the
   height. The sidebar no longer folds itself in a narrow window; it stays
   as you left it.
+- GUI: the top bar fits a narrow window: it drops the wordmark and the
+  "SUBMIX" label, then pulls its spacing in, and below that scrolls
+  sideways, instead of letting the Submix field and the gear ride over
+  the tabs.
+- GUI: the device settings sign (on the card and the folded sidebar) is
+  the same idle grey as the buttons beside it, white only while its panel
+  is open.
 - GUI: the page's scrollbar no longer runs over the strips at the right
   edge (the Control Room's buttons): it takes its own lane while the page
   scrolls.
