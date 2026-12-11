@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- GUI: the strips follow the window, as in TotalMix FX. In the Mixer the
+  rows always fit the window's height and resizing scales them smoothly; a
+  row wider than the window still scrolls sideways, and Auto picks 2 or 3
+  rows, whichever gives the larger strips. The Matrix and Quick views fill
+  their window too.
+- GUI: the zoom is now a scale, as TotalMix FX's "Set Scale to", from 50
+  to 250 %: quick picks in Settings (100, 125, 150, 175 %), Ctrl+wheel in
+  5 % steps, Ctrl + and Ctrl - in 10 % steps. It sizes the sidebar, the top
+  bar and the panels, and picking one makes the strips take it too instead
+  of following the window. A button at the corner of the page, or "Fit
+  the strips to the window" in Settings, makes them follow the window
+  again. The zoom bar at the foot of the sidebar is gone.
+- GUI: the window has no minimum size any more, as in TotalMix FX: it
+  shrinks as far as you drag it, the strips getting smaller with the
+  height. The sidebar no longer folds itself in a narrow window; it stays
+  as you left it.
+- GUI: the page's scrollbar no longer runs over the strips at the right
+  edge (the Control Room's buttons): it takes its own lane while the page
+  scrolls.
+- GUI: the Mixer no longer shows "Submix: ... · Tab for Matrix" under
+  Hardware Inputs: it repeated the top bar's Submix field.
+- GUI: the Mixer Layout panel's "channels" is now a "channel layout"
+  button like Snapshots' "reset mix" (no more "..."): as grey text it read
+  as a hint.
+
 ## 0.3.18 (2026-12-10)
 
 ### Added

@@ -144,20 +144,21 @@ pub const TEXT_MD: f32 = 13.0;
 pub const TEXT_LG: f32 = 16.0;
 pub const TEXT_XL: f32 = 22.0;
 
-/// Adaptive UI scale — recomputed on every window resize (see
-/// `recompute_ui_scale`) so the widest strip row always fits the window
-/// without horizontal scrolling, TotalMix-2.0-style; not a manual zoom
-/// control. Multiplied into every text size and widget dimension in the
-/// mixer/matrix views — see `TuxMix::ui_scale`. `SCALE_DEFAULT` is the
-/// fallback when there's nothing to size against yet (no channels); `MIN`/
-/// `MAX` bound how far the auto-fit math is allowed to shrink/grow it.
+/// 100 %: the scale Ctrl+0 goes back to, and the fallback when a fit has
+/// nothing to size against. The scale (`TuxMix::ui_scale`) multiplies every
+/// text size and widget dimension.
 pub const SCALE_DEFAULT: f32 = 1.0;
-/// Bounds for the *manual* UI zoom (Ctrl+molette / Ctrl+= / Ctrl+-). The
-/// scale is no longer tied to window size at all — window resizing just
-/// shows more or less via scroll, so these only constrain how far the user
-/// can zoom by hand (a readability floor and a sane ceiling).
-pub const SCALE_MIN: f32 = 0.75;
-pub const SCALE_MAX: f32 = 1.75;
+/// The scale's quick picks in Settings (`TuxMix::ui_scale`), as TotalMix
+/// FX's "Set Scale to". The scale itself is free between `SCALE_MIN` and
+/// `SCALE_MAX`, in steps of `SCALE_FINE_STEP` (Ctrl+wheel) or
+/// `SCALE_STEP` (Ctrl+= / Ctrl+-).
+pub const INTERFACE_SIZES: [f32; 4] = [1.0, 1.25, 1.5, 1.75];
+pub const SCALE_MIN: f32 = 0.5;
+pub const SCALE_MAX: f32 = 2.5;
+/// One Ctrl+= / Ctrl+- press.
+pub const SCALE_STEP: f32 = 0.1;
+/// One Ctrl+wheel notch, and the grid every scale lands on (no 1.2999).
+pub const SCALE_FINE_STEP: f32 = 0.05;
 
 // ── Corner radius scale ─────────────────────────────────────────────
 // Same idea as the type scale: before this, `panel` used 7 and `chip`
