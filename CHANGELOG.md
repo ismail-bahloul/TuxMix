@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.20 (2026-12-12)
 
 ### Changed
 - Far less CPU. The unit's hardware meters were read back to back, some
