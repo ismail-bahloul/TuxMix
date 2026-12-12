@@ -677,7 +677,7 @@ const SIGNAL_H: f32 = 3.0;
 /// Level (linear) above which the signal LED lights: -90 dBFS, well under
 /// the meter's -60 dB floor, so a quiet source that moves no segment still
 /// shows it is there. Our choice, not a measured TotalMix threshold.
-const SIGNAL_LEVEL: f32 = 3.162e-5;
+pub(crate) const SIGNAL_LEVEL: f32 = 3.162e-5;
 
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout

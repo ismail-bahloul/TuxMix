@@ -341,10 +341,34 @@ pub type SubmixSends = Vec<(ChannelId, f32, i8)>;
 
 /// The FX return of output pair `pair` as the knobs show it: while Mute FX
 /// holds the Main's return at off, the level it will go back to.
-fn shown_fx_return(state: &TuxMix, pair: usize) -> f32 {
+pub(crate) fn shown_fx_return(state: &TuxMix, pair: usize) -> f32 {
     match state.mute_fx {
         Some((p, db)) if p == pair => db,
         _ => state.device.fx_return(pair),
+    }
+}
+
+/// Sets output pair `pair`'s FX return. Under Mute FX the Main's return
+/// stays off, and this sets the level it goes back to.
+fn set_fx_return_level(state: &mut TuxMix, pair: usize, db: f32) {
+    let db = db.clamp(tuxmix_core::device::FX_LEVEL_OFF_DB, 0.0).round();
+    if let Some((muted, saved)) = &mut state.mute_fx {
+        if *muted == pair {
+            *saved = db;
+            return;
+        }
+    }
+    if let Err(e) = state.device.set_fx_return(pair, db) {
+        fail(state, "set_fx_return", &e);
+    }
+}
+
+/// An FX return level in dB as a crosspoint gain (linear, 0 = off).
+pub(crate) fn fx_db_to_gain(db: f32) -> f32 {
+    if db <= tuxmix_core::device::FX_LEVEL_OFF_DB {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
     }
 }
 
@@ -1478,6 +1502,12 @@ pub enum Message {
     SourceWidthChanged(ChannelId, f32),
     /// An output pair's FX return, in dB (-65..0).
     FxReturnChanged(usize, f32),
+    /// The Matrix's FX return cell of output pair `.0`, as a crosspoint
+    /// gain (linear, 0 = off).
+    MatrixFxReturn(usize, f32),
+    /// The pointer entered (`true`) or left the FX return cell of output
+    /// column `.0`.
+    MatrixFxHover(usize, bool),
     /// How much Dim takes off, in dB (-65..0).
     DimLevelChanged(f32),
     OpticalOutFormatChanged(bool),
@@ -1489,6 +1519,10 @@ pub enum Message {
     PhaseChanged(ChannelId, bool),
 
     VolumeChanged(ChannelId, usize, f32),
+    /// A Matrix crosspoint's gain. Moves the channel's fader group as a
+    /// fader does (TotalMix's Matrix does too, checked 2026-12-12), but
+    /// not the Mixer's selection, which the Matrix does not show.
+    MatrixVolumeChanged(ChannelId, usize, f32),
     FaderPressed(ChannelId, usize, f32, Option<(f32, f32)>),
     RangeCleared(ChannelId),
     Reset(ChannelId, usize, f32),
@@ -2125,6 +2159,14 @@ pub struct TuxMix {
     pub prefs_dirty: bool,
     /// The Matrix cell under the pointer (see `Message::MatrixHover`).
     pub matrix_hover: Option<(ChannelId, usize)>,
+    /// The gain each crosspoint had before it was last turned off, for the
+    /// Matrix's double-click (see `widgets::crosspoint::restored`). Keyed
+    /// like `Message::VolumeChanged`: channel and submix.
+    pub matrix_restore: HashMap<(ChannelId, usize), f32>,
+    /// The same for the FX return cells, by output pair.
+    pub matrix_fx_restore: HashMap<usize, f32>,
+    /// The FX return cell under the pointer, by output column.
+    pub matrix_fx_hover: Option<usize>,
     /// The continuous edit the last undo step was opened for, and when it
     /// last moved (see `undo_gesture`).
     pub undo_gesture: Option<(UndoGesture, Instant)>,
@@ -2204,9 +2246,9 @@ const UNDO_COALESCE: Duration = Duration::from_millis(700);
 
 fn undo_gesture(message: &Message) -> Option<UndoGesture> {
     Some(match message {
-        Message::VolumeChanged(cid, out, _) | Message::FaderPressed(cid, out, ..) => {
-            UndoGesture::Volume(*cid, *out)
-        }
+        Message::VolumeChanged(cid, out, _)
+        | Message::MatrixVolumeChanged(cid, out, _)
+        | Message::FaderPressed(cid, out, ..) => UndoGesture::Volume(*cid, *out),
         Message::PanChanged(cid, out, _) => UndoGesture::Pan(*cid, *out),
         Message::Gain(idx, _) => UndoGesture::Gain(*idx),
         Message::TrimChanged(idx, _) => UndoGesture::Trim(*idx),
@@ -2301,6 +2343,12 @@ impl MeterAnim {
             return "UFL".to_string();
         }
         format!("{:.0}", (20.0 * self.peak.log10()).max(-120.0))
+    }
+
+    /// Whether the meter shows any signal: the level its signal LED lights
+    /// at.
+    pub fn has_signal(&self) -> bool {
+        self.value > fader::SIGNAL_LEVEL
     }
 
     pub fn frame(&self) -> fader::MeterFrame {
@@ -2529,6 +2577,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         prefs_path: None,
         prefs_dirty: false,
         matrix_hover: None,
+        matrix_restore: HashMap::new(),
+        matrix_fx_restore: HashMap::new(),
+        matrix_fx_hover: None,
         undo_gesture: None,
         field_opening: false,
         route_click_consumed: false,
@@ -3195,6 +3246,41 @@ fn channel_order(state: &TuxMix) -> Vec<ChannelId> {
 /// which path triggered the write (fader drag, reset, typed dB, OSC,
 /// grouped multi-select) — otherwise a plain `set_volume`. The single
 /// choke point every output-channel volume write should go through.
+/// The gain channel `cid` sends into submix `out` (an output's own master
+/// for `ChannelId::Output`).
+pub(crate) fn channel_volume(state: &TuxMix, cid: ChannelId, out: usize) -> f32 {
+    match cid {
+        ChannelId::Input(i) => state.device.inputs().get(i).and_then(|c| c.volumes.get(out)),
+        ChannelId::Playback(i) => state.device.playbacks().get(i).and_then(|c| c.volumes.get(out)),
+        ChannelId::Output(i) => state.device.outputs().get(i).map(|c| &c.volume),
+    }
+    .copied()
+    .unwrap_or(0.0)
+}
+
+/// Keeps the gain a crosspoint had when an edit turns it off, so a
+/// double-click in the Matrix can bring it back. A linked pair goes off as
+/// one, so both its channels remember (either cell brings the pair back).
+fn remember_before_off(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32) {
+    let old = channel_volume(state, cid, out);
+    if v > f32::EPSILON || old <= f32::EPSILON {
+        return;
+    }
+    let partner = match cid {
+        ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
+            Some(ChannelId::Input(i ^ 1))
+        }
+        ChannelId::Playback(i) if state.device.playback_linked(i / 2) => {
+            Some(ChannelId::Playback(i ^ 1))
+        }
+        _ => None,
+    };
+    state.matrix_restore.insert((cid, out), old);
+    if let Some(p) = partner {
+        state.matrix_restore.insert((p, out), old);
+    }
+}
+
 fn set_channel_volume(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32) {
     let _ = match cid {
         ChannelId::Input(ch) => state.device.set_input_volume(ch / 2, ch % 2, out, v),
@@ -3292,10 +3378,18 @@ pub(crate) fn any_channel_soloed(state: &TuxMix) -> bool {
 /// be both multi-selected *and* in a linked group — the union must
 /// de-duplicate, not propagate to the same channel twice.
 fn propagation_set(state: &TuxMix, cid: ChannelId, link: sidebar::GroupLink) -> HashSet<ChannelId> {
-    let mut set = HashSet::new();
+    let mut set = group_set(state, cid, link);
     if state.selected.len() > 1 && state.selected.contains(&cid) {
         set.extend(state.selected.iter().copied());
     }
+    set.remove(&cid);
+    set
+}
+
+/// The other members of `cid`'s groups linked for `link`, without the
+/// Mixer's selection (see `propagation_set`).
+fn group_set(state: &TuxMix, cid: ChannelId, link: sidebar::GroupLink) -> HashSet<ChannelId> {
+    let mut set = HashSet::new();
     for g in &state.groups {
         let linked = match link {
             sidebar::GroupLink::Mute => g.mute_linked,
@@ -3311,19 +3405,28 @@ fn propagation_set(state: &TuxMix, cid: ChannelId, link: sidebar::GroupLink) -> 
 }
 
 fn apply_grouped_volume(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32) {
-    let others = propagation_set(state, cid, sidebar::GroupLink::Fader);
-    if others.is_empty() {
-        set_channel_volume(state, cid, out, v);
-        notify_osc(state, OscOutbound::Volume(cid, out, v));
-        return;
-    }
+    apply_volume(state, cid, out, v, true);
+}
+
+/// Sets `cid`'s gain into `out` and moves the channels tied to it by the
+/// same dB: its fader groups, and with `with_selection` the Mixer's
+/// selection. Every channel this turns off remembers its gain for the
+/// Matrix's double-click.
+fn apply_volume(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32, with_selection: bool) {
+    let others = if with_selection {
+        propagation_set(state, cid, sidebar::GroupLink::Fader)
+    } else {
+        group_set(state, cid, sidebar::GroupLink::Fader)
+    };
     let old = state.device.volume(cid, out).unwrap_or(v);
     let delta_db = vol_to_db(v) - vol_to_db(old);
+    remember_before_off(state, cid, out, v);
     set_channel_volume(state, cid, out, v);
     notify_osc(state, OscOutbound::Volume(cid, out, v));
     for sel in others {
         let cur = state.device.volume(sel, out).unwrap_or(0.0);
         let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
+        remember_before_off(state, sel, out, new_vol);
         set_channel_volume(state, sel, out, new_vol);
         notify_osc(state, OscOutbound::Volume(sel, out, new_vol));
     }
@@ -3634,6 +3737,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
+            | Message::MatrixFxReturn(..)
+            | Message::MatrixFxHover(..)
             | Message::MonoToggle
             | Message::DimLevelChanged(_)
             | Message::MatrixHover(..)
@@ -3675,7 +3780,10 @@ fn is_undoable(message: &Message) -> bool {
 fn changes_mix(message: &Message) -> bool {
     match message {
         Message::SnapshotClicked(_) => false,
-        Message::VolumeChanged(..) | Message::Undo | Message::Redo => true,
+        Message::VolumeChanged(..)
+        | Message::MatrixVolumeChanged(..)
+        | Message::Undo
+        | Message::Redo => true,
         other => is_undoable(other),
     }
 }
@@ -3731,6 +3839,7 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
+            | Message::MatrixFxReturn(..)
             | Message::EqPreset(..)
             | Message::EqLowCutSlope(..)
     )
@@ -4449,20 +4558,26 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "set_fx_send", &e);
             }
         }
-        Message::FxReturnChanged(pair, db) => {
-            // Under Mute FX the Main's return stays off; the knob sets the
-            // level it goes back to.
-            if let Some((muted, saved)) = &mut state.mute_fx {
-                if *muted == pair {
-                    *saved = db.clamp(-65.0, 0.0).round();
-                    return Task::none();
-                }
+        Message::FxReturnChanged(pair, db) => set_fx_return_level(state, pair, db),
+        Message::MatrixFxReturn(pair, v) => {
+            let off = tuxmix_core::device::FX_LEVEL_OFF_DB;
+            let db = if v <= f32::EPSILON {
+                off
+            } else {
+                (20.0 * v.log10()).clamp(off, 0.0)
+            };
+            let old = shown_fx_return(state, pair);
+            if db <= off && old > off {
+                state.matrix_fx_restore.insert(pair, fx_db_to_gain(old));
             }
-            if let Err(e) = state
-                .device
-                .set_fx_return(pair, db.clamp(-65.0, 0.0).round())
-            {
-                fail(state, "set_fx_return", &e);
+            set_fx_return_level(state, pair, db);
+        }
+        Message::MatrixFxHover(col, over) => {
+            if over {
+                state.matrix_fx_hover = Some(col);
+                state.matrix_hover = None;
+            } else if state.matrix_fx_hover == Some(col) {
+                state.matrix_fx_hover = None;
             }
         }
         Message::DimLevelChanged(db) => {
@@ -4511,6 +4626,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::VolumeChanged(cid, out, v) => {
             apply_grouped_volume(state, cid, out, v);
+        }
+        Message::MatrixVolumeChanged(cid, out, v) => {
+            apply_volume(state, cid, out, v, false);
         }
         Message::FaderPressed(cid, out, v, range) => {
             if let Some((lo, hi)) = range {
@@ -4961,6 +5079,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::MatrixHover(cid, col, over) => {
             if over {
                 state.matrix_hover = Some((cid, col));
+                state.matrix_fx_hover = None;
             } else if state.matrix_hover == Some((cid, col)) {
                 // Only the cell that is hovered may clear it: moving from
                 // one cell to the next can deliver the new enter first.
@@ -9547,7 +9666,8 @@ fn matrix_view(state: &TuxMix) -> Element<'_, Message> {
         Some(readout) => text(readout).color(theme::TEXT_PRIMARY),
         None => text(
             "Drag a cell up or down to set its gain (Shift: fine) \u{00b7} \
-             Ctrl+click: 0 dB / off \u{00b7} double-click: reset \u{00b7} Tab for Quick",
+             Ctrl+click: 0 dB / off \u{00b7} double-click: off / back \u{00b7} \
+             click an output: pick that submix \u{00b7} Tab for Quick",
         )
         .color(theme::TEXT_SEC),
     }
