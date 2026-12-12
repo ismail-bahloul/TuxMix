@@ -1122,6 +1122,24 @@ impl DeviceHandle {
             DeviceHandle::Real(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
         }
     }
+    /// Pauses (`false`) or resumes the unit's own meter stream, where the
+    /// backend reads one (the kernel driver's backend, `HwMeters`).
+    pub fn set_metering(&self, on: bool) {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d.set_hw_meters_paused(!on),
+            _ => {}
+        }
+    }
+    /// Whether the unit's own meter stream is open and live, so its
+    /// playback levels need no PipeWire tap.
+    pub fn hw_meters_live(&self) -> bool {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d.hw_meters_live(),
+            _ => false,
+        }
+    }
     /// Playback levels the unit measured itself, when it reports them.
     pub fn hw_playback_levels(&self) -> Option<Vec<f32>> {
         match self {
@@ -1777,6 +1795,13 @@ pub struct TuxMix {
     /// Host-side playback tap from PipeWire's sink monitor. Disabled in
     /// mock mode, where the mock's own levels are authoritative.
     pub playback_tap: pw_meter::Tap,
+    /// The tap is capturing (`pw-record` runs): off in mock mode, and off
+    /// while nothing shows the meters (`meters_wanted`), see
+    /// `sync_playback_tap`.
+    pub playback_tap_on: bool,
+    /// The unit's own meter stream is being read (`DeviceHandle::
+    /// set_metering`), see `sync_playback_tap`.
+    pub metering_on: bool,
     /// Monitor channel count the tap currently has (0 = not running):
     /// 2 in the stereo profile (PB1 only), 12 in Pro Audio (all pairs).
     pub playback_tap_channels: usize,
@@ -2400,6 +2425,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         input_meters: vec![MeterAnim::new(); n_inputs],
         playback_meters: vec![MeterAnim::new(); n_playbacks],
         playback_tap,
+        playback_tap_on: !simulated,
+        metering_on: true,
         playback_tap_channels: 0,
         playback_from_unit: false,
         output_meters: vec![MeterAnim::new(); n_outputs],
@@ -2551,6 +2578,10 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.playback_meters = vec![MeterAnim::new(); state.device.playbacks().len()];
     state.output_meters = vec![MeterAnim::new(); state.device.outputs().len()];
     state.playback_tap = pw_meter::Tap::start_playback();
+    state.playback_tap_on = true;
+    // A fresh device reads its meters; `sync_playback_tap` pauses them
+    // again if nothing shows them.
+    state.metering_on = true;
     state.playback_tap_channels = 0;
     state.stored_snapshots = stored_snapshot_slots(false);
     state.mock_snapshots = Default::default();
@@ -3808,6 +3839,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     if let Some(fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
                         log::info!("Device reconnected");
                         state.device = fresh;
+                        state.metering_on = true;
                         state.connected = true;
                         // A new session: the driver's Host FX Switch is
                         // off until told again.
@@ -3853,59 +3885,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     state.sel_out = out;
                 }
             }
-            let in_levels = state.device.input_meters();
-            // Mock owns its playback levels; every real backend reads
-            // the host mixer's sink monitor through `pw_meter`.
-            let (tap_levels, tap_channels) = state.playback_tap.drain();
-            state.playback_tap_channels = tap_channels;
-            let hw_pb = state.device.hw_playback_levels();
-            state.playback_from_unit = hw_pb.is_some();
-            let pb_levels = if let Some(levels) = hw_pb {
-                levels
-            } else if state.device.is_mock() {
-                state.device.playback_meters()
-            } else {
-                tap_levels.to_vec()
-            };
-            let out_levels = state
-                .device
-                .hw_output_levels()
-                .unwrap_or_else(|| state.device.output_meters_from(&in_levels, &pb_levels));
-            step_meters(state, &in_levels, &pb_levels, &out_levels);
-            // OSC clients want the raw peaks, not the smoothed meter
-            // animation. Only build the clone when the bridge is on.
-            if let Some(server) = &state.remote {
-                let (i, p, o) = (
-                    state.device.inputs().len(),
-                    state.device.playbacks().len(),
-                    state.device.outputs().len(),
-                );
-                server.set_meters(
-                    &crate::remote::bank(&in_levels, i),
-                    &crate::remote::bank(&pb_levels, p),
-                    &crate::remote::bank(&out_levels, o),
-                );
-            }
-            if state.osc_tx.is_some() {
-                notify_osc(
-                    state,
-                    OscOutbound::Levels {
-                        inputs: in_levels.clone(),
-                        playback: pb_levels.clone(),
-                        outputs: out_levels.clone(),
-                    },
-                );
-            }
-            // A live signal keeps the UI on the fast tick (and the fade
-            // after it, `ACTIVE_FOR`); silence lets it go idle.
-            const LIVE: f32 = 0.002;
-            if in_levels
-                .iter()
-                .chain(pb_levels.iter())
-                .chain(out_levels.iter())
-                .any(|l| *l > LIVE)
-            {
-                state.last_activity = Instant::now();
+            // Hidden in the tray with no remote listening, nobody sees a
+            // meter: no reading, no ballistics, and the playback tap's
+            // capture is stopped (`sync_playback_tap`).
+            sync_playback_tap(state);
+            if meters_wanted(state) {
+                tick_meters(state);
             }
             // Persist the mixer state (debounced 3 s) — no hardware
             // readback for gains/volumes, so this is the restore source
@@ -5527,6 +5512,98 @@ fn panel_fingerprint(state: &TuxMix) -> f64 {
         + if dim_engaged(state) { 7777.0 } else { 0.0 }
 }
 
+/// One tick of the meters: read every level, step the ballistics, hand
+/// the raw peaks to the remote and OSC clients, and keep the UI on the
+/// fast tick while a signal is live.
+fn tick_meters(state: &mut TuxMix) {
+    let in_levels = state.device.input_meters();
+    // Mock owns its playback levels; every real backend reads
+    // the host mixer's sink monitor through `pw_meter`.
+    let (tap_levels, tap_channels) = state.playback_tap.drain();
+    state.playback_tap_channels = tap_channels;
+    let hw_pb = state.device.hw_playback_levels();
+    state.playback_from_unit = hw_pb.is_some();
+    let pb_levels = if let Some(levels) = hw_pb {
+        levels
+    } else if state.device.is_mock() {
+        state.device.playback_meters()
+    } else {
+        tap_levels.to_vec()
+    };
+    let out_levels = state
+        .device
+        .hw_output_levels()
+        .unwrap_or_else(|| state.device.output_meters_from(&in_levels, &pb_levels));
+    step_meters(state, &in_levels, &pb_levels, &out_levels);
+    // OSC clients want the raw peaks, not the smoothed meter
+    // animation. Only build the clone when the bridge is on.
+    if let Some(server) = &state.remote {
+        let (i, p, o) = (
+            state.device.inputs().len(),
+            state.device.playbacks().len(),
+            state.device.outputs().len(),
+        );
+        server.set_meters(
+            &crate::remote::bank(&in_levels, i),
+            &crate::remote::bank(&pb_levels, p),
+            &crate::remote::bank(&out_levels, o),
+        );
+    }
+    if state.osc_tx.is_some() {
+        notify_osc(
+            state,
+            OscOutbound::Levels {
+                inputs: in_levels.clone(),
+                playback: pb_levels.clone(),
+                outputs: out_levels.clone(),
+            },
+        );
+    }
+    // A live signal keeps the UI on the fast tick (and the fade
+    // after it, `ACTIVE_FOR`); silence lets it go idle.
+    const LIVE: f32 = 0.002;
+    if in_levels
+        .iter()
+        .chain(pb_levels.iter())
+        .chain(out_levels.iter())
+        .any(|l| *l > LIVE)
+    {
+        state.last_activity = Instant::now();
+    }
+}
+
+/// Whether anything shows the meters: the window, or a TotalMix Remote or
+/// OSC client, which keep getting them with the window hidden.
+fn meters_wanted(state: &TuxMix) -> bool {
+    !state.window_hidden || state.remote.is_some() || state.osc_tx.is_some()
+}
+
+/// Runs the meter sources only while their levels are wanted. The unit's
+/// own meter stream pauses while nothing shows a meter (hidden in the
+/// tray it read a thousand USB packets a second for nothing). The playback
+/// tap (a `pw-record` of the sink's monitor) runs only when the unit does
+/// not measure its playbacks itself, and only while meters are wanted: it
+/// used to capture and peak the whole playback stream all day, beside the
+/// unit's own playback levels.
+fn sync_playback_tap(state: &mut TuxMix) {
+    let wanted = meters_wanted(state);
+    if state.metering_on != wanted {
+        state.device.set_metering(wanted);
+        state.metering_on = wanted;
+    }
+    let want = wanted && !state.device.is_mock() && !state.device.hw_meters_live();
+    if want == state.playback_tap_on {
+        return;
+    }
+    state.playback_tap = if want {
+        pw_meter::Tap::start_playback()
+    } else {
+        pw_meter::Tap::disabled()
+    };
+    state.playback_tap_on = want;
+    state.playback_tap_channels = 0;
+}
+
 /// The tick while something is moving (meters, a drag, the front panel):
 /// 30 Hz. Meters redraw on it and no longer in between (see
 /// `widgets::fader::INTERPOLATE_METERS`), so it is also their frame rate.
@@ -5550,7 +5627,9 @@ fn is_active(state: &TuxMix) -> bool {
 }
 
 pub fn tick_interval(state: &TuxMix) -> Duration {
-    if is_active(state) {
+    // Hidden, only the slow chores are left (the front panel's DIM, the
+    // connection probe, the auto-save), unless a remote wants meters.
+    if is_active(state) && meters_wanted(state) {
         TICK_ACTIVE
     } else {
         TICK_IDLE
@@ -12231,6 +12310,41 @@ mod tests {
         assert_eq!(super::sidebar_scale(&state), 0.9);
         state.ui_scale = 0.75;
         assert_eq!(super::sidebar_scale(&state), 0.85);
+    }
+
+    #[test]
+    fn hidden_in_the_tray_the_app_does_not_tick_the_meters() {
+        use super::{meters_wanted, tick_interval, TICK_ACTIVE, TICK_IDLE};
+        let mut state = new(true, None, None);
+        let tray = |on| Message::Tray(crate::tray::TrayEvent::Available(on));
+        let _ = update(&mut state, tray(true));
+        // Shown: the mock's meters move from tick to tick.
+        let level = |s: &super::TuxMix| {
+            s.input_meters.iter().map(|m| m.value).collect::<Vec<f32>>()
+        };
+        let shown_before = level(&state);
+        for _ in 0..5 {
+            let _ = update(&mut state, Message::Tick);
+        }
+        assert_ne!(shown_before, level(&state), "the mock's meters move");
+        assert!(meters_wanted(&state));
+        assert_eq!(tick_interval(&state), TICK_ACTIVE);
+        // Hidden: the slow tick, even with the mock's signal still live,
+        // and the meters are left where they were.
+        let _ = update(&mut state, Message::CloseRequested);
+        assert!(state.window_hidden && !meters_wanted(&state));
+        let before = level(&state);
+        for _ in 0..5 {
+            let _ = update(&mut state, Message::Tick);
+        }
+        assert_eq!(tick_interval(&state), TICK_IDLE);
+        assert_eq!(before, level(&state), "no ballistics while hidden");
+        // The mock never runs the playback tap, shown or hidden.
+        assert!(!state.playback_tap_on);
+        // Shown again: meters and the fast tick are back at once.
+        let _ = update(&mut state, Message::Tray(crate::tray::TrayEvent::Show));
+        assert!(meters_wanted(&state));
+        assert_eq!(tick_interval(&state), TICK_ACTIVE);
     }
 
     #[test]

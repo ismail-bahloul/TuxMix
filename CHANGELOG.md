@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Far less CPU. The unit's hardware meters were read back to back, some
+  24,000 USB reads a second, about a quarter of a core all the time: the
+  unit keeps each peak until it is read, so they are now read 100 times a
+  second, with the same readings (measured on a Babyface Pro FS). The
+  playback stream is no longer captured for meters the unit already gives.
+  Hidden in the tray, TuxMix stops reading and animating the meters
+  altogether and only keeps the front panel, the connection and the
+  auto-save going (a TotalMix Remote or OSC client still gets meters).
+  With the card and the window open: about 31 % of a core before, 1 %
+  after.
+
 ## 0.3.19 (2026-12-11)
 
 ### Changed

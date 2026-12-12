@@ -3,10 +3,17 @@
 
 //! A reader for the unit's hardware meters (feature `driver`).
 //!
-//! The unit streams a 480-byte meter packet on bulk IN `0x85` of interface
-//! 1 about every millisecond, unasked. Nothing the audio driver uses lives
-//! on that interface, so this opens the device, claims it, and keeps the
-//! loudest raw peak and RMS power seen per slot since the last drain, while
+//! The unit answers every read of bulk IN `0x85` on interface 1 with a
+//! 480-byte meter packet, at once (about 40 us). Measured on a Babyface Pro
+//! FS (2026-12-12): read back to back, that is some 24,000 packets a second.
+//! Each packet's peaks hold the loudest sample since the previous read (one
+//! read after 33 ms of silence from the host matched the maximum of 33 ms of
+//! back-to-back reads, slot for slot), and its RMS powers are the unit's own
+//! running average, the same however often they are read. So reading
+//! every `READ_EVERY` loses nothing, where back-to-back reads cost a
+//! quarter of a core. Nothing the audio driver uses lives on that
+//! interface, so this opens the device, claims it, and keeps the loudest
+//! raw peak and RMS power seen per slot since the last drain, while
 //! `snd-usb-babyface-pro` keeps running on the other interfaces.
 //!
 //! The reader only transports raw words; `tuxmix_core::babyface_meters`
@@ -24,6 +31,10 @@ pub const ENDPOINT: u8 = 0x85;
 pub const PACKET_LEN: usize = 480;
 pub const SLOTS: usize = 40;
 const PEAKS_AT: usize = SLOTS * 8;
+
+/// How often the meters are read: well above the UI's 30 frames a second,
+/// and the unit keeps each peak until it is read (see the module doc).
+const READ_EVERY: Duration = Duration::from_millis(10);
 
 /// A packet silent this long counts as a dead stream.
 const STALE_AFTER: Duration = Duration::from_millis(500);
@@ -66,6 +77,7 @@ pub fn raw_rms(buf: &[u8]) -> Option<[u64; SLOTS]> {
 pub struct HwMeters {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -81,14 +93,16 @@ impl HwMeters {
             last_packet: Mutex::new(None),
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let (s, st) = (shared.clone(), stop.clone());
+        let paused = Arc::new(AtomicBool::new(false));
+        let (s, st, pa) = (shared.clone(), stop.clone(), paused.clone());
         let handle = std::thread::Builder::new()
             .name("tuxmix-hwmeters".into())
-            .spawn(move || read_loop(dev, s, st))
+            .spawn(move || read_loop(dev, s, st, pa))
             .ok()?;
         Some(Self {
             shared,
             stop,
+            paused,
             handle: Some(handle),
         })
     }
@@ -101,6 +115,19 @@ impl HwMeters {
             .ok()
             .and_then(|t| *t)
             .is_some_and(|t| t.elapsed() < STALE_AFTER)
+    }
+
+    /// Stops (`true`) or resumes reading: nothing to spend while no meter
+    /// is shown. The interface stays
+    /// claimed. On resume the stream counts as live at once, so a caller
+    /// does not fall back to another meter source in the meantime.
+    pub fn set_paused(&self, paused: bool) {
+        if !paused && self.paused.load(Ordering::Relaxed) {
+            if let Ok(mut t) = self.shared.last_packet.lock() {
+                *t = Some(Instant::now());
+            }
+        }
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     /// The loudest raw peak per slot since the last call.
@@ -125,9 +152,14 @@ fn read_loop(
     dev: rusb::DeviceHandle<rusb::GlobalContext>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 ) {
     let mut buf = [0u8; PACKET_LEN];
     while !stop.load(Ordering::Relaxed) {
+        if paused.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         match dev.read_bulk(ENDPOINT, &mut buf, Duration::from_millis(100)) {
             Ok(n) => {
                 if let Some(raw) = raw_peaks(&buf[..n]) {
@@ -146,6 +178,7 @@ fn read_loop(
                         *t = Some(Instant::now());
                     }
                 }
+                std::thread::sleep(READ_EVERY);
             }
             Err(rusb::Error::Timeout) => {}
             Err(rusb::Error::NoDevice) | Err(rusb::Error::Io) => break,

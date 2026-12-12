@@ -713,6 +713,28 @@ impl BabyfacePro {
         self.input_tap.is_some() || self.capture_meter.is_some()
     }
 
+    /// Stops or resumes the unit's own meter stream (see
+    /// `tuxmix_usb::HwMeters::set_paused`), for when no meter is shown.
+    pub fn set_hw_meters_paused(&self, paused: bool) {
+        #[cfg(feature = "usb")]
+        if let Some(hw) = &self.hw_meters {
+            hw.set_paused(paused);
+        }
+        #[cfg(not(feature = "usb"))]
+        let _ = paused;
+    }
+
+    /// Whether the unit's own meter stream is open and its packets are
+    /// arriving (or it was just resumed): it then gives the playback and
+    /// output levels too, and no other meter source is needed.
+    pub fn hw_meters_live(&self) -> bool {
+        #[cfg(feature = "usb")]
+        if let Some(hw) = &self.hw_meters {
+            return hw.is_live();
+        }
+        false
+    }
+
     /// How many times the input capture meter has reopened its PCM
     /// after a stream error (a PipeWire profile change, a re-probe).
     /// Diagnostic only; the meter recovers on its own.

@@ -3,9 +3,10 @@
 
 //! The Babyface Pro FS's hardware meters: bulk IN `0x85` on interface 1.
 //!
-//! The unit streams a 480-byte packet about every millisecond, unasked,
-//! while it is in proprietary mode: forty `u64` RMS powers, then forty
-//! `u32` peaks. The interface carries nothing the audio driver uses, so a
+//! The unit answers each read with a 480-byte packet, in proprietary mode:
+//! forty `u64` RMS powers, then forty `u32` peaks. The peaks hold the
+//! loudest sample since the previous read, so the reader need not read
+//! back to back (see `tuxmix_usb::HwMeters`). The interface carries nothing the audio driver uses, so a
 //! libusb client can claim it while `snd-usb-babyface-pro` runs.
 //!
 //! The scales are the ones the Fireface UCX uses (see
