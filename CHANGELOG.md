@@ -13,6 +13,10 @@
 - Matrix redrawn: the columns widen to fill the window's width, larger
   text, each group's name spans its rows, every other group sits on a
   faint band, and the output labels on a strip.
+- Slimmer top bar (34 px instead of 48): the logo without the name, which
+  is in the window's title, and smaller tabs. The Matrix lost its title
+  line, so the grid gets the room.
+- M opens the Mixer and X the Matrix, as in TotalMix.
 - Matrix edits no longer move the faders selected in the Mixer, which the
   Matrix does not show. Fader groups still follow, as in TotalMix.
 
