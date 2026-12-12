@@ -5823,6 +5823,19 @@ fn handle_global_event(
             match key {
                 Key::Named(keyboard::key::Named::F11) => Some(Message::ToggleFullscreen(id)),
                 Key::Named(keyboard::key::Named::Tab) => Some(Message::TabPressed),
+                // TotalMix's keys for its Mixer and Matrix views. Left to a
+                // focused text field, and not with a modifier held.
+                Key::Character(c)
+                    if status == iced::event::Status::Ignored
+                        && !modifiers.command()
+                        && !modifiers.alt() =>
+                {
+                    match c.to_lowercase().as_str() {
+                        "m" => Some(Message::SetView(View::Mixer)),
+                        "x" => Some(Message::SetView(View::Matrix)),
+                        _ => None,
+                    }
+                }
                 Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
                 _ => None,
             }
@@ -7409,8 +7422,6 @@ enum TopBarFit {
 // (the gear over MATRIX).
 /// The mark alone, in its button.
 const TOP_BAR_MARK_W: f32 = 36.0;
-/// The wordmark beside the mark.
-const TOP_BAR_WORDMARK_W: f32 = 74.0;
 /// The three view tabs at their usual padding, and what tight padding saves.
 const TOP_BAR_TABS_W: f32 = 200.0;
 const TOP_BAR_TABS_TIGHT_SAVE: f32 = 48.0;
@@ -7436,7 +7447,7 @@ fn top_bar_fit(width: f32, scale: f32, osc: bool) -> TopBarFit {
     // Padding on both sides, gaps between the items (the flexible space
     // adds one), both unscaled for the gaps as `row` spacing is.
     let compact = base * scale + 2.0 * theme::SPACE_XXL * scale + items * theme::SPACE_XXL;
-    let full = compact + (TOP_BAR_WORDMARK_W + TOP_BAR_SUBMIX_LABEL_W) * scale;
+    let full = compact + TOP_BAR_SUBMIX_LABEL_W * scale;
     let tight = (base - TOP_BAR_TABS_TIGHT_SAVE) * scale
         + 2.0 * theme::SPACE_SM * scale
         + items * theme::SPACE_SM;
@@ -7484,16 +7495,16 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // (previously only the active view's name showed, with no click
     // target — Tab-key was the only way to switch).
     let tab_toggle = row![
-        iced::widget::button(text("QUICK").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, tab_pad_x])
+        iced::widget::button(text("QUICK").size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Quick))
             .on_press(Message::SetView(View::Quick)),
-        iced::widget::button(text("MIXER").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, tab_pad_x])
+        iced::widget::button(text("MIXER").size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Mixer))
             .on_press(Message::SetView(View::Mixer)),
-        iced::widget::button(text("MATRIX").size(theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, tab_pad_x])
+        iced::widget::button(text("MATRIX").size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, tab_pad_x])
             .style(theme::tab_toggle(state.view == View::Matrix))
             .on_press(Message::SetView(View::Matrix)),
     ]
@@ -7518,8 +7529,8 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     )
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .text_size(theme::TEXT_MD * scale);
+    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+    .text_size(theme::TEXT_SM * scale);
     let session: Element<'_, Message> = if compact {
         submix.into()
     } else {
@@ -7540,28 +7551,17 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // falls back to the plain wordmark.
     let brand_row: Element<'_, Message> = match crate::icon::mark() {
         Some((handle, ratio)) => {
-            let mark_h = 20.0 * scale;
+            let mark_h = 16.0 * scale;
             let mark = iced::widget::image(handle)
                 .width(mark_h * ratio)
                 .height(mark_h)
                 .filter_method(iced::widget::image::FilterMethod::Linear);
-            if compact {
-                mark.into()
-            } else {
-                row![
-                    mark,
-                    text("TuxMix")
-                        .color(theme::TEXT_PRIMARY)
-                        .size(theme::TEXT_XL * scale),
-                ]
-                .spacing(theme::SPACE_SM * scale)
-                .align_y(iced::Alignment::Center)
-                .into()
-            }
+            // The mark alone: the name is in the window's title.
+            mark.into()
         }
         None => text("TuxMix")
             .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_XL * scale)
+            .size(theme::TEXT_MD * scale)
             .into(),
     };
 
@@ -7611,7 +7611,7 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // card's own panel, so the two are never mistaken for one another.
     bar = bar.push(
         iced::widget::tooltip(
-            iced::widget::button(text("\u{2699}").size(theme::TEXT_XL * scale).center())
+            iced::widget::button(text("\u{2699}").size(theme::TEXT_LG * scale).center())
                 .padding([0.0, theme::SPACE_SM * scale])
                 .style(theme::slot_button(state.show_settings))
                 .on_press(Message::ToggleSettings),
@@ -9673,7 +9673,6 @@ fn matrix_view(state: &TuxMix) -> Element<'_, Message> {
     }
     .size(theme::TEXT_XS * scale);
     let body = column![
-        section_header("MATRIX MIXER", scale),
         caption,
         matrix::view(state),
     ]
@@ -10025,6 +10024,44 @@ mod tests {
     use std::time::{Duration, Instant};
     use tuxmix_core::RmeDevice;
 
+
+    /// M and X open the Mixer and the Matrix, as in TotalMix, but not
+    /// while a text field has the keys, nor with Ctrl held.
+    #[test]
+    fn m_and_x_switch_views_like_totalmix() {
+        use iced::keyboard::{self, key, Key, Location, Modifiers};
+        let press = |c: &str, modifiers: Modifiers| {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                location: Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            })
+        };
+        let id = iced::window::Id::unique();
+        let free = iced::event::Status::Ignored;
+        assert!(matches!(
+            super::handle_global_event(press("x", Modifiers::empty()), free, id),
+            Some(Message::SetView(View::Matrix))
+        ));
+        assert!(matches!(
+            super::handle_global_event(press("M", Modifiers::SHIFT), free, id),
+            Some(Message::SetView(View::Mixer))
+        ));
+        assert!(super::handle_global_event(
+            press("x", Modifiers::empty()),
+            iced::event::Status::Captured,
+            id
+        )
+        .is_none());
+        assert!(!matches!(
+            super::handle_global_event(press("x", Modifiers::CTRL), free, id),
+            Some(Message::SetView(_))
+        ));
+    }
     #[test]
     fn a_level_just_below_unity_reads_as_zero_db() {
         assert_eq!(super::db_text(0.9999), "0.0 dB");
