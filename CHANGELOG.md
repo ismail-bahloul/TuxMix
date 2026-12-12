@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Matrix closer to TotalMix's: clicking an output's header or its bus
+  label picks that submix; double-click turns a crosspoint off and back to
+  the gain it had (it used to reset it); the grid no longer shrinks to
+  unreadable text in a small window, it scrolls instead.
+- Matrix: a row's channel name turns green while the channel has signal.
+- Matrix: an FX Return row, as in TotalMix, sets each output's return of
+  the reverb and echo (the Mixer's "return FX" knob).
+- Matrix redrawn: the columns widen to fill the window's width, larger
+  text, each group's name spans its rows, every other group sits on a
+  faint band, and the output labels on a strip.
+- Matrix edits no longer move the faders selected in the Mixer, which the
+  Matrix does not show. Fader groups still follow, as in TotalMix.
+
 ## 0.3.20 (2026-12-12)
 
 ### Changed
