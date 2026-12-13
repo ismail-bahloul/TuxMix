@@ -719,9 +719,14 @@ pub fn rounded_db(vol: f32) -> f32 {
 
 pub fn db_text(vol: f32) -> String {
     if vol > 0.0 {
-        format!("{:.1} dB", rounded_db(vol))
+        let db = rounded_db(vol);
+        if db > 0.0 {
+            format!("+{db:.1}")
+        } else {
+            format!("{db:.1}")
+        }
     } else {
-        "-\u{221e} dB".into()
+        "-\u{221e}".into()
     }
 }
 
@@ -10064,10 +10069,11 @@ mod tests {
     }
     #[test]
     fn a_level_just_below_unity_reads_as_zero_db() {
-        assert_eq!(super::db_text(0.9999), "0.0 dB");
-        assert_eq!(super::db_text(1.0), "0.0 dB");
-        assert_eq!(super::db_text(0.5), "-6.0 dB");
-        assert_eq!(super::db_text(0.0), "-\u{221e} dB");
+        assert_eq!(super::db_text(0.9999), "0.0");
+        assert_eq!(super::db_text(1.0), "0.0");
+        assert_eq!(super::db_text(2.0), "+6.0");
+        assert_eq!(super::db_text(0.5), "-6.0");
+        assert_eq!(super::db_text(0.0), "-\u{221e}");
     }
 
     #[test]

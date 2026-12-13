@@ -46,11 +46,11 @@ pub(crate) const STRIP_W: f32 = 88.0;
 /// strip side by side in a live screenshot), not derived on paper.
 const COLLAPSED_METER_H: f32 = FADER_H + 30.0;
 /// The numeric peak readout's row above the meter, at scale 1.
-const PEAK_ROW_H: f32 = 12.0;
+const PEAK_ROW_H: f32 = 15.0;
 /// Space between the bottom of the fader's travel and the dB readout.
 const FADER_BOTTOM_GAP: f32 = 5.0;
 /// Height of the thin FX fader in a strip's right column.
-const FX_SLIDER_H: f32 = 56.0;
+const FX_SLIDER_H: f32 = 72.0;
 /// The shortest the FX fader gets when the strip's fader is shortened:
 /// shorter, and it is too small to grab without catching it by mistake.
 const FX_SLIDER_MIN_H: f32 = 32.0;
@@ -62,7 +62,7 @@ const FX_SLIDER_MIN_H: f32 = 32.0;
 /// row was missing here after it was added to the full strip, which put
 /// every collapsed meter 12 px high and its card 12 px short.
 const TOP_BAND_H: f32 =
-    theme::TEXT_MD * 1.3 + crate::widgets::knob::BOX_SIZE + 18.0 + PEAK_ROW_H;
+    theme::TEXT_MD * 1.3 + crate::widgets::knob::BOX_SIZE + MS_H + PEAK_ROW_H;
 /// Hairline spacings a full strip has above its fader (header, pan, M/S,
 /// peak row, fader: four gaps); the collapsed top band adds them itself.
 const TOP_BAND_GAPS: f32 = 4.0;
@@ -98,13 +98,10 @@ pub(crate) const COLLAPSED_W: f32 = 44.0;
 const ICON_BTN_W: f32 = 15.0;
 const ICON_BTN_H: f32 = 14.0;
 
-/// The T / Ø / gear / EQ column beside the fader. Larger than the collapse
-/// pill (`ICON_BTN_W` x `ICON_BTN_H`): these open panels and are clicked
-/// often, and at 15 x 14 they were small targets next to TotalMix's. Wider
-/// only by what `STRIP_W`'s headroom allows, so the meter and ruler beside
-/// them keep their room; the extra size goes into the height.
-const SIDE_BTN_W: f32 = 18.0;
-const SIDE_BTN_H: f32 = 20.0;
+/// The T / gear / EQ / Ø column beside the fader.
+const SIDE_BTN_W: f32 = 22.0;
+const SIDE_BTN_H: f32 = 18.0;
+const MS_H: f32 = 21.0;
 
 /// Width (at `scale == 1.0`) of the Route flyout `app.rs` opens over a
 /// strip's right neighbor — `pub(crate)` because `app.rs` needs it to
@@ -680,7 +677,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let cid = p.cid;
     let out = p.output_idx;
     let scale = p.scale;
-    let btn_h = 18.0 * scale;
+    let btn_h = MS_H * scale;
 
     // Every channel kind has at least the STEREO link/split toggle now
     // (see `app.rs::settings_popover`) — 48V/PAD/Sensitivity/Gain are
@@ -689,7 +686,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let header = header_row(
         cid,
         &p.name,
-        p.type_tag,
+        p.type_tag.filter(|(tag, _)| {
+            !(p.has_gain && p.protocol_features && matches!(*tag, "MIC" | "INST"))
+        }),
         p.tag_color,
         p.renaming,
         p.rename_buf,
@@ -697,7 +696,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     );
 
     let mute_btn = hint(
-        button(centered_label("M", theme::TEXT_SM * scale))
+        button(centered_label("M", theme::TEXT_MD * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
@@ -711,7 +710,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_btn = hint(
-        button(centered_label("S", theme::TEXT_SM * scale))
+        button(centered_label("S", theme::TEXT_MD * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
@@ -838,7 +837,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 column![
                     icon,
                     text(p.gain.to_string())
-                        .size(theme::TEXT_MICRO * scale)
+                        .size(theme::TEXT_XS * scale)
                         .color(theme::TEXT_SEC),
                 ]
                 .spacing(theme::SPACE_HAIRLINE * scale)
@@ -875,10 +874,10 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         let color = if label == "OVR" {
             theme::MRED
         } else {
-            theme::TEXT_PRIMARY
+            theme::TEXT_SEC
         };
         text(label.to_string())
-            .size(theme::TEXT_XS * scale)
+            .size(theme::TEXT_SM * scale)
             .color(color)
             .into()
     };
@@ -1041,18 +1040,6 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
         ));
     }
-    if p.has_phase && p.protocol_features {
-        icon_col = icon_col.push(hint(
-            button(centered_label("Ø", theme::TEXT_XS * scale))
-                .padding(0)
-                .width(SIDE_BTN_W * scale)
-                .height(SIDE_BTN_H * scale)
-                .style(theme::flat_icon_button(p.phase, theme::ACCENT))
-                .on_press(Message::PhaseChanged(cid, !p.phase)),
-            "Phase invert",
-            scale,
-        ));
-    }
     // No "SP" button here any more: a playback pair's stereo split IS its
     // link state (`RmeDevice::playback_linked` is `!split`), so it was the
     // STEREO switch of the settings flyout a second time, lit under
@@ -1060,7 +1047,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     if has_settings {
         let settings_open = p.open_flyout == Some(FlyoutKind::Settings);
         icon_col = icon_col.push(hint(
-            button(centered_label("⚙", theme::TEXT_XS * scale))
+            button(centered_label("⚙", theme::TEXT_LG * scale))
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
@@ -1078,7 +1065,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         let eq_open = p.open_flyout == Some(FlyoutKind::Eq);
         let eq_enabled = p.eq_enabled;
         icon_col = icon_col.push(hint(
-            button(centered_label("EQ", theme::TEXT_XS * scale))
+            button(centered_label("EQ", theme::TEXT_SM * scale))
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
@@ -1089,6 +1076,18 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 })
                 .on_press(Message::ToggleFlyout(cid, FlyoutKind::Eq)),
             if eq_open { "Hide EQ" } else { "EQ" },
+            scale,
+        ));
+    }
+    if p.has_phase && p.protocol_features {
+        icon_col = icon_col.push(hint(
+            button(centered_label("Ø", theme::TEXT_SM * scale))
+                .padding(0)
+                .width(SIDE_BTN_W * scale)
+                .height(SIDE_BTN_H * scale)
+                .style(theme::flat_icon_button(p.phase, theme::ACCENT))
+                .on_press(Message::PhaseChanged(cid, !p.phase)),
+            "Phase invert",
             scale,
         ));
     }
@@ -1118,7 +1117,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         mouse_area(
             text(db_text(p.vol))
                 .color(theme::TEXT_PRIMARY)
-                .size(theme::TEXT_SM * scale)
+                .size(theme::TEXT_MD * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )
         .on_double_click(Message::EditStart(cid, initial))
@@ -1156,7 +1155,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // centered in it) instead of a `plain_button` of its own height, so
     // the strip's small controls are one family.
     let collapse_btn = hint(
-        button(centered_label("−", theme::TEXT_MICRO * scale))
+        button(centered_label("−", theme::TEXT_MD * scale))
             .padding(0)
             .width(ICON_BTN_W * scale)
             .height(ICON_BTN_H * scale)
@@ -1215,7 +1214,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 button(
                     row![
                         text(p.out_label)
-                            .size(theme::TEXT_XS * scale)
+                            .size(theme::TEXT_SM * scale)
                             .wrapping(advanced_text::Wrapping::None),
                         iced::widget::Space::new().width(Length::Fill),
                         text("\u{25BE}").size(theme::TEXT_XS * scale),
@@ -1279,14 +1278,10 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 .align_x(iced::Alignment::Center),
         )
         .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
-        // Bottom padding wider than the top three sides — the route
-        // trigger (the card's last row) otherwise sat almost flush against
-        // the card's own bottom edge, reading as cramped next to the dB
-        // readout right above it.
         .padding(iced::Padding {
             top: theme::SPACE_SM * scale,
             right: theme::SPACE_MD * scale,
-            bottom: theme::SPACE_XL * scale,
+            bottom: theme::SPACE_MD * scale,
             left: theme::SPACE_MD * scale,
         })
         .width(Length::Fixed(w * scale))

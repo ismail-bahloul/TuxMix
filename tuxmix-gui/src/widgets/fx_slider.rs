@@ -17,10 +17,8 @@ use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use crate::theme;
 
 const DB_MIN: f32 = -65.0;
-/// The strip fader's cap (`fader::draw_cap`), scaled down to this thinner
-/// rail: same shape, same ridges.
-const CAP_W: f32 = 14.0;
-const CAP_H: f32 = 11.0;
+const CAP_W: f32 = 12.0;
+const CAP_H: f32 = 18.0;
 
 struct FxSlider<Message> {
     db: f32,
@@ -141,14 +139,20 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
             frame.fill(&fill, theme::value_fill(theme::FADER));
         }
 
-        super::fader::draw_cap(
-            &mut frame,
-            x,
-            cap_y + cap_h / 2.0,
-            Size::new(cap_w, cap_h),
-            3.0 * s,
-            state.grab.is_some(),
-            s,
+        let cap = Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new(x - cap_w / 2.0, cap_y),
+                Size::new(cap_w, cap_h),
+                (3.0 * s).into(),
+            )
+        });
+        let mark = if state.grab.is_some() { theme::FADER_DRAG } else { theme::TEXT_SEC };
+        frame.fill(&cap, theme::SURFACE_HI);
+        frame.stroke(&cap, Stroke::default().with_color(mark).with_width(s));
+        frame.fill_rectangle(
+            Point::new(x - 3.0 * s, cap_y + cap_h / 2.0 - s),
+            Size::new(6.0 * s, 2.0 * s),
+            mark,
         );
         vec![frame.into_geometry()]
     }

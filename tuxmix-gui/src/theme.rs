@@ -83,7 +83,7 @@ pub const TAG: Color = TEXT_SEC;
 pub const TAG_LOOP: Color = YSIM;
 
 // ── Value controls ───────────────────────────────────────────────────
-// Every fader shares one cap (`fader::draw_cap`). As in TotalMix, only the
+// The main fader has a silver grip, the FX fader a dark one. Only the
 // FX fader fills its rail (in the cap's silver); the strip fader's
 // position is its cap.
 

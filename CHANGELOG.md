@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Mixer: taller, ridged fader grips, a graduated scale and a darker FX
+  slider. Grabbing the grip off-centre no longer jumps the level. Positive
+  gains show a plus sign, and the input settings and EQ sit together.
+
 ## 0.3.21 (2026-12-13)
 
 ### Changed

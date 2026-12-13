@@ -384,9 +384,10 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let travel = cap_travel(bounds, self.scale);
         let locate = |y: f32| -> f32 {
             let (lo, hi) = self.range;
-            let screen_t = 1.0 - ((y - bounds.y) / bounds.height).clamp(0.0, 1.0);
+            let screen_t = 1.0 - ((y - travel.y) / travel.height).clamp(0.0, 1.0);
             let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
             t_to_vol(t_lo + screen_t * (t_hi - t_lo))
         };
@@ -417,7 +418,13 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 state.last_click = Some(now);
                 state.dragging = true;
 
-                let value = locate(pos.y);
+                // Grabbing either end of the tall cap must not move the level.
+                let center = level_y(travel, self.range, self.value);
+                let value = if (pos.y - center).abs() <= CAP_H * self.scale / 2.0 {
+                    self.value
+                } else {
+                    locate(pos.y)
+                };
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(vol_to_t(value));
                 Some(canvas::Action::publish((self.on_press)(value, None)).and_capture())
@@ -428,7 +435,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 }
                 let pos = cursor.land().position()?;
                 let prev_y = state.drag_pos.unwrap_or(pos.y);
-                let screen_dt = -(pos.y - prev_y) / bounds.height;
+                let screen_dt = -(pos.y - prev_y) / travel.height;
                 let mult = if self.modifiers.shift() {
                     FINE_SENSITIVITY
                 } else {
@@ -436,7 +443,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 };
                 let base_t = state.drag_t.unwrap_or_else(|| vol_to_t(self.value));
                 let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
-                let snap_t = (SNAP_PX * self.scale) / bounds.height.max(1.0);
+                let snap_t = (SNAP_PX * self.scale) / travel.height;
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
                 let shown = detent(t, vol_to_t(self.default_value), snap_t);
@@ -555,7 +562,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
             let (meter_rect, _) = meter_column(meter_x, bounds.height, self.scale);
             draw_meter(
                 &mut frame,
-                meter_rect,
+                cap_travel(meter_rect, self.scale),
                 self.meter.shown(Instant::now()),
                 self.scale,
                 (self.meter_available, self.clip),
@@ -592,7 +599,10 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
             }
             layers.push(state.ruler_cache.draw(renderer, bounds.size(), |frame| {
                 let (_, ruler_rect) = meter_column(meter_x, bounds.height, self.scale);
-                draw_ruler(frame, ruler_rect, self.scale);
+                let travel = cap_travel(ruler_rect, self.scale);
+                draw_ruler(frame, travel, self.scale);
+                let cx = track_x + TRACK_W * self.scale / 2.0;
+                draw_ticks(frame, travel, cx, self.scale);
             }));
         }
 
@@ -935,12 +945,26 @@ fn draw_meter_bar(
 /// Rail width, shared with the FX fader (`fx_slider`) so every linear
 /// control has the same groove.
 pub(crate) const RAIL_W: f32 = 3.5;
-const CAP_W: f32 = 20.0;
-const CAP_H: f32 = 15.0;
+const CAP_W: f32 = 17.0;
+const CAP_H: f32 = 29.0;
 const CAP_RADIUS: f32 = 3.0;
-/// Half-length of the unity/default reference tick — wider than the rail
-/// so it reads as a mark crossing it, not a dot sitting on it.
-const REF_HALF_W: f32 = 6.0;
+
+/// The centre line reaches both endpoints without clipping the grip.
+fn cap_travel(mut r: Rectangle, scale: f32) -> Rectangle {
+    r.y += CAP_H * scale / 2.0;
+    r.height = (r.height - CAP_H * scale).max(1.0);
+    r
+}
+
+fn level_y(r: Rectangle, (lo, hi): (f32, f32), value: f32) -> f32 {
+    let (lo, hi) = (vol_to_t(lo), vol_to_t(hi));
+    let t = if hi > lo {
+        ((vol_to_t(value) - lo) / (hi - lo)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    r.y + r.height * (1.0 - t)
+}
 
 fn draw_track(
     frame: &mut Frame,
@@ -955,24 +979,9 @@ fn draw_track(
     let cap_w = CAP_W * scale;
     let cap_h = CAP_H * scale;
     let cap_radius = CAP_RADIUS * scale;
-    let ref_half_w = REF_HALF_W * scale;
-
-    let (lo, hi) = range;
-    let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
-
-    let pos_of = |v: f32| -> f32 {
-        let t = if t_hi > t_lo {
-            ((vol_to_t(v) - t_lo) / (t_hi - t_lo)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        r.y + r.height - r.height * t
-    };
-
+    let travel = cap_travel(r, scale);
     let cx = r.x + r.width / 2.0;
-    let half_cap = cap_h / 2.0;
-    let raw_y = pos_of(value);
-    let cap_y = safe_clamp(raw_y, r.y + half_cap, r.y + r.height - half_cap);
+    let cap_y = level_y(travel, range, value);
 
     // Groove — a dark slot with a faint lit edge, as TotalMix draws its rail.
     let groove = Path::new(|b| {
@@ -987,28 +996,18 @@ fn draw_track(
         &groove,
         Stroke::default().with_color(theme::BORDER).with_width(1.0),
     );
-    // Unity/default reference — a tick crossing the rail, like the 0 dB
-    // mark on a real console strip (a dot read as a blob at this scale;
-    // a line reads immediately as "mark on a ruler").
-    let ref_y = safe_clamp(pos_of(default_value), r.y, r.y + r.height);
-    let ref_tick = Path::line(
-        Point::new(cx - ref_half_w, ref_y),
-        Point::new(cx + ref_half_w, ref_y),
-    );
-    frame.stroke(
-        &ref_tick,
-        Stroke::default()
-            .with_color(theme::TEXT_SEC)
-            .with_width(1.5),
+    let ref_y = level_y(travel, range, default_value);
+    frame.fill_rectangle(
+        Point::new(cx + 5.0 * scale, ref_y - 0.5 * scale),
+        Size::new(7.0 * scale, scale),
+        theme::TEXT_SEC,
     );
 
     draw_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, dragging, scale);
 }
 
-/// A fader cap centred on (`cx`, `cy`): flat and ridged like a real
-/// console cap, no heavy bevel. Shared by the strip fader and the FX
-/// fader (`fx_slider`), so every linear control has the same handle.
-pub(crate) fn draw_cap(
+/// A silver grip with paired ridges and a dark position line.
+fn draw_cap(
     frame: &mut Frame,
     cx: f32,
     cy: f32,
@@ -1027,24 +1026,17 @@ pub(crate) fn draw_cap(
         if dragging { theme::FADER_DRAG } else { theme::FADER },
     );
 
-    // Ridge lines — grip texture. The middle one doubles as a precise
-    // position marker (thin bright line, like the reference line on some
-    // analog console fader caps) rather than a fourth separate line drawn
-    // on top of it at the same y.
-    let inset = (3.0 * scale).min(size.width / 4.0);
-    for i in 1..=3 {
-        let y = top + (size.height / 4.0) * i as f32;
-        let ridge = Path::rectangle(
-            Point::new(left + inset, y - 0.5),
-            Size::new(size.width - 2.0 * inset, 1.0),
-        );
-        let color = if i == 2 {
-            theme::CAP_RIDGE_HI
-        } else {
-            theme::CAP_RIDGE_LO
-        };
-        frame.fill(&ridge, color);
+    let ridge = Size::new(size.width - 2.0 * scale, scale);
+    for i in [-4, -3, -2, -1, 1, 2, 3, 4] {
+        let y = cy + i as f32 * size.height / 10.0;
+        frame.fill_rectangle(Point::new(left + scale, y - scale), ridge, theme::CAP_RIDGE_HI);
+        frame.fill_rectangle(Point::new(left + scale, y), ridge, theme::CAP_RIDGE_LO);
     }
+    frame.fill_rectangle(
+        Point::new(left, cy - scale),
+        Size::new(size.width, 2.0 * scale),
+        theme::BG_DEEP,
+    );
 
     frame.stroke(
         &body,
@@ -1052,15 +1044,21 @@ pub(crate) fn draw_cap(
     );
 }
 
-/// Drawn on top of the (translucent, see `FILL_ALPHA`) meter wash, so it
-/// needs to stay legible against whatever color is lit behind it —
-/// numbers centered in the same rect `draw_meter` just filled, TotalMix-
-/// style, rather than pushed into their own lane to one side of it. The
-/// tick dash sits at the rect's own right edge — right where the fader
-/// track begins right after it (see `Fader::layout_x`), the same
-/// "shared between the meter and the fader" position the reference uses.
+const TICKS: [f32; 6] = [0.0, -6.0, -10.0, -20.0, -40.0, -60.0];
+
+fn draw_ticks(frame: &mut Frame, r: Rectangle, cx: f32, scale: f32) {
+    for db in TICKS.into_iter().chain([-3., -15., -25., -30., -35., -45., -50., -55.]) {
+        let width = if TICKS.contains(&db) { 6.0 } else { 1.5 };
+        let y = r.y + r.height * (1.0 - db_to_t(db));
+        frame.fill_rectangle(
+            Point::new(cx - (5.0 + width) * scale, y - scale / 2.0),
+            Size::new(width * scale, scale),
+            theme::TEXT_SEC,
+        );
+    }
+}
+
 fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32) {
-    const TICKS: [f32; 6] = [0.0, -6.0, -10.0, -20.0, -40.0, -60.0];
     let label_x = r.x + r.width / 2.0;
     // Measured against the *full* height, matching `draw_track`'s own
     // `pos_of` (the fader cap) and `draw_meter`'s fill: all three agree on
@@ -1068,14 +1066,14 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32) {
     // -6 and -10 sit about one text height apart at every zoom; below
     // ~7 px the two numbers run into each other, so zoomed out only -10
     // is labelled there.
-    let crowded = theme::TEXT_MICRO * scale < 7.0;
+    let crowded = (db_to_t(-6.0) - db_to_t(-10.0)) * r.height < (8.0 * scale).max(7.0);
     for db in TICKS {
         if crowded && db == -6.0 {
             continue;
         }
         let t = db_to_t(db);
         let y = r.y + r.height - r.height * t;
-        let y = safe_clamp(y, r.y + 4.0 * scale, r.y + r.height - 4.0 * scale);
+        let y = safe_clamp(y, 4.0 * scale, frame.height() - 4.0 * scale);
         let label = if db == 0.0 {
             "0".to_string()
         } else {
@@ -1191,7 +1189,7 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
         );
         draw_meter(
             &mut frame,
-            meter_rect,
+            cap_travel(meter_rect, self.scale),
             self.level.shown(Instant::now()),
             self.scale,
             (self.available, self.clip),
@@ -1201,7 +1199,7 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
             self.right
                 .map(|(m, available, clip)| (m.shown(Instant::now()), available, clip)),
         );
-        draw_ruler(&mut frame, ruler_rect, self.scale);
+        draw_ruler(&mut frame, cap_travel(ruler_rect, self.scale), self.scale);
         vec![frame.into_geometry()]
     }
 }
@@ -1329,12 +1327,14 @@ mod tests {
             on_release: Box::new(|| -1.0),
             on_reset: Box::new(|| -1.0),
         };
-        let bounds = Rectangle::new(Point::ORIGIN, Size::new(40.0, height));
+        let bounds = Rectangle::new(Point::new(0.0, 120.0), Size::new(40.0, height));
         let mut state = State::default();
-        let mut y = height * (1.0 - vol_to_t(1.0));
+        // Start on the upper ridges, not the centre line.
+        let mut y = level_y(cap_travel(bounds, 1.0), fader.range, 1.0) - 10.0;
         let at = |y: f32| mouse::Cursor::Available(Point::new(20.0, y));
         let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let _ = fader.update(&mut state, &press, bounds, at(y));
+        let grabbed = fader.update(&mut state, &press, bounds, at(y)).unwrap();
+        assert_eq!(grabbed.into_inner().0, Some(1.0));
         let mut published = Vec::new();
         for _ in 0..20 {
             y -= 1.0;
