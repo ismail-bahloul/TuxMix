@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.21 (2026-12-13)
 
 ### Changed
 - Matrix closer to TotalMix's: clicking an output's header or its bus
