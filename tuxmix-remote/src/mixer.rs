@@ -19,9 +19,14 @@
 //! * Output faders: block 4 with bit 9 of the element, on the even channel
 //!   of a linked pair; field 0 is the volume in dB.
 //!
+//! * Snapshots: block 3 property 0 is the active snapshot, one-based, -1
+//!   for none (the seed blob). The client stores and recalls with the
+//!   block 5 actions 7 and 8, a zero-based slot; they are commands, not
+//!   state (client 1.43 against TuxMix, 2026-12-14).
+//!
 //! Only what TuxMix models is served. A record outside this set (EQ,
-//! dynamics, labels, snapshots) is absent and the client falls back to its
-//! own defaults.
+//! dynamics, labels, snapshot names) is absent and the client falls back
+//! to its own defaults.
 
 use tuxmix_core::{ChannelId, RmeDevice};
 
@@ -46,6 +51,29 @@ const PAD: u16 = 0x0014;
 const MAIN_OUT: u16 = 0x0011;
 const DIM: u16 = 0x001a;
 const MONO: u16 = 0x0022;
+
+/// Block 3: the active snapshot, one-based, -1 for none.
+const ACTIVE_SNAPSHOT: u16 = 0x0000;
+/// Block 5 actions: store and recall a snapshot, zero-based slot.
+const SNAPSHOT_STORE: u16 = 0x0007;
+const SNAPSHOT_RECALL: u16 = 0x0008;
+/// The snapshot slots a client offers.
+const SNAPSHOTS: f32 = 8.0;
+
+/// Whether a client set of `key` is a command rather than state: the
+/// server applies it every time, even with the value it set last, and
+/// neither keeps it nor sends it to the other clients.
+pub fn is_action(key: Key) -> bool {
+    key == Key::host(SNAPSHOT_STORE) || key == Key::host(SNAPSHOT_RECALL)
+}
+
+/// The record of the active snapshot, `slot` one-based.
+pub fn snapshot_record(slot: Option<usize>) -> Record {
+    Record::float(
+        Key::setting(ACTIVE_SNAPSHOT),
+        slot.map_or(-1.0, |n| n as f32),
+    )
+}
 
 /// The block 5 record of the sample rate, as an index into `RATES`.
 const RATE: u16 = 0x0004;
@@ -72,6 +100,10 @@ pub enum Command {
     Link(ChannelId, bool),
     Dim(bool),
     MainMono(bool),
+    /// Stores the mix in snapshot slot `n`, one-based.
+    SnapshotStore(usize),
+    /// Recalls snapshot slot `n`, one-based.
+    SnapshotRecall(usize),
 }
 
 /// A linear volume as TotalMix's dB, `OFF_DB` for silence.
@@ -234,6 +266,16 @@ pub fn command(record: &Record, main_pair: Option<usize>) -> Option<Command> {
             MONO => Some(Command::MainMono(on)),
             _ => None,
         },
+        5 if is_action(key) => {
+            if !(0.0..SNAPSHOTS).contains(&v) {
+                return None;
+            }
+            let slot = v as usize + 1;
+            match key.property() {
+                SNAPSHOT_STORE => Some(Command::SnapshotStore(slot)),
+                _ => Some(Command::SnapshotRecall(slot)),
+            }
+        }
         4 if key.is_output_fader() => {
             // The control key carries the selected submix in the property's
             // high byte; the field is the low byte.
@@ -416,5 +458,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The snapshot actions as client 1.43 sends them: a zero-based slot,
+    /// as TuxMix's one-based Mix slots.
+    #[test]
+    fn snapshot_actions_name_a_slot() {
+        let set = |b: [u8; 4], v| command(&Record::float(Key::from_bytes(b), v), None);
+        assert_eq!(set([0x07, 0, 0, 0x50], 1.0), Some(Command::SnapshotStore(2)));
+        assert_eq!(set([0x08, 0, 0, 0x50], 0.0), Some(Command::SnapshotRecall(1)));
+        assert_eq!(set([0x08, 0, 0, 0x50], 7.0), Some(Command::SnapshotRecall(8)));
+        assert_eq!(set([0x08, 0, 0, 0x50], 8.0), None);
+        assert_eq!(set([0x08, 0, 0, 0x50], -1.0), None);
+        assert!(is_action(Key::from_bytes([0x07, 0, 0, 0x50])));
+        assert!(!is_action(Key::host(RATE)));
+    }
+
+    /// No active snapshot reads -1, as in TotalMix FX's seed blob.
+    #[test]
+    fn the_active_snapshot_is_one_based() {
+        assert_eq!(snapshot_record(None).as_float(), -1.0);
+        assert_eq!(snapshot_record(Some(3)).as_float(), 3.0);
+        assert_eq!(snapshot_record(None).key.block(), 3);
     }
 }

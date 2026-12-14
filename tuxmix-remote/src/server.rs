@@ -245,6 +245,12 @@ impl Shared {
                 for r in frame.records() {
                     if r.key == Key::REGISTRATION {
                         self.sessions[idx].queue(r);
+                    } else if crate::mixer::is_action(r.key) {
+                        // A command: applied every time it comes, never
+                        // kept as state nor sent to the other clients.
+                        if !repeat {
+                            self.sets.push(r);
+                        }
                     } else if !repeat
                         && r.key.has_valid_parity()
                         && r.key != Key::SESSION_ID

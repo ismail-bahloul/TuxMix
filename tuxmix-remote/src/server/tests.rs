@@ -162,6 +162,25 @@ fn a_repeated_set_sequence_is_acknowledged_but_not_applied_again() {
     assert!(s.sets.is_empty());
 }
 
+/// A snapshot store or recall is a command: the same slot twice is two
+/// commands, and the other clients never see it as state.
+#[test]
+fn a_snapshot_action_is_applied_every_time_and_never_served() {
+    let mut s = shared();
+    let a = registered(&mut s, A);
+    let b = registered(&mut s, B);
+    let recall = Record::float(Key::from_bytes([0x08, 0, 0, 0x50]), 2.0);
+    set(&mut s, a, 2, &[recall], A);
+    set(&mut s, a, 3, &[recall], A);
+    assert_eq!(s.sets, [recall, recall]);
+    // A retransmit of the same set is still applied once.
+    set(&mut s, a, 3, &[recall], A);
+    assert_eq!(s.sets.len(), 2);
+    assert!(deltas(&heartbeat(&mut s, b, B, Instant::now())).is_empty());
+    let (records, _) = fetch(&mut s, A, Instant::now());
+    assert!(!records.contains(&recall));
+}
+
 #[test]
 fn a_set_with_a_bad_parity_key_is_dropped() {
     let mut s = shared();
