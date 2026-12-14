@@ -62,6 +62,9 @@ pub fn message<D: RmeDevice + ?Sized>(cmd: Command, device: &D) -> Option<Messag
         }
         Command::Dim(on) => (device.settings().dim != on).then_some(Message::DimToggle),
         Command::MainMono(on) => (device.settings().main_mono != on).then_some(Message::MonoToggle),
+        Command::SnapshotRecall(n) => Some(Message::SnapshotClicked(n as u8)),
+        // Storing goes through the active slot: see `app::remote_tick`.
+        Command::SnapshotStore(_) => None,
     }
 }
 

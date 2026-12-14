@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- TotalMix Remote: the client's snapshot buttons work. Storing saves the
+  mix in that Mix slot, recalling loads it, and the client lights the
+  active slot.
+
 ## 0.3.21 (2026-12-13)
 
 ### Changed

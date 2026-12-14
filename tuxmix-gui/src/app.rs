@@ -2918,22 +2918,34 @@ fn remote_tick(state: &mut TuxMix) -> Task<Message> {
         let Some(cmd) = tuxmix_remote::mixer::command(&record, main) else {
             continue;
         };
-        // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
-        let msg = match cmd {
-            tuxmix_remote::mixer::Command::Dim(on) => {
-                (dim_engaged(state) != on).then_some(Message::DimToggle)
-            }
-            cmd => crate::remote::message(cmd, &state.device),
-        };
-        if let Some(msg) = msg {
+        if let Some(msg) = remote_message(state, cmd) {
             tasks.push(update(state, msg));
         }
     }
-    let records = tuxmix_remote::mixer::state_records(&state.device, main, dim_engaged(state));
+    let mut records =
+        tuxmix_remote::mixer::state_records(&state.device, main, dim_engaged(state));
+    records.push(tuxmix_remote::mixer::snapshot_record(state.active_snapshot));
     if let Some(server) = &state.remote {
         server.publish(&records);
     }
     Task::batch(tasks)
+}
+
+/// The message for a TotalMix Remote client's command, or `None` when
+/// there is nothing to do.
+fn remote_message(state: &mut TuxMix, cmd: tuxmix_remote::mixer::Command) -> Option<Message> {
+    use tuxmix_remote::mixer::Command;
+    match cmd {
+        // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
+        Command::Dim(on) => (dim_engaged(state) != on).then_some(Message::DimToggle),
+        // TotalMix stores into the slot the client names; TuxMix's Store
+        // button stores into the active one.
+        Command::SnapshotStore(n) => {
+            state.active_snapshot = Some(n);
+            Some(Message::SnapshotStore)
+        }
+        cmd => crate::remote::message(cmd, &state.device),
+    }
 }
 
 /// Writes the preferences if something changed (and a path is set).
@@ -12319,6 +12331,25 @@ mod tests {
         );
         let _ = update(&mut state, Message::Mute(ChannelId::Input(0), true));
         assert_eq!(state.undo_stack.len(), 3);
+    }
+
+    /// A Remote client stores into the slot it names and recalls it, as
+    /// the sidebar's Store and slot buttons would.
+    #[test]
+    fn a_remote_client_stores_and_recalls_snapshots() {
+        use super::remote_message;
+        use tuxmix_remote::mixer::Command;
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(4);
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
+        let store = remote_message(&mut state, Command::SnapshotStore(5)).unwrap();
+        let _ = update(&mut state, store);
+        assert!(state.stored_snapshots[4]);
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.9));
+        let recall = remote_message(&mut state, Command::SnapshotRecall(5)).unwrap();
+        let _ = update(&mut state, recall);
+        assert_eq!(state.active_snapshot, Some(5));
+        assert!((state.device.volume(cid, 0).unwrap() - 0.5).abs() < 0.01);
     }
 
     #[test]
