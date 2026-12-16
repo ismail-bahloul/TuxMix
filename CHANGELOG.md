@@ -13,6 +13,10 @@
 
 ### Fixed
 - `tuxmix-usb`: the low cut's frequency was wrong above 48 kHz.
+- Direct USB backend: changing the sample rate froze the capture and the
+  meters that come from it, the unit sent the same 256 frames again and
+  again. A new audio session now starts at the new rate.
+- ALSA plugin: setting the sample rate could block for many seconds.
 
 ## 0.3.22 (2026-12-16)
 
