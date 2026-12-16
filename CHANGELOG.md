@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.22 (2026-12-16)
 
 ### Added
 - TotalMix Remote: the client's snapshot buttons work. Storing saves the
