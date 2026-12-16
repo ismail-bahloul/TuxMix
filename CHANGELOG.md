@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Direct USB backend: changing the sample rate froze the capture and the
+  meters that come from it, the unit sent the same 256 frames again and
+  again. A new audio session now starts at the new rate.
+
 ## 0.3.22 (2026-12-16)
 
 ### Added
