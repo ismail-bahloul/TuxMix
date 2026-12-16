@@ -1196,9 +1196,8 @@ impl RmeDevice for BabyfaceProUsb {
     }
 
     fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
-        // Mid-session SET_INTERFACE(5, alt) + stream restart at the new
-        // frame layout (validated on Linux, ratetest.c). Unsupported
-        // rates error; the UI shows the supported list.
+        // Starts a new audio session at the new rate; the mixer stays.
+        // Unsupported rates error; the UI shows the supported list.
         self.dev.set_sample_rate(rate)?;
         self.settings.sample_rate = self.dev.sample_rate();
         Ok(())

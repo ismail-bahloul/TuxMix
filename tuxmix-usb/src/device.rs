@@ -95,6 +95,10 @@ pub const AUDIO_EP_IN: u8 = 0x82;
 pub const DSP_INTERFACE: u8 = 1;
 pub const DSP_EP_OUT: u8 = 0x0A;
 
+/// Pause between a session's last URB and the next session: without one the
+/// outputs can stay silent (the kernel driver's `BF_SESSION_GAP_MS`).
+const SESSION_GAP: Duration = Duration::from_millis(50);
+
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Error type for device operations.
@@ -462,34 +466,7 @@ impl BabyfaceUsb {
     /// [`pump`][Self::pump] periodically afterwards to keep transfers
     /// moving, and [`stop_streaming`][Self::stop_streaming] when done.
     pub fn start_streaming(&mut self) -> Result<(), Error> {
-        let ra = protocol::rate_to_alt(self.sample_rate).expect("default 48k is alt 1");
-        let urb = ra.frame_bytes * 256;
-
-        self.handle.claim_interface(AUDIO_INTERFACE)?;
-        self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
-
-        // The init sequence the RME driver sends at session start
-        // (cap_coldplug.pcap) — without it the firmware never validates
-        // the stream (48V stays physically off).
-        let init = protocol::streaming_init(false);
-        self.send_all(&init)?;
-        // The init sets the 48 kHz family; put the session's own.
-        self.send_rate_family()?;
-
-        // The stream trigger (cap_audio.pcap frames 5807/5809): the
-        // `0x10 0x0000 0x8000` + `0x1D` pair right before the URBs.
-        let start = protocol::session_start();
-        self.send(&start[0])?;
-        self.send(&start[1])?;
-
-        self.start_streams(urb, ra.frame_bytes, None, None)?;
-
-        // The session-arm write `0x14 0x0000 0xC000` — in the capture it
-        // follows the first URBs (frame 5829, 114 µs after URB #1).
-        // NEVER send the `0x13 0xC000` stop write here: it disarms the
-        // session (clock never activates, 48V never engages).
-        self.send(&start[2])?;
-        Ok(())
+        self.start_streaming_impl(None, None)
     }
 
     /// Like [`start_streaming`][Self::start_streaming] but wires real
@@ -502,31 +479,56 @@ impl BabyfaceUsb {
         playback: Arc<AudioRing>,
         capture: Arc<AudioRing>,
     ) -> Result<(), Error> {
+        self.start_streaming_impl(Some(playback), Some(capture))
+    }
+
+    fn start_streaming_impl(
+        &mut self,
+        playback: Option<Arc<AudioRing>>,
+        capture: Option<Arc<AudioRing>>,
+    ) -> Result<(), Error> {
         let ra = protocol::rate_to_alt(self.sample_rate).expect("default 48k is alt 1");
-        let urb = ra.frame_bytes * 256;
 
         self.handle.claim_interface(AUDIO_INTERFACE)?;
         self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
 
+        // The init sequence the RME driver sends at session start
+        // (cap_coldplug.pcap) — without it the firmware never validates
+        // the stream (48V stays physically off).
         let init = protocol::streaming_init(false);
         self.send_all(&init)?;
-        // The init sets the 48 kHz family; put the session's own.
+        self.run_session(ra.frame_bytes, playback, capture)
+    }
+
+    /// Start a session on the claimed interface, at the rate of its
+    /// alt-setting: the rate, the stream trigger, the URBs, the arm. The
+    /// unit keeps its mixer and preamps from one session to the next.
+    fn run_session(
+        &mut self,
+        frame_bytes: usize,
+        playback: Option<Arc<AudioRing>>,
+        capture: Option<Arc<AudioRing>>,
+    ) -> Result<(), Error> {
+        // After `streaming_init`, which sets the 48 kHz family.
         self.send_rate_family()?;
 
+        // The stream trigger (cap_audio.pcap frames 5807/5809): the
+        // `0x10 0x0000 0x8000` + `0x1D` pair right before the URBs.
         let start = protocol::session_start();
         self.send(&start[0])?;
         self.send(&start[1])?;
 
-        self.start_streams(urb, ra.frame_bytes, Some(playback), Some(capture))?;
+        self.start_streams(frame_bytes * 256, frame_bytes, playback, capture)?;
 
-        self.send(&start[2])?;
-        Ok(())
+        // The session-arm write `0x14 0x0000 0xC000` — in the capture it
+        // follows the first URBs (frame 5829, 114 µs after URB #1).
+        // NEVER send the `0x13 0xC000` stop write here: it disarms the
+        // session (clock never activates, 48V never engages).
+        self.send(&start[2])
     }
 
     /// Drop the current streams and recreate them sized for a URB of
-    /// `urb` bytes (the rate's frame layout). Used by
-    /// [`set_sample_rate`][Self::set_sample_rate] — a mid-session rate
-    /// change needs no re-init (ratetest.c), only the family write.
+    /// `urb` bytes (the rate's frame layout).
     /// `playback`/`capture` wire real audio rings into the streams
     /// (None = silence OUT / discard IN, the meter-only mode).
     fn start_streams(
@@ -559,9 +561,9 @@ impl BabyfaceUsb {
         Ok(())
     }
 
-    /// Change the sample rate mid-session: `SET_INTERFACE(5, alt)`
-    /// only (validated 2026-08-22 on Linux, ratetest.c) + restart the
-    /// URBs at the new frame layout. No-op if the rate is unchanged.
+    /// Change the sample rate. A running session is stopped and a new one
+    /// started at the new rate, as the kernel driver does; the mixer and
+    /// the preamps are not touched. No-op if the rate is unchanged.
     /// Unsupported rates (e.g. 50 kHz) error out.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
         self.set_sample_rate_impl(rate, None, None)
@@ -594,9 +596,13 @@ impl BabyfaceUsb {
         // claimed, so SET_INTERFACE would fail).
         self.sample_rate = rate;
         if self.streams.is_some() {
-            self.send_rate_family()?;
+            // The old URBs go first. With the alt-setting changed under
+            // them and no new session, the unit sent the same 256 frames
+            // over and over, at the right pace (48 to 96 kHz, 2026-12-16).
+            self.streams = None;
             self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
-            self.start_streams(ra.frame_bytes * 256, ra.frame_bytes, playback, capture)?;
+            std::thread::sleep(SESSION_GAP);
+            self.run_session(ra.frame_bytes, playback, capture)?;
         }
         Ok(())
     }
