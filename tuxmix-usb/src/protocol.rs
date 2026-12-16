@@ -616,7 +616,7 @@ pub fn set_ref_level(state: u16, commit: u16) -> Vec<VendorRequest> {
 // vendor-control writes. Layout (see PROTOCOL.md "Bulk OUT ep 0x0A"):
 //
 // ```
-// 0x00 : [ch 0/1] [slope 2^n-1 | 0] [ch 0/1] [0x80 EQ active]
+// 0x00 : [DSP slot] [slope 2^n-1 | 0] [channel] [0x80 in use | 0 free]
 // 0x04 : slot 1 (Low)  b0 b1 b2 a1   (4 × i32 Q1.31-ish)
 // 0x14 : slot 2 (Mid)  b0 b1 b2 a1
 // 0x24 : slot 3 (High) b0 b1 b2 a1
@@ -644,7 +644,8 @@ pub fn low_cut_slope_byte(slope_db_per_oct: u8) -> u8 {
     }
 }
 
-/// The 0x38 low-cut frequency word for `freq_hz` at `slope_db_per_oct`.
+/// The 0x38 low-cut frequency word for `freq_hz` at `slope_db_per_oct`,
+/// at sample rate `fs` (Hz).
 ///
 /// Fit on cap_eq9 (labeled 12 dB/oct sweep, all 9 points, max error
 /// 0.003%): `0x38 = round(K·f/(1+c·f))` with K = 11508, c = 1/11656.
@@ -652,7 +653,12 @@ pub fn low_cut_slope_byte(slope_db_per_oct: u8) -> u8 {
 /// −3 dB stays constant (cap_eq7 measured factors, exact to ±1 LSB on
 /// the captured points): 6 dB/oct ×1.5267, 12 ×1.0000, 18 ×0.8061,
 /// 24 ×0.6977.
-pub fn low_cut_freq_raw(freq_hz: f32, slope_db_per_oct: u8) -> u32 {
+///
+/// That fit is at 48 kHz. The word is `2^27·w/(1+w)` with
+/// `w = 2π·pole/fs`, so the frequency in it scales with 48000/fs
+/// (TotalMix FX at 48, 96 and 192 kHz, 2026-12-16; the cut measured on a
+/// unit at the three rates with the kernel driver).
+pub fn low_cut_freq_raw(freq_hz: f32, slope_db_per_oct: u8, fs: f32) -> u32 {
     let factor = match slope_db_per_oct {
         6 => 1.5267,
         12 => 1.0,
@@ -660,33 +666,34 @@ pub fn low_cut_freq_raw(freq_hz: f32, slope_db_per_oct: u8) -> u32 {
         24 => 0.6977,
         _ => return LOW_CUT_OFF,
     };
-    let f = freq_hz * factor;
+    let f = freq_hz * factor * 48_000.0 / fs;
     (11508.0 * f / (1.0 + f / 11656.0)).round() as u32
 }
 
 /// Build one 64-byte EQ coefficient block (bulk OUT ep 0x0A).
 ///
-/// `channel_left` selects the channel byte (0 = left, 1 = right — the
-/// block is written twice, once per channel). `bands` = the 3 band
+/// `slot` is the DSP slot that runs it (0x00-0x15) and `channel` the
+/// channel it runs for: inputs 0x00-0x0B, outputs 0x10-0x1B, see
+/// PROTOCOL.md "EQ slots and channels". `bands` = the 3 band
 /// slots (4 signed coeffs each); `shared` = the 5th coeff at 0x34
 /// (0x08000000 = no band active); `low_cut_freq` = the 0x38 word from
 /// [`low_cut_freq_raw`] or [`LOW_CUT_OFF`]; `slope` = the header byte 1
 /// from [`low_cut_slope_byte`].
 pub fn eq_block(
-    channel_left: bool,
+    slot: u8,
+    channel: u8,
     bands: &[[i32; 4]; 3],
     shared: i32,
     low_cut_freq: u32,
     slope: u8,
 ) -> [u8; EQ_BLOCK_LEN] {
-    let ch = if channel_left { 0u8 } else { 1u8 };
     let mut b = [0u8; EQ_BLOCK_LEN];
-    b[0] = ch;
+    b[0] = slot;
     b[1] = slope;
-    b[2] = ch;
-    b[3] = 0x80; // EQ engine active
-    for (slot, base) in bands.iter().zip([0x04usize, 0x14, 0x24]) {
-        for (k, v) in slot.iter().enumerate() {
+    b[2] = channel;
+    b[3] = 0x80; // slot in use
+    for (band, base) in bands.iter().zip([0x04usize, 0x14, 0x24]) {
+        for (k, v) in band.iter().enumerate() {
             b[base + 4 * k..base + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
@@ -695,8 +702,8 @@ pub fn eq_block(
     b
 }
 
-/// The two EQ blocks (left + right channel) for a low-cut change,
-/// with no band EQ active (all-zero band slots).
+/// The two EQ blocks of AN1 and AN2 (slots 0 and 1) for a low-cut change,
+/// with no band EQ active (all-zero band slots). `fs` = sample rate in Hz.
 ///
 /// `freq_hz = None` turns the low cut off. Band slots are preserved by
 /// re-passing them once the band biquad formula is decoded (the block
@@ -705,19 +712,20 @@ pub fn eq_block(
 pub fn set_low_cut(
     freq_hz: Option<f32>,
     slope_db_per_oct: u8,
+    fs: f32,
     bands: &[[i32; 4]; 3],
     shared: i32,
 ) -> [[u8; EQ_BLOCK_LEN]; 2] {
     let (freq, slope) = match freq_hz {
         Some(f) => (
-            low_cut_freq_raw(f, slope_db_per_oct),
+            low_cut_freq_raw(f, slope_db_per_oct, fs),
             low_cut_slope_byte(slope_db_per_oct),
         ),
         None => (LOW_CUT_OFF, 0),
     };
     [
-        eq_block(true, bands, shared, freq, slope),
-        eq_block(false, bands, shared, freq, slope),
+        eq_block(0, 0, bands, shared, freq, slope),
+        eq_block(1, 1, bands, shared, freq, slope),
     ]
 }
 
@@ -820,7 +828,7 @@ pub fn eq_band_storage(eq_type: EqType, freq_hz: f32, q: f32, gain_db: f32, fs: 
     [r(a1n), r(a2n), r(b1n / b0n), r(b2n / b0n), r(b0n)]
 }
 
-/// The two EQ blocks (left + right) for a single-band change, keeping
+/// The two EQ blocks of AN1 and AN2 for a single-band change, keeping
 /// the other two slots as passed.
 ///
 /// `slot` = 0 (Low) / 1 (Mid) / 2 (High). `current` = the other slots'
@@ -840,8 +848,8 @@ pub fn set_eq_band(
     let shared = w[4];
     let (freq, slope) = (LOW_CUT_OFF, 0); // preserve the low cut? caller re-sends
     [
-        eq_block(true, &bands, shared, freq, slope),
-        eq_block(false, &bands, shared, freq, slope),
+        eq_block(0, 0, &bands, shared, freq, slope),
+        eq_block(1, 1, &bands, shared, freq, slope),
     ]
 }
 
@@ -1365,7 +1373,7 @@ mod tests {
             (500, 0x0054_301C),
         ];
         for (hz, want) in captured {
-            let got = low_cut_freq_raw(hz as f32, 12);
+            let got = low_cut_freq_raw(hz as f32, 12, 48_000.0);
             // Fit tolerance: ±0.003% of the captured word (the model
             // K=11508 c=1/11656 reproduces all points to ≤30 LSB).
             let tol = (want as f32 * 0.0001) as u32 + 2;
@@ -1373,6 +1381,19 @@ mod tests {
                 got.abs_diff(want) <= tol,
                 "freq {hz} Hz: got 0x{got:08X}, want 0x{want:08X}"
             );
+        }
+    }
+
+    /// TotalMix FX, low cut 20 Hz at 12 dB/oct, 2026-12-16.
+    #[test]
+    fn low_cut_freq_follows_the_sample_rate() {
+        for (fs, want) in [
+            (48_000.0, 0x0003_8188u32),
+            (96_000.0, 0x0001_C122),
+            (192_000.0, 0x0000_E0AA),
+        ] {
+            let got = low_cut_freq_raw(20.0, 12, fs);
+            assert!(got.abs_diff(want) <= 12, "{fs} Hz: got 0x{got:08X}, want 0x{want:08X}");
         }
     }
 
@@ -1389,7 +1410,7 @@ mod tests {
         ];
         for (slope, byte1, want) in captured {
             assert_eq!(low_cut_slope_byte(slope), byte1);
-            let got = low_cut_freq_raw(20.0, slope);
+            let got = low_cut_freq_raw(20.0, slope, 48_000.0);
             assert!(
                 got.abs_diff(want) <= 6,
                 "slope {slope}: got 0x{got:08X}, want 0x{want:08X}"
@@ -1528,7 +1549,7 @@ mod tests {
         // 01 03 01 80 | 48×00 | 08 00 00 00 (0x34) | 80 81 03 00 (0x38)
         // | 00 00 00 00 (0x3C).
         let bands = [[0i32; 4]; 3];
-        let blk = eq_block(false, &bands, 0x0800_0000, 0x0003_8180, 0x03);
+        let blk = eq_block(1, 1, &bands, 0x0800_0000, 0x0003_8180, 0x03);
         assert_eq!(&blk[0..4], &[0x01, 0x03, 0x01, 0x80]);
         assert!(blk[0x04..0x34].iter().all(|&b| b == 0));
         assert_eq!(
@@ -1541,14 +1562,14 @@ mod tests {
         );
         assert!(blk[0x3C..0x40].iter().all(|&b| b == 0));
 
-        // Left channel flips the channel bytes.
-        let l = eq_block(true, &bands, 0x0800_0000, 0x0003_8180, 0x03);
-        assert_eq!(&l[0..4], &[0x00, 0x03, 0x00, 0x80]);
+        // AS2 out in slot 0x0F (TotalMix FX, 2026-12-16).
+        let out = eq_block(0x0F, 0x15, &bands, 0x0800_0000, LOW_CUT_OFF, 0x00);
+        assert_eq!(&out[0..4], &[0x0F, 0x00, 0x15, 0x80]);
 
         // Band slots land at their offsets (slot 2 @ 0x14).
         let mut b2 = [[0i32; 4]; 3];
         b2[1] = [0x1234_5678, -2, 3, -4];
-        let blk = eq_block(true, &b2, 0x0800_0000, LOW_CUT_OFF, 0x00);
+        let blk = eq_block(0, 0, &b2, 0x0800_0000, LOW_CUT_OFF, 0x00);
         assert_eq!(
             u32::from_le_bytes(blk[0x14..0x18].try_into().unwrap()),
             0x1234_5678
@@ -1556,7 +1577,7 @@ mod tests {
         assert_eq!(i32::from_le_bytes(blk[0x18..0x1C].try_into().unwrap()), -2);
 
         // OFF: byte1 = 0, 0x38 = LOW_CUT_OFF.
-        let [l, r] = set_low_cut(None, 12, &bands, 0x0800_0000);
+        let [l, r] = set_low_cut(None, 12, 48_000.0, &bands, 0x0800_0000);
         assert_eq!(l[1], 0x00);
         assert_eq!(
             u32::from_le_bytes(l[0x38..0x3C].try_into().unwrap()),
