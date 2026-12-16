@@ -345,8 +345,7 @@ impl BabyfaceUsb {
 
     /// Upload one 64-byte DSP coefficient block (EQ/FX) on bulk OUT
     /// ep 0x0A (interface 1). Claims the interface on first use.
-    /// Blocks are written per-channel (L then R) — see
-    /// [`protocol::set_low_cut`] for the pairing.
+    /// One block per channel, see [`protocol::eq_block`].
     pub fn write_eq_block(&mut self, block: &[u8; protocol::EQ_BLOCK_LEN]) -> Result<(), Error> {
         if !self.dsp_claimed {
             self.handle.claim_interface(DSP_INTERFACE)?;
@@ -357,27 +356,28 @@ impl BabyfaceUsb {
         Ok(())
     }
 
-    /// Set the EQ low cut (device DSP): `freq_hz = None` turns it off.
-    /// `slope_db_per_oct` = 6/12/18/24. Writes the L+R block pair on
-    /// bulk ep 0x0A. Band slots stay as passed (`bands`/`shared`) —
+    /// Set the EQ low cut of AN1 and AN2: `freq_hz = None` turns it off.
+    /// `slope_db_per_oct` = 6/12/18/24, `fs` = sample rate in Hz. Writes
+    /// both blocks on bulk ep 0x0A. Band slots stay as passed (`bands`/`shared`) —
     /// pass the current band coefficients once the biquad is decoded
     /// so a low-cut change doesn't zero the bands.
     pub fn set_low_cut(
         &mut self,
         freq_hz: Option<f32>,
         slope_db_per_oct: u8,
+        fs: f32,
         bands: &[[i32; 4]; 3],
         shared: i32,
     ) -> Result<(), Error> {
-        let blocks = protocol::set_low_cut(freq_hz, slope_db_per_oct, bands, shared);
+        let blocks = protocol::set_low_cut(freq_hz, slope_db_per_oct, fs, bands, shared);
         self.write_eq_block(&blocks[0])?;
         self.write_eq_block(&blocks[1])
     }
 
-    /// Set one EQ band (0 = Low, 1 = Mid, 2 = High) on the device DSP:
+    /// Set one EQ band (0 = Low, 1 = Mid, 2 = High) of AN1 and AN2:
     /// RBJ bell/shelf → the 5 stored words (see
     /// [`protocol::eq_band_storage`]), written on bulk ep 0x0A as the
-    /// L+R block pair. `fs` is the sample rate in Hz. `current` = the
+    /// two channels' blocks. `fs` is the sample rate in Hz. `current` = the
     /// other slots' stored words so a single-band change preserves them.
     pub fn set_eq_band(
         &mut self,

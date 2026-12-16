@@ -3,6 +3,8 @@
 
 use thiserror::Error;
 
+use crate::profiles::babyface_pro::eq_slots;
+
 /// Errors that can occur during device discovery or control.
 #[derive(Error, Debug)]
 pub enum Error {
@@ -38,6 +40,18 @@ pub enum Error {
 
     #[error("Invalid channel: {0}")]
     InvalidChannel(String),
+
+    /// The unit has no DSP room for another EQ: the kernel driver answers
+    /// ENOSPC. The EQ stays off. The message gives the limit of every rate:
+    /// the ALSA backend does not know which one the unit runs at.
+    #[error(
+        "No room for this EQ: the unit runs {} mono EQs up to 48 kHz, {} up to 96 kHz, {} above, \
+         and a stereo channel takes two. Switch another one off first.",
+        eq_slots(48_000),
+        eq_slots(96_000),
+        eq_slots(192_000)
+    )]
+    EqNoRoom,
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

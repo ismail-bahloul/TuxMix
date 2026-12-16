@@ -12,7 +12,7 @@ use iced::{window, Color, Element, Length, Subscription, Task};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use tuxmix_core::channel::EqBandType;
+use tuxmix_core::channel::{EqBandType, EqParam};
 #[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::{
@@ -1008,45 +1008,8 @@ impl RmeDevice for DeviceHandle {
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_ref_level(idx, raw))
     }
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_enabled(idx, on))
-    }
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: tuxmix_core::channel::EqBandType,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_type(idx, band, band_type))
-    }
-    fn set_eq_band_freq(
-        &mut self,
-        idx: usize,
-        band: usize,
-        freq_hz: u16,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_freq(idx, band, freq_hz))
-    }
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_q(idx, band, q))
-    }
-    fn set_eq_band_gain(
-        &mut self,
-        idx: usize,
-        band: usize,
-        gain_db: f32,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_gain(idx, band, gain_db))
-    }
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_freq(idx, freq_hz))
-    }
-    fn set_eq_low_cut_slope(
-        &mut self,
-        idx: usize,
-        slope_db_oct: u8,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_slope(idx, slope_db_oct))
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_eq(channel, param))
     }
     fn capture_scene(&self) -> Scene {
         delegate!(self, capture_scene)
@@ -1460,27 +1423,19 @@ pub enum Message {
     TrimChanged(usize, f32),
     TrimReset(usize),
 
-    /// Hardware 3-band + low-cut EQ (analog inputs only) — `usize` is
-    /// always the input index; the `Eq*Band*` variants carry the band
-    /// index (0-2) as their second field. See `tuxmix_core::channel::InputEq`.
-    EqEnabled(usize, bool),
-    EqBandType(usize, usize, EqBandType),
-    EqBandFreq(usize, usize, u16),
-    EqBandQ(usize, usize, f32),
-    EqBandGain(usize, usize, f32),
+    /// One setting of an input's or output's EQ, see `RmeDevice::set_eq`.
+    /// The `EqBand*` ones below carry the band (0-2) as second field.
+    Eq(ChannelId, EqParam),
     /// A drag in the EQ plot: frequency and gain move together, so the
     /// device gets one update instead of two.
-    EqBandPoint(usize, usize, u16, f32),
+    EqBandPoint(ChannelId, usize, u16, f32),
     /// Double-click on a band handle: back to 1 kHz, Q 0.7, 0 dB.
-    EqBandReset(usize, usize),
-    EqLowCutFreq(usize, u16),
-    /// Applies an EQ preset to an input strip: `usize` is the strip, the
-    /// choice is a factory preset or Reset (see `eq_presets`).
-    EqPreset(usize, EqPresetChoice),
+    EqBandReset(ChannelId, usize),
+    /// Applies an EQ preset to a strip: the choice is a factory preset or Reset (see `eq_presets`).
+    EqPreset(ChannelId, EqPresetChoice),
     /// The low cut's on/off switch: off is a frequency of 0 (see
-    /// `InputEq::low_cut_freq_hz`), on brings back the frequency it had.
-    EqLowCutEnabled(usize, bool),
-    EqLowCutSlope(usize, u8),
+    /// `ChannelEq::low_cut_freq_hz`), on brings back the frequency it had.
+    EqLowCutEnabled(ChannelId, bool),
 
     /// Output-channel index (not the submix pair — converted in the
     /// handler via `DeviceHandle::outputs_one_per_pair`).
@@ -1871,7 +1826,7 @@ pub struct TuxMix {
     /// The low-cut frequency each input had when it was switched off, so
     /// switching it on again brings it back: off is the frequency 0, which
     /// keeps nothing to bring back.
-    pub eq_low_cut_memory: HashMap<usize, u16>,
+    pub eq_low_cut_memory: HashMap<ChannelId, u16>,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
     /// settled (see `Message::CollapseTick`), which also lets the extra
@@ -2234,8 +2189,8 @@ pub enum UndoGesture {
     Pan(ChannelId, usize),
     Gain(usize),
     Trim(usize),
-    EqBand(usize, usize),
-    LowCut(usize),
+    EqBand(ChannelId, usize),
+    LowCut(ChannelId),
     Pitch,
     Width,
 }
@@ -2252,11 +2207,12 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
         Message::PanChanged(cid, out, _) => UndoGesture::Pan(*cid, *out),
         Message::Gain(idx, _) => UndoGesture::Gain(*idx),
         Message::TrimChanged(idx, _) => UndoGesture::Trim(*idx),
-        Message::EqBandFreq(idx, band, _)
-        | Message::EqBandQ(idx, band, _)
-        | Message::EqBandGain(idx, band, _)
-        | Message::EqBandPoint(idx, band, ..) => UndoGesture::EqBand(*idx, *band),
-        Message::EqLowCutFreq(idx, _) => UndoGesture::LowCut(*idx),
+        Message::Eq(
+            cid,
+            EqParam::BandFreq(band, _) | EqParam::BandQ(band, _) | EqParam::BandGain(band, _),
+        )
+        | Message::EqBandPoint(cid, band, ..) => UndoGesture::EqBand(*cid, *band),
+        Message::Eq(cid, EqParam::LowCutFreq(_)) => UndoGesture::LowCut(*cid),
         Message::PitchChanged(_) => UndoGesture::Pitch,
         Message::WidthChanged(_) => UndoGesture::Width,
         _ => return None,
@@ -3114,7 +3070,7 @@ fn strip_menu(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
                     // input that has one, on a connection that can set it.
                     let target_has_eq = strip_channels(state, cid)
                         .iter()
-                        .any(|&c| eq_of(state, c).is_some());
+                        .any(|&c| state.device.eq(c).is_some());
                     if fx.iter().any(Option::is_some)
                         && target_has_eq
                         && state.device.protocol_features()
@@ -3840,20 +3796,15 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
             | Message::DimLevelChanged(_)
-            | Message::EqEnabled(..)
-            | Message::EqBandType(..)
-            | Message::EqBandFreq(..)
-            | Message::EqBandQ(..)
-            | Message::EqBandGain(..)
+            | Message::Eq(..)
             | Message::EqBandPoint(..)
             | Message::EqBandReset(..)
-            | Message::EqLowCutFreq(..)
+            | Message::EqLowCutEnabled(..)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
             | Message::MatrixFxReturn(..)
             | Message::EqPreset(..)
-            | Message::EqLowCutSlope(..)
     )
 }
 
@@ -4393,125 +4344,67 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "set_trim", &e);
             }
         }
-        Message::EqEnabled(idx, on) => {
-            if let Err(e) = state.device.set_eq_enabled(idx, on) {
-                fail(state, "set_eq_enabled", &e);
-            }
-        }
-        Message::EqBandType(idx, band, t) => {
-            if let Err(e) = state.device.set_eq_band_type(idx, band, t) {
-                fail(state, "set_eq_band_type", &e);
-            }
-        }
-        Message::EqBandFreq(idx, band, freq) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-        }
-        Message::EqBandQ(idx, band, q) => {
-            if let Err(e) = state.device.set_eq_band_q(idx, band, q) {
-                fail(state, "set_eq_band_q", &e);
-            }
-        }
-        Message::EqBandGain(idx, band, gain) => {
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqBandPoint(idx, band, freq, gain) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqBandReset(idx, band) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, 1000) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_q(idx, band, 0.7) {
-                fail(state, "set_eq_band_q", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, 0.0) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqLowCutFreq(idx, freq) => {
-            if let Err(e) = state.device.set_eq_low_cut_freq(idx, freq) {
-                fail(state, "set_eq_low_cut_freq", &e);
-            }
-        }
-        Message::EqLowCutEnabled(idx, on) => {
-            let current = state
-                .device
-                .inputs()
-                .get(idx)
-                .and_then(|c| c.eq)
-                .map_or(0, |e| e.low_cut_freq_hz);
+        Message::Eq(cid, param) => set_eq(state, cid, &[param]),
+        Message::EqBandPoint(cid, band, freq, gain) => set_eq(
+            state,
+            cid,
+            &[
+                EqParam::BandFreq(band, freq),
+                EqParam::BandGain(band, gain),
+            ],
+        ),
+        Message::EqBandReset(cid, band) => set_eq(
+            state,
+            cid,
+            &[
+                EqParam::BandFreq(band, 1000),
+                EqParam::BandQ(band, 0.7),
+                EqParam::BandGain(band, 0.0),
+            ],
+        ),
+        Message::EqLowCutEnabled(cid, on) => {
+            let current = state.device.eq(cid).map_or(0, |e| e.low_cut_freq_hz);
             let target = if on {
                 if current > 0 {
                     current
                 } else {
                     state
                         .eq_low_cut_memory
-                        .get(&idx)
+                        .get(&cid)
                         .copied()
                         .unwrap_or(LOW_CUT_ON_HZ)
                 }
             } else {
                 if current > 0 {
-                    state.eq_low_cut_memory.insert(idx, current);
+                    state.eq_low_cut_memory.insert(cid, current);
                 }
                 0
             };
             if target != current {
-                if let Err(e) = state.device.set_eq_low_cut_freq(idx, target) {
-                    fail(state, "set_eq_low_cut_freq", &e);
-                }
+                set_eq(state, cid, &[EqParam::LowCutFreq(target)]);
             }
         }
-        Message::EqLowCutSlope(idx, slope) => {
-            if let Err(e) = state.device.set_eq_low_cut_slope(idx, slope) {
-                fail(state, "set_eq_low_cut_slope", &e);
-            }
-        }
-        Message::EqPreset(idx, choice) => {
+        Message::EqPreset(cid, choice) => {
             let preset = *choice.preset();
+            let mut params = Vec::with_capacity(14);
             for (band, &(band_type, freq, q, gain)) in preset.bands.iter().enumerate() {
-                // Type first: a band that is off takes no gain.
-                if let Err(e) = state.device.set_eq_band_type(idx, band, band_type) {
-                    fail(state, "set_eq_band_type", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                    fail(state, "set_eq_band_freq", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_q(idx, band, q) {
-                    fail(state, "set_eq_band_q", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                    fail(state, "set_eq_band_gain", &e);
-                }
+                params.extend([
+                    EqParam::BandType(band, band_type),
+                    EqParam::BandFreq(band, freq),
+                    EqParam::BandQ(band, q),
+                    EqParam::BandGain(band, gain),
+                ]);
             }
-            if let Err(e) = state.device.set_eq_low_cut_slope(idx, preset.low_cut_slope) {
-                fail(state, "set_eq_low_cut_slope", &e);
-            }
+            params.push(EqParam::LowCutSlope(preset.low_cut_slope));
             // The low cut's switch stays as it is (TotalMix leaves it):
             // an engaged one takes the new frequency, a switched-off one
             // remembers it for the next time it is turned on.
-            let current = state
-                .device
-                .inputs()
-                .get(idx)
-                .and_then(|c| c.eq)
-                .map_or(0, |e| e.low_cut_freq_hz);
-            if current > 0 {
-                if let Err(e) = state.device.set_eq_low_cut_freq(idx, preset.low_cut_hz) {
-                    fail(state, "set_eq_low_cut_freq", &e);
-                }
+            if state.device.eq(cid).is_some_and(|e| e.low_cut_on()) {
+                params.push(EqParam::LowCutFreq(preset.low_cut_hz));
             } else {
-                state.eq_low_cut_memory.insert(idx, preset.low_cut_hz);
+                state.eq_low_cut_memory.insert(cid, preset.low_cut_hz);
             }
+            set_eq(state, cid, &params);
         }
         Message::LoopbackChanged(i, on) => {
             let pair = if state.device.outputs_one_per_pair() {
@@ -5351,7 +5244,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     MixClip::Strip {
                         from: cid,
                         sends: channels.iter().map(|&c| sends_of(state, c)).collect(),
-                        fx: channels.iter().map(|&c| eq_of(state, c)).collect(),
+                        fx: channels.iter().map(|&c| state.device.eq(c)).collect(),
                     }
                 }
             });
@@ -5543,16 +5436,14 @@ fn clear_effects(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
     if !state.device.protocol_features() {
         return Ok(());
     }
-    let with_eq: Vec<usize> = state
-        .device
-        .inputs()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, ch)| ch.eq.map(|_| i))
-        .collect();
-    for idx in with_eq {
-        state.device.set_eq_enabled(idx, false)?;
-        state.device.set_eq_low_cut_freq(idx, 0)?;
+    let channels = (0..state.device.inputs().len())
+        .map(ChannelId::Input)
+        .chain((0..state.device.outputs().len()).map(ChannelId::Output));
+    for cid in channels {
+        if state.device.eq(cid).is_some() {
+            state.device.set_eq(cid, EqParam::Enabled(false))?;
+            state.device.set_eq(cid, EqParam::LowCutFreq(0))?;
+        }
     }
     Ok(())
 }
@@ -5570,6 +5461,22 @@ fn reset_links(
         state.device.set_output_linked(pair, outputs_linked)?;
     }
     Ok(())
+}
+
+/// Changes settings of a channel's EQ, up to the first that fails.
+fn set_eq(state: &mut TuxMix, cid: ChannelId, params: &[EqParam]) {
+    let result = params
+        .iter()
+        .try_for_each(|&p| state.device.set_eq(cid, p));
+    match result {
+        Ok(()) => {}
+        // Says by itself what happened and what to do about it.
+        Err(e @ tuxmix_core::Error::EqNoRoom) => {
+            log::warn!("{cid:?}: {e}");
+            state.notice = Some((e.to_string(), Instant::now()));
+        }
+        Err(e) => fail(state, "set_eq", &e),
+    }
 }
 
 /// Reports a refused device write: logged, and shown briefly so a fader that
@@ -6813,7 +6720,7 @@ pub enum MixClip {
     Strip {
         from: ChannelId,
         sends: MixSends,
-        fx: Vec<Option<tuxmix_core::channel::InputEq>>,
+        fx: Vec<Option<tuxmix_core::channel::ChannelEq>>,
     },
     /// An output: what every input and playback channel sends into its
     /// submix, as (channel, volume, pan).
@@ -6871,38 +6778,37 @@ fn sync_mirrors(state: &mut TuxMix) {
     }
 }
 
-/// An input's EQ and low cut, if it has them.
-fn eq_of(state: &TuxMix, cid: ChannelId) -> Option<tuxmix_core::channel::InputEq> {
-    match cid {
-        ChannelId::Input(i) => state.device.inputs().get(i)?.eq,
-        _ => None,
-    }
-}
-
 /// Gives the inputs of strip `cid` the EQ in `fx` (from `CopyMix`), the
 /// same way round as `paste_mix`. Inputs without an EQ are left alone.
 fn paste_fx(
     state: &mut TuxMix,
     cid: ChannelId,
-    fx: &[Option<tuxmix_core::channel::InputEq>],
+    fx: &[Option<tuxmix_core::channel::ChannelEq>],
 ) -> Result<(), tuxmix_core::Error> {
     for (k, c) in strip_channels(state, cid).into_iter().enumerate() {
-        let (ChannelId::Input(i), Some(Some(eq))) = (c, fx.get(k).or(fx.first())) else {
+        let Some(Some(eq)) = fx.get(k).or(fx.first()) else {
             continue;
         };
-        if eq_of(state, c).is_none() {
+        if state.device.eq(c).is_none() {
             continue;
         }
-        let d = &mut state.device;
-        d.set_eq_enabled(i, eq.enabled)?;
+        let mut params = Vec::with_capacity(15);
         for (band, b) in eq.bands.iter().enumerate() {
-            d.set_eq_band_type(i, band, b.band_type)?;
-            d.set_eq_band_freq(i, band, b.freq_hz)?;
-            d.set_eq_band_q(i, band, b.q)?;
-            d.set_eq_band_gain(i, band, b.gain_db)?;
+            params.extend([
+                EqParam::BandType(band, b.band_type),
+                EqParam::BandFreq(band, b.freq_hz),
+                EqParam::BandQ(band, b.q),
+                EqParam::BandGain(band, b.gain_db),
+            ]);
         }
-        d.set_eq_low_cut_freq(i, eq.low_cut_freq_hz)?;
-        d.set_eq_low_cut_slope(i, eq.low_cut_slope_db_oct)?;
+        params.extend([
+            EqParam::LowCutFreq(eq.low_cut_freq_hz),
+            EqParam::LowCutSlope(eq.low_cut_slope_db_oct),
+            EqParam::Enabled(eq.enabled),
+        ]);
+        for p in params {
+            state.device.set_eq(c, p)?;
+        }
     }
     Ok(())
 }
@@ -7896,7 +7802,7 @@ fn strip_params<'a>(
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_trim: true,
                 trim: ch.trim,
-                has_phase: ch.eq.is_some(),
+                has_phase: state.device.profile().input_has_phase(i) && ch.eq.is_some(),
                 phase: ch.phase,
                 stereo_linked: state.device.input_pair_linked(i / 2),
                 mute: ch.mute,
@@ -7951,6 +7857,8 @@ fn strip_params<'a>(
                 meter_available: output_meter_available(state, i),
                 clip: state.output_meters.get(i).is_some_and(|m| m.clipped),
                 loopback: ch.loopback,
+                has_eq: ch.eq.is_some(),
+                eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 stereo_linked: state.device.output_linked(i / 2),
                 mute: ch.mute,
                 solo: ch.solo,
@@ -8522,7 +8430,7 @@ fn eq_band_tint(band_type: EqBandType, band: usize) -> Color {
 /// three-column band matrix (one column per band) with type, gain,
 /// frequency and Q rows, and the low-cut slope/frequency row below.
 /// Laid out like TotalMix's own EQ panel, with TuxMix's knobs and
-/// palette. Analog inputs only (`ch.eq: Some(_)`).
+/// palette. For a linked pair it is the pair's one EQ.
 ///
 /// The panel is height-constrained to the strip so opening it does not
 /// stretch the row; its controls scroll when the window is too short to
@@ -8541,10 +8449,7 @@ fn eq_knob_hz(hz: f32) -> String {
 }
 
 fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
-    let ChannelId::Input(idx) = cid else {
-        return container(iced::widget::Space::new()).into();
-    };
-    let Some(eq) = state.device.inputs()[idx].eq else {
+    let Some(eq) = state.device.eq(cid) else {
         return container(iced::widget::Space::new()).into();
     };
     let modifiers = state.modifiers;
@@ -8570,7 +8475,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
             .style(theme::switch)
-            .on_toggle(move |on| Message::EqEnabled(idx, on)),
+            .on_toggle(move |on| Message::Eq(cid, EqParam::Enabled(on))),
         if eq.enabled {
             "EQ on"
         } else {
@@ -8593,16 +8498,16 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         scale,
         modifiers,
         EqPlotActions {
-            on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(idx, band, freq, gain)),
-            on_band_reset: Box::new(move |band| Message::EqBandReset(idx, band)),
-            on_band_q: Box::new(move |band, q| Message::EqBandQ(idx, band, q)),
-            on_low_cut: Box::new(move |freq| Message::EqLowCutFreq(idx, freq)),
+            on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(cid, band, freq, gain)),
+            on_band_reset: Box::new(move |band| Message::EqBandReset(cid, band)),
+            on_band_q: Box::new(move |band, q| Message::Eq(cid, EqParam::BandQ(band, q))),
+            on_low_cut: Box::new(move |freq| Message::Eq(cid, EqParam::LowCutFreq(freq))),
         },
     );
     // The preset menu mirrors the EQ button in the plot's other corner.
     let presets = container(
         pick_list(eq_preset_choices(), None::<EqPresetChoice>, move |c| {
-            Message::EqPreset(idx, c)
+            Message::EqPreset(cid, c)
         })
         .placeholder("Presets")
         .style(theme::pick_list)
@@ -8678,7 +8583,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                     .width(Length::Fill)
                     .style(theme::toggle_button(on, theme::EQ_BAND[band]))
-                    .on_press(Message::EqBandType(idx, band, next_type)),
+                    .on_press(Message::Eq(cid, EqParam::BandType(band, next_type))),
                 full,
                 scale,
             ))
@@ -8706,9 +8611,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     modifiers,
                     scale: eq_scale,
                     on_change: Box::new(move |v| {
-                        Message::EqBandGain(idx, band, v.clamp(-24.0, 24.0))
+                        Message::Eq(cid, EqParam::BandGain(band, v.clamp(-24.0, 24.0)))
                     }),
-                    on_reset: Box::new(move || Message::EqBandGain(idx, band, 0.0)),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandGain(band, 0.0))),
                 }),
                 "Band gain",
                 scale,
@@ -8738,9 +8643,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     modifiers,
                     scale: eq_scale,
                     on_change: Box::new(move |v| {
-                        Message::EqBandFreq(idx, band, v.round().clamp(20.0, 20_000.0) as u16)
+                        Message::Eq(cid, EqParam::BandFreq(band, v.round().clamp(20.0, 20_000.0) as u16))
                     }),
-                    on_reset: Box::new(move || Message::EqBandFreq(idx, band, 1000)),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandFreq(band, 1000))),
                 }),
                 "Band frequency",
                 scale,
@@ -8768,8 +8673,8 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
-                    on_change: Box::new(move |v| Message::EqBandQ(idx, band, v.clamp(0.05, 10.0))),
-                    on_reset: Box::new(move || Message::EqBandQ(idx, band, 0.7)),
+                    on_change: Box::new(move |v| Message::Eq(cid, EqParam::BandQ(band, v.clamp(0.05, 10.0)))),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandQ(band, 0.7))),
                 }),
                 "Band Q",
                 scale,
@@ -8800,7 +8705,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::segment_cell(
                 low_cut_on && eq.low_cut_slope_db_oct == slope,
             ))
-            .on_press_maybe(low_cut_on.then_some(Message::EqLowCutSlope(idx, slope))),
+            .on_press_maybe(low_cut_on.then_some(Message::Eq(cid, EqParam::LowCutSlope(slope)))),
         );
     }
     let slope_row = container(slope_row)
@@ -8846,9 +8751,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             modifiers,
             scale: eq_scale,
             on_change: Box::new(move |v| {
-                Message::EqLowCutFreq(idx, v.round().clamp(20.0, 20_000.0) as u16)
+                Message::Eq(cid, EqParam::LowCutFreq(v.round().clamp(20.0, 20_000.0) as u16))
             }),
-            on_reset: Box::new(move || Message::EqLowCutFreq(idx, 20)),
+            on_reset: Box::new(move || Message::Eq(cid, EqParam::LowCutFreq(20))),
         }),
         "Low-cut frequency",
         scale,
@@ -8862,7 +8767,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
             .style(theme::switch)
-            .on_toggle(move |on| Message::EqLowCutEnabled(idx, on)),
+            .on_toggle(move |on| Message::EqLowCutEnabled(cid, on)),
         if low_cut_on {
             "Low cut on"
         } else {
@@ -9365,7 +9270,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     // as ONE bus strip driving both channels; a split pair shows its two
     // channels as independent strips — see `RmeDevice::output_linked`.
     // Outputs have no Route flyout (a single master, not a per-submix
-    // crosspoint), only Settings (the STEREO toggle) — pushed the same
+    // crosspoint), only Settings (the STEREO toggle) and EQ — pushed the same
     // way Input/Playback do, no `with_flyout`/open_x tracking needed.
     let mut out_strips = row![].spacing(theme::SPACE_MD);
     let mut out_width = 0.0f32;
@@ -9416,6 +9321,15 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             {
                 let panel_w = strip::full_width(cid) * scale;
                 let panel = settings_popover(state, cid, panel_w, scale);
+                item_width += panel_w;
+                if is_main {
+                    main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
+                } else {
+                    out_strips = out_strips.push(strip_with_panel(strip_widget, panel));
+                }
+            } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Eq)) {
+                let panel_w = strip::EQ_FLYOUT_W * scale;
+                let panel = eq_popover(state, cid, panel_w, scale);
                 item_width += panel_w;
                 if is_main {
                     main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
@@ -10023,6 +9937,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use tuxmix_core::channel::{EqBandType, EqParam};
     use super::{
         any_channel_muted, any_channel_soloed, apply_pending_resize, apply_prefs, channel_is_muted,
         channel_is_soloed, is_undoable, mixer_fader_extra, mute_armed, FADER_SHRINK_MIN, new,
@@ -10741,7 +10656,7 @@ mod tests {
         state.device.set_protocol_features(false);
         let _ = update(&mut state, Message::TrimChanged(0, -3.0));
         assert_eq!(state.device.inputs()[0].trim, 6.0, "trim must not move");
-        let _ = update(&mut state, Message::EqEnabled(0, true));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
         assert!(
             !state.device.inputs()[0].eq.as_ref().unwrap().enabled,
             "the EQ must not engage behind a hidden button"
@@ -10826,7 +10741,7 @@ mod tests {
     #[test]
     fn eq_plot_drag_updates_frequency_and_gain_together() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqBandPoint(0, 0, 2_500, 6.5));
+        let _ = update(&mut state, Message::EqBandPoint(ChannelId::Input(0), 0, 2_500, 6.5));
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 2_500);
         assert!((eq.bands[0].gain_db - 6.5).abs() < 0.01);
@@ -10835,9 +10750,9 @@ mod tests {
     #[test]
     fn eq_plot_double_click_resets_the_band() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqBandPoint(0, 0, 2_500, 6.5));
-        let _ = update(&mut state, Message::EqBandQ(0, 0, 3.0));
-        let _ = update(&mut state, Message::EqBandReset(0, 0));
+        let _ = update(&mut state, Message::EqBandPoint(ChannelId::Input(0), 0, 2_500, 6.5));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::BandQ(0, 3.0)));
+        let _ = update(&mut state, Message::EqBandReset(ChannelId::Input(0), 0));
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 1_000);
         assert!(eq.bands[0].gain_db.abs() < 0.01);
@@ -11703,24 +11618,24 @@ mod tests {
     #[test]
     fn the_low_cut_switch_turns_it_off_and_brings_its_frequency_back() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 300));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(300)));
         assert!(state.device.inputs()[0].eq.unwrap().low_cut_on());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, false));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), false));
         assert_eq!(low_cut_hz(&state), 0, "off is a frequency of 0");
         assert!(!state.device.inputs()[0].eq.unwrap().low_cut_on());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), 300, "back to where it was");
     }
 
     #[test]
     fn a_low_cut_that_was_never_on_starts_at_a_useful_frequency() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 0));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(0)));
         assert!(state.eq_low_cut_memory.is_empty());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), LOW_CUT_ON_HZ);
         // Switching it on while it is on changes nothing.
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), LOW_CUT_ON_HZ);
     }
 
@@ -11795,13 +11710,44 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_output_has_one_eq_and_its_panel_opens() {
+        let mut state = new(true, None, None);
+        let out = ChannelId::Output(4);
+        assert!(super::strip_params(&state, out, 0).has_eq);
+        let _ = update(&mut state, Message::ToggleFlyout(out, strip::FlyoutKind::Eq));
+        assert!(state.flyout_open.contains(&(out, strip::FlyoutKind::Eq)));
+        let _ = update(&mut state, Message::Eq(out, EqParam::Enabled(true)));
+        let _ = update(&mut state, Message::EqBandPoint(out, 1, 400, -3.0));
+        let right = state.device.eq(ChannelId::Output(5)).unwrap();
+        assert!(right.enabled && right.bands[1].freq_hz == 400);
+        assert_eq!(state.device.eq(out), Some(right));
+    }
+
+    #[test]
+    fn an_eq_with_no_room_stays_off_and_says_so() {
+        let mut state = new(true, None, None);
+        let on = EqParam::Enabled(true);
+        for i in 0..12 {
+            let _ = update(&mut state, Message::Eq(ChannelId::Input(i), on));
+        }
+        for i in (0..8).step_by(2) {
+            let _ = update(&mut state, Message::Eq(ChannelId::Output(i), on));
+        }
+        assert!(state.notice.is_none());
+        let _ = update(&mut state, Message::Eq(ChannelId::Output(8), on));
+        assert!(!state.device.eq(ChannelId::Output(8)).unwrap().enabled);
+        let (text, _) = state.notice.as_ref().expect("a notice");
+        assert!(text.starts_with("No room for this EQ"), "{text}");
+    }
+
+    #[test]
     fn clear_effects_switches_eq_and_low_cut_off_and_keeps_the_bands_and_width() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqEnabled(0, true));
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 300));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(300)));
         let _ = update(
             &mut state,
-            Message::EqBandType(0, 1, tuxmix_core::channel::EqBandType::Bell),
+            Message::Eq(ChannelId::Input(0), EqParam::BandType(1, EqBandType::Bell)),
         );
         let _ = update(&mut state, Message::WidthChanged(0.5));
         reset_mix(&mut state, ResetMix::ClearEffects);
@@ -11843,7 +11789,7 @@ mod tests {
     #[test]
     fn total_reset_does_all_three_and_one_undo_brings_the_mix_back() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqEnabled(0, true));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
         let _ = update(
             &mut state,
             Message::VolumeChanged(ChannelId::Output(0), 0, 0.4),
@@ -12675,10 +12621,10 @@ mod tests {
     #[test]
     fn an_eq_preset_sets_the_bands_and_the_low_cut() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, false));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), false));
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Factory(10)),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Factory(10)),
         );
         let eq = state.device.inputs()[0].eq.expect("AN1 has an EQ");
         // Live Vocal Mic: bell, bell, then a high shelf at 13.8 kHz.
@@ -12695,18 +12641,18 @@ mod tests {
         assert_eq!(eq.low_cut_slope_db_oct, 24);
         // The low cut was off: it stays off and remembers 80 Hz.
         assert_eq!(eq.low_cut_freq_hz, 0);
-        assert_eq!(state.eq_low_cut_memory.get(&0), Some(&80));
+        assert_eq!(state.eq_low_cut_memory.get(&ChannelId::Input(0)), Some(&80));
         // An engaged low cut takes the preset's frequency instead.
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Factory(5)),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Factory(5)),
         );
         assert_eq!(state.device.inputs()[0].eq.unwrap().low_cut_freq_hz, 500);
         // Reset puts TotalMix's flat bands back.
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Reset),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Reset),
         );
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(
@@ -13146,13 +13092,13 @@ mod tests {
     fn paste_fx_copies_an_inputs_eq() {
         let mut state = new(true, None, None);
         assert!(state.device.protocol_features());
-        assert!(super::eq_of(&state, ChannelId::Input(1)).is_some());
-        state.device.set_eq_enabled(0, true).unwrap();
-        state.device.set_eq_band_gain(0, 1, 6.0).unwrap();
-        state.device.set_eq_low_cut_freq(0, 120).unwrap();
+        assert!(state.device.eq(ChannelId::Input(1)).is_some());
+        state.device.set_eq(ChannelId::Input(0), EqParam::Enabled(true)).unwrap();
+        state.device.set_eq(ChannelId::Input(0), EqParam::BandGain(1, 6.0)).unwrap();
+        state.device.set_eq(ChannelId::Input(0), EqParam::LowCutFreq(120)).unwrap();
         let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
         let _ = update(&mut state, Message::PasteFx(ChannelId::Input(1)));
-        let eq = super::eq_of(&state, ChannelId::Input(1)).unwrap();
+        let eq = state.device.eq(ChannelId::Input(1)).unwrap();
         assert!(eq.enabled);
         assert_eq!(eq.bands[1].gain_db, 6.0);
         assert_eq!(eq.low_cut_freq_hz, 120);

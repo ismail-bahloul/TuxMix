@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+### Added
+- EQ and low cut on every channel of the Babyface Pro: AS 1/2, the ADAT
+  inputs and all the outputs, on top of AN 1-4. A linked pair shares one
+  EQ. Needs a kernel driver newer than 0.2.10; with an older one, AN 1-4
+  stay the only channels with an EQ.
+- The unit runs 21 mono EQs at 44.1/48 kHz, 10 at 88.2/96 kHz and 5 at
+  176.4/192 kHz, a stereo channel taking two. When there is no room left,
+  the EQ stays off and TuxMix says why.
+
 ### Fixed
+- `tuxmix-usb`: the low cut's frequency was wrong above 48 kHz.
 - Direct USB backend: changing the sample rate froze the capture and the
   meters that come from it, the unit sent the same 256 frames again and
   again. A new audio session now starts at the new rate.

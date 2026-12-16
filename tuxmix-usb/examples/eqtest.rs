@@ -84,11 +84,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Reset the band (0 dB = identity), then add a low cut 100 Hz.
     dev.set_eq_band(0, bell(200.0, 0.0), 48_000.0, &empty)?;
-    dev.set_low_cut(Some(100.0), 12, &empty, 1 << 27)?;
+    dev.set_low_cut(Some(100.0), 12, 48_000.0, &empty, 1 << 27)?;
     pause(4, "5. LOW CUT 100 Hz @ 12 dB/oct — boom below 100 Hz gone");
 
     // Low cut off: byte1 = 0x00, 0x38 = LOW_CUT_OFF.
-    dev.set_low_cut(None, 12, &empty, 1 << 27)?;
+    dev.set_low_cut(None, 12, 48_000.0, &empty, 1 << 27)?;
     pause(3, "6. LOW CUT OFF — the low end returns");
 
     dev.session_stop()?;
