@@ -38,6 +38,7 @@ pub mod profiles;
 pub mod pw_clock;
 pub mod pw_meter;
 pub mod scene;
+pub mod ucx_device;
 pub mod ucx_hwdep;
 #[cfg(feature = "usb")]
 pub mod usb;
@@ -54,5 +55,6 @@ pub use error::Error;
 pub use mixer::AlsaMixer;
 pub use mock::MockBabyfacePro;
 pub use scene::Scene;
+pub use ucx_device::FirefaceUcx;
 #[cfg(feature = "usb")]
 pub use usb::BabyfaceProUsb;
