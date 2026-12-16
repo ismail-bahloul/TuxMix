@@ -85,7 +85,7 @@ Usage: tuxmix [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb     force a backend (default: auto)
+  --backend alsa|usb|ucx force a backend (default: auto)
   --view quick|mixer|matrix
   --osc                  enable the OSC control surface (UDP, loopback)
   --osc-port PORT        OSC listen port (default 9000)
@@ -117,9 +117,9 @@ fn main() -> iced::Result {
     // `DeviceHandle::open_real`). An unrecognized value falls back to
     // auto rather than silently opening nothing.
     let backend = arg_value(&args, "--backend").and_then(|v| match v.as_str() {
-        "alsa" | "usb" => Some(v),
+        "alsa" | "usb" | "ucx" => Some(v),
         other => {
-            eprintln!("Unknown --backend value {other:?} (use alsa|usb), auto-detecting");
+            eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx), auto-detecting");
             None
         }
     });
