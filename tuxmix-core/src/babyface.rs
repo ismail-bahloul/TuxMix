@@ -356,6 +356,36 @@ fn is_cc_crosspoint(name: &str) -> bool {
         && name.matches('-').count() == 2
 }
 
+/// The class-compliant crosspoints that an odd value has moved to another
+/// register (see [`cc_even`]), among `levels`, the raw value of each
+/// control by name.
+///
+/// A fixed kernel keeps the value clear of the index (mainline commit
+/// d6d13c617d69, "keep the mixer value out of the index bits"), and an odd
+/// level is then a level like any other. The output masters tell the two
+/// apart: their index (992 and up) has bit 9 set, so an affected kernel
+/// always reads them back odd, and a single even one means the fix is
+/// there. Without masters the kernel predates the bug, which came with
+/// them (commit e9606148a671).
+///
+/// All masters odd on a fixed kernel still passes for an affected one:
+/// that is what `alsactl` restores on the first boot after the upgrade,
+/// when nobody had ever set them, and it lasts until one is set.
+fn stranded_crosspoints(levels: &[(String, i64)]) -> Vec<String> {
+    let mut masters = levels
+        .iter()
+        .filter(|(name, _)| name.starts_with("Main-Out "))
+        .peekable();
+    if masters.peek().is_none() || masters.any(|(_, v)| v % 2 == 0) {
+        return Vec::new();
+    }
+    levels
+        .iter()
+        .filter(|(name, v)| is_cc_crosspoint(name) && v % 2 != 0)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// The share `side` keeps, see [`balance_gains`].
 fn balance_gain(pan: i8, side: SelemChannelId) -> f32 {
     let (l, r) = balance_gains(pan);
@@ -1735,25 +1765,29 @@ impl RmeDevice for BabyfacePro {
     }
 
     /// The class-compliant crosspoints an odd value has moved to another
-    /// register (see [`cc_even`]): they read back odd, and nothing written
-    /// to them reaches the unit until the module is reloaded. The output
-    /// masters read back odd too but keep their register, so they are not
-    /// listed.
+    /// register (see [`stranded_crosspoints`]): nothing written to them
+    /// reaches the unit until the module is reloaded.
+    ///
+    /// Read through a mixer opened for this: `self.mixer` still holds the
+    /// even value TuxMix last wrote to a master, not the odd one an
+    /// affected kernel gives back (see `AlsaMixer::handle_events`), and
+    /// handling its events here would hide them from the model's refresh.
     fn stuck_controls(&self) -> Vec<String> {
         if self.grammar != ControlGrammar::ClassCompliant {
             return Vec::new();
         }
-        self.mixer
+        let Ok(mixer) = AlsaMixer::open_by_card_name(PROFILE.card_substring) else {
+            return Vec::new();
+        };
+        let levels: Vec<_> = mixer
             .iter_selems()
             .into_iter()
-            .filter(|(name, selem)| {
-                is_cc_crosspoint(name)
-                    && selem
-                        .get_playback_volume(SelemChannelId::mono())
-                        .is_ok_and(|v| v % 2 != 0)
+            .filter_map(|(name, selem)| {
+                let v = selem.get_playback_volume(SelemChannelId::mono()).ok()?;
+                Some((name, v))
             })
-            .map(|(name, _)| name)
-            .collect()
+            .collect();
+        stranded_crosspoints(&levels)
     }
 
     fn open() -> Result<Self, Error> {
@@ -3573,6 +3607,44 @@ mod tests {
         for name in ["Main-Out AN1", "Mic-AN1 Gain", "Mic-AN1 48V", "Line-IN3 Sens."] {
             assert!(!is_cc_crosspoint(name), "{name}");
         }
+    }
+
+    fn raw_levels(levels: &[(&str, i64)]) -> Vec<(String, i64)> {
+        levels.iter().map(|&(name, v)| (name.to_string(), v)).collect()
+    }
+
+    /// An affected kernel reads every master back odd, set or not.
+    #[test]
+    fn odd_crosspoints_are_stranded_when_every_master_is_odd() {
+        let levels = raw_levels(&[
+            ("PCM-AN1-AN1", 32769),
+            ("PCM-AN2-AN2", 32768),
+            ("Mic-AN1-PH3", 1),
+            ("Mic-AN1 Gain", 11),
+            ("Main-Out AN1", 32769),
+            ("Main-Out AN2", 1),
+        ]);
+        assert_eq!(stranded_crosspoints(&levels), ["PCM-AN1-AN1", "Mic-AN1-PH3"]);
+    }
+
+    /// On a fixed kernel alsamixer's odd levels reach the unit: no warning.
+    #[test]
+    fn one_even_master_means_a_fixed_kernel_and_no_stranded_crosspoint() {
+        for master in [0, 32768] {
+            let levels = raw_levels(&[
+                ("PCM-AN1-AN1", 32785),
+                ("Main-Out AN1", master),
+                ("Main-Out AN2", 1),
+            ]);
+            assert!(stranded_crosspoints(&levels).is_empty(), "master at {master}");
+        }
+    }
+
+    /// The masters and the bug came with the same kernel commit.
+    #[test]
+    fn a_kernel_without_masters_strands_nothing() {
+        let levels = raw_levels(&[("PCM-AN1-AN1", 32785), ("Mic-AN1 Gain", 11)]);
+        assert!(stranded_crosspoints(&levels).is_empty());
     }
 
     #[test]

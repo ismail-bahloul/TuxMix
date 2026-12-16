@@ -7,6 +7,19 @@
   mix in that Mix slot, recalling loads it, and the client lights the
   active slot.
 
+### Fixed
+- In Class Compliant mode, TuxMix no longer says that routing levels
+  "no longer reach the unit" on a kernel where that bug is fixed: an odd
+  level, as `alsamixer` can write, is harmless there. The kernel fix is
+  in mainline and queued for the 7.3, 6.18 and 6.12 stable kernels. Not
+  checked on a unit.
+
+### Changed
+- In Class Compliant mode, the first boot on a kernel with that fix can
+  bring outputs up nearly silent (about -96 dB): `alsactl` restores the 1
+  that the old kernel reported for every output master nobody had set.
+  Set those masters again once; the new levels are then saved.
+
 ## 0.3.21 (2026-12-13)
 
 ### Changed
