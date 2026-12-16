@@ -19,7 +19,7 @@
 //! such a unit.
 
 use crate::channel::{
-    ChannelType, InputChannel, InputEq, OutputChannel, PlaybackChannel, Sensitivity,
+    ChannelType, InputChannel, ChannelEq, OutputChannel, PlaybackChannel, Sensitivity,
 };
 
 /// One RME model's channel topology and capabilities. Each model is one
@@ -213,6 +213,8 @@ pub struct OutputPairSpec {
     /// Reference levels the pair can be switched between, in the unit's
     /// own order; empty when there is no switch.
     pub ref_levels: &'static [&'static str],
+    /// A hardware EQ strip that TuxMix knows how to set.
+    pub eq: bool,
 }
 
 impl OutputPairSpec {
@@ -233,7 +235,13 @@ impl OutputPairSpec {
             right,
             label,
             ref_levels,
+            eq: false,
         }
+    }
+
+    /// The same pair with a hardware EQ strip.
+    pub const fn with_eq(self) -> Self {
+        Self { eq: true, ..self }
     }
 }
 
@@ -299,7 +307,7 @@ impl DeviceProfile {
         for (ch, spec) in inputs.iter_mut().zip(self.inputs) {
             ch.gain_max = spec.caps.gain.map(|g| g.max_db);
             ch.gain = spec.caps.gain.map(|g| g.min_db);
-            ch.eq = spec.caps.eq.then(InputEq::default);
+            ch.eq = spec.caps.eq.then(ChannelEq::default);
         }
         inputs
     }
@@ -319,6 +327,23 @@ impl DeviceProfile {
             ));
         }
         pbs
+    }
+
+    /// [`Self::build_outputs`], plus the EQ strips the profile declares.
+    pub fn build_simulated_outputs(&self) -> Vec<OutputChannel> {
+        let mut outputs = self.build_outputs();
+        for ch in &mut outputs {
+            ch.eq = self.outputs[ch.id / 2].eq.then(ChannelEq::default);
+        }
+        outputs
+    }
+
+    /// Whether input `idx` has a polarity switch: the inputs with an EQ
+    /// strip, but on a Babyface Pro only the analog ones have the control.
+    pub fn input_has_phase(&self, idx: usize) -> bool {
+        self.inputs.get(idx).is_some_and(|s| {
+            s.caps.eq && (self.id != "babyface_pro" || s.caps.gain.is_some())
+        })
     }
 
     pub fn build_outputs(&self) -> Vec<OutputChannel> {

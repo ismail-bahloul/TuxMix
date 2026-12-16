@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Ismaïl Bahloul
 
 use crate::channel::{
-    ChannelId, ChannelType, EqBandType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
+    ChannelEq, ChannelId, ChannelType, EqParam, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
 };
 use crate::error::Error;
 use crate::scene::Scene;
@@ -1024,67 +1024,40 @@ pub trait RmeDevice {
         ))
     }
 
-    // ── Hardware DSP EQ (3-band + low cut, analog inputs only) ──────
-    // The device DSP does the biquad math — these just carry the plain
-    // freq/Q/gain/type parameters, see `channel::InputEq`.
+    // ── Hardware DSP EQ (3-band + low cut) ──────────────────────────
+    // The device DSP does the biquad math — this just carries the plain
+    // freq/Q/gain/type parameters, see `channel::ChannelEq`.
 
-    /// Enable/bypass an input's EQ strip. Errors if the input has no
-    /// EQ (only the 4 analog inputs do — see [`InputChannel::eq`]).
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let _ = (idx, on);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
+    /// The EQ of an input or output channel, `None` where there is none.
+    fn eq(&self, channel: ChannelId) -> Option<ChannelEq> {
+        match channel {
+            ChannelId::Input(i) => self.inputs().get(i)?.eq,
+            ChannelId::Output(i) => self.outputs().get(i)?.eq,
+            ChannelId::Playback(_) => None,
+        }
     }
 
-    /// Set one band's filter type (`band` is 0-2 for bands 1-3).
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: EqBandType,
-    ) -> Result<(), Error> {
-        let _ = (idx, band, band_type);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
+    /// The channels the EQ of `channel` is written to: both sides of a
+    /// linked pair, the left one first, or the one channel.
+    fn eq_channels(&self, channel: ChannelId) -> Vec<ChannelId> {
+        match channel {
+            ChannelId::Input(i) if self.input_pair_linked(i / 2) => {
+                vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)]
+            }
+            ChannelId::Output(i) if self.output_linked(i / 2) => {
+                vec![ChannelId::Output(i & !1), ChannelId::Output(i | 1)]
+            }
+            _ => vec![channel],
+        }
     }
 
-    /// Set one band's center/corner frequency (20-20000 Hz).
-    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        let _ = (idx, band, freq_hz);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set one band's Q factor (0.05-10.0).
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        let _ = (idx, band, q);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set one band's gain (-24.0..+24.0 dB).
-    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        let _ = (idx, band, gain_db);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set the low-cut filter's corner frequency (20-20000 Hz).
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        let _ = (idx, freq_hz);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set the low-cut filter's slope (6, 12, 18, or 24 dB/octave).
-    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        let _ = (idx, slope_db_oct);
+    /// Changes one setting of a channel's EQ. A linked pair has one EQ, its
+    /// left side's: both sides get it whole, as TotalMix FX writes them.
+    ///
+    /// The unit runs a limited number of EQs. Switching on one more is
+    /// [`Error::EqNoRoom`], for both sides of a pair or for none.
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
+        let _ = (channel, param);
         Err(Error::InvalidChannel(
             "EQ is not supported on this backend".into(),
         ))

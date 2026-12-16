@@ -226,14 +226,25 @@ fn playback_crosspoint_slot(idx: usize) -> Option<(usize, SelemChannelId)> {
     Some((src, ch))
 }
 
-/// EQ strips exist only on the 4 analog inputs (`eq.c`'s `names[4] =
-/// {"AN1","AN2","AN3","AN4"}`), which happen to be exactly
-/// `BF_SOURCES[0..4]`.
-fn eq_strip_name(idx: usize) -> Option<&'static str> {
-    if idx < 4 {
-        Some(BF_SOURCES[idx])
-    } else {
-        None
+/// The EQ controls of a channel: their name without the " EQ Enable"...
+/// part, and the side the channel is on them. AN1 to AN4 have their own,
+/// the other inputs and the outputs have one set per stereo pair (the
+/// driver's `bf_eq_strips`).
+fn eq_control(channel: ChannelId) -> Option<(String, SelemChannelId)> {
+    match channel {
+        ChannelId::Input(i) => {
+            let (src, side, _) = input_crosspoint_slot(i)?;
+            Some((BF_SOURCES[src].to_string(), side))
+        }
+        ChannelId::Output(i) => {
+            let side = if i % 2 == 0 {
+                SelemChannelId::FrontLeft
+            } else {
+                SelemChannelId::FrontRight
+            };
+            Some((format!("{} Output", PAIR_LABELS.get(i / 2)?), side))
+        }
+        ChannelId::Playback(_) => None,
     }
 }
 
@@ -894,41 +905,6 @@ impl BabyfacePro {
     /// `if let Some(selem)`, which would return `Ok(())` having done
     /// nothing: the exact "silently lying to the user" failure this
     /// backend spent 2026-09-12 removing. Fail loudly instead.
-    /// Writes the EQ of a scene `apply_scene` just adopted, for the strips
-    /// that differ from `before`, the model's EQ until then: a full strip is
-    /// 15 controls, and an undo comes through here for every fader move. The
-    /// switch goes last, so a strip does not come on with its old curve. A
-    /// strip the scene has no EQ for (a scene saved before EQ existed) keeps
-    /// the one it had.
-    fn write_scene_eq(&mut self, before: &[Option<InputEq>]) -> Result<(), Error> {
-        if self.grammar == ControlGrammar::ClassCompliant {
-            return Ok(());
-        }
-        for idx in 0..self.inputs.len() {
-            let was = before.get(idx).copied().flatten();
-            let Some(mut eq) = self.inputs[idx].eq else {
-                self.inputs[idx].eq = was;
-                continue;
-            };
-            // A scene saved before `settle_unset_eq_band` can carry 0 Hz.
-            eq.bands = eq.bands.map(settle_unset_eq_band);
-            self.inputs[idx].eq = Some(eq);
-            if eq_strip_name(idx).is_none() || was == Some(eq) {
-                continue;
-            }
-            for (band, b) in eq.bands.iter().enumerate() {
-                self.set_eq_band_type(idx, band, b.band_type)?;
-                self.set_eq_band_freq(idx, band, b.freq_hz)?;
-                self.set_eq_band_q(idx, band, b.q)?;
-                self.set_eq_band_gain(idx, band, b.gain_db)?;
-            }
-            self.set_eq_low_cut_freq(idx, eq.low_cut_freq_hz)?;
-            self.set_eq_low_cut_slope(idx, eq.low_cut_slope_db_oct)?;
-            self.set_eq_enabled(idx, eq.enabled)?;
-        }
-        Ok(())
-    }
-
     fn require_proprietary(&self, feature: &str) -> Result<(), Error> {
         if self.grammar == ControlGrammar::ClassCompliant {
             return Err(Error::InvalidChannel(format!(
@@ -937,6 +913,200 @@ impl BabyfacePro {
             )));
         }
         Ok(())
+    }
+
+    /// Every channel that can have an EQ.
+    fn eq_candidates(&self) -> impl Iterator<Item = ChannelId> {
+        (0..self.inputs.len())
+            .map(ChannelId::Input)
+            .chain((0..self.outputs.len()).map(ChannelId::Output))
+    }
+
+    fn eq_mut(&mut self, channel: ChannelId) -> Option<&mut Option<ChannelEq>> {
+        match channel {
+            ChannelId::Input(i) => self.inputs.get_mut(i).map(|c| &mut c.eq),
+            ChannelId::Output(i) => self.outputs.get_mut(i).map(|c| &mut c.eq),
+            ChannelId::Playback(_) => None,
+        }
+    }
+
+    fn eq_selem(&self, name: &str, what: &str) -> Option<Selem<'_>> {
+        self.mixer.find_selem(&format!("{name} EQ {what}"), 0)
+    }
+
+    /// Reads a channel's EQ, `None` when the driver has no control for it
+    /// (up to 0.2.10: AN1 to AN4 only).
+    fn read_eq(&self, channel: ChannelId) -> Option<ChannelEq> {
+        let (name, side) = eq_control(channel)?;
+        let level = |what: &str| {
+            self.eq_selem(&name, what)
+                .and_then(|c| c.get_playback_volume(side).ok())
+        };
+        let item = |what: &str| {
+            self.eq_selem(&name, what)
+                .and_then(|c| c.get_enum_item(side).ok())
+        };
+        let enable = self.eq_selem(&name, "Enable")?;
+        let mut eq = ChannelEq {
+            enabled: enable.get_playback_switch(side).ok()? != 0,
+            ..ChannelEq::default()
+        };
+        for (i, band) in eq.bands.iter_mut().enumerate() {
+            let n = i + 1;
+            if let Some(v) = item(&format!("Band {n} Type")) {
+                band.band_type = eq_band_type_from_enum(v);
+            }
+            if let Some(v) = level(&format!("Band {n} Freq")) {
+                band.freq_hz = v.clamp(0, 20_000) as u16;
+            }
+            if let Some(v) = level(&format!("Band {n} Q")) {
+                band.q = v as f32 / 100.0;
+            }
+            if let Some(v) = level(&format!("Band {n} Gain")) {
+                band.gain_db = v as f32 / 10.0;
+            }
+            *band = settle_unset_eq_band(*band);
+        }
+        if let Some(v) = level("Low Cut Freq") {
+            eq.low_cut_freq_hz = v.clamp(0, 20_000) as u16;
+        }
+        if let Some(v) = item("Low Cut Slope") {
+            eq.low_cut_slope_db_oct = eq_slope_from_enum(v);
+        }
+        Some(eq)
+    }
+
+    /// Writes what differs between a channel's EQ and `eq`, but the switch.
+    /// A band goes whole: the card may still hold 0 Hz behind the defaults
+    /// the model shows (`settle_unset_eq_band`), and its type goes last so
+    /// it does not come on with its old curve.
+    fn write_eq_curve(&mut self, channel: ChannelId, eq: &ChannelEq) -> Result<(), Error> {
+        let Some((name, side)) = eq_control(channel) else {
+            return Ok(());
+        };
+        let was = self.eq(channel);
+        for (i, b) in eq.bands.iter().enumerate() {
+            if was.is_some_and(|w| w.bands[i] == *b) {
+                continue;
+            }
+            let n = i + 1;
+            for (what, raw) in [
+                ("Freq", i64::from(b.freq_hz)),
+                ("Q", (b.q * 100.0).round() as i64),
+                ("Gain", (b.gain_db * 10.0).round() as i64),
+            ] {
+                if let Some(c) = self.eq_selem(&name, &format!("Band {n} {what}")) {
+                    c.put_volume(side, raw)?;
+                }
+            }
+            if let Some(c) = self.eq_selem(&name, &format!("Band {n} Type")) {
+                c.put_enum(side, eq_band_type_to_enum(b.band_type))?;
+            }
+        }
+        if was.is_none_or(|w| w.low_cut_slope_db_oct != eq.low_cut_slope_db_oct) {
+            if let Some(c) = self.eq_selem(&name, "Low Cut Slope") {
+                c.put_enum(side, eq_slope_to_enum(eq.low_cut_slope_db_oct))?;
+            }
+        }
+        if was.is_none_or(|w| w.low_cut_freq_hz != eq.low_cut_freq_hz) {
+            if let Some(c) = self.eq_selem(&name, "Low Cut Freq") {
+                c.put_volume(side, i64::from(eq.low_cut_freq_hz))?;
+            }
+        }
+        if let Some(slot) = self.eq_mut(channel) {
+            let enabled = was.is_some_and(|w| w.enabled);
+            *slot = Some(ChannelEq { enabled, ..*eq });
+        }
+        Ok(())
+    }
+
+    /// Switches the EQ of `channels` on or off, all of them or none.
+    fn write_eq_switch(&mut self, channels: &[ChannelId], on: bool) -> Result<(), Error> {
+        let put = |dev: &Self, channel, on: bool| -> alsa::Result<()> {
+            let Some((name, side)) = eq_control(channel) else {
+                return Ok(());
+            };
+            match dev.eq_selem(&name, "Enable") {
+                Some(c) => c.put_switch(side, i32::from(on)),
+                None => Ok(()),
+            }
+        };
+        for (done, &channel) in channels.iter().enumerate() {
+            let Err(e) = put(self, channel, on) else {
+                continue;
+            };
+            // The refused side first: alsa-lib may keep the value it could
+            // not write and would send it again with the other side's.
+            for &c in channels[..=done].iter().rev() {
+                let was = self.eq(c).is_some_and(|w| w.enabled);
+                let _ = put(self, c, was);
+            }
+            return Err(if e.errno() == libc::ENOSPC {
+                Error::EqNoRoom
+            } else {
+                e.into()
+            });
+        }
+        for &c in channels {
+            if let Some(Some(eq)) = self.eq_mut(c) {
+                eq.enabled = on;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the EQs of a scene `apply_scene` just adopted, for the channels
+    /// that differ from `before`, the model's EQs until then: an EQ is 15
+    /// controls, and an undo comes through here for every fader move. A
+    /// channel the scene has no EQ for (saved before TuxMix knew it) keeps
+    /// the one it had, and one the driver has no EQ for stays without.
+    ///
+    /// The EQs that go off do so first, to make room, and the others come
+    /// on last, with their curve in place. One that finds no room stays off
+    /// and the rest is still applied: the error comes at the end.
+    fn write_scene_eq(&mut self, before: &[(ChannelId, Option<ChannelEq>)]) -> Result<(), Error> {
+        if self.grammar == ControlGrammar::ClassCompliant {
+            return Ok(());
+        }
+        let mut wanted = Vec::new();
+        for &(channel, was) in before {
+            let Some(slot) = self.eq_mut(channel) else {
+                continue;
+            };
+            let saved = std::mem::replace(slot, was);
+            if let (Some(mut eq), Some(was)) = (saved, was) {
+                // A scene saved before `settle_unset_eq_band` can carry 0 Hz.
+                eq.bands = eq.bands.map(settle_unset_eq_band);
+                if eq != was {
+                    wanted.push((channel, eq));
+                }
+            }
+        }
+        for (channel, eq) in &wanted {
+            if !eq.enabled {
+                self.write_eq_switch(&[*channel], false)?;
+            }
+        }
+        for (channel, eq) in &wanted {
+            self.write_eq_curve(*channel, eq)?;
+        }
+        let mut result = Ok(());
+        let mut on: Vec<ChannelId> = wanted
+            .iter()
+            .filter(|(c, eq)| eq.enabled && self.eq(*c).is_some_and(|w| !w.enabled))
+            .map(|(c, _)| *c)
+            .collect();
+        while let Some(&first) = on.first() {
+            let pair = self.eq_channels(first);
+            let (now, later) = on.into_iter().partition(|c| pair.contains(c));
+            on = later;
+            let now: Vec<ChannelId> = now;
+            match self.write_eq_switch(&now, true) {
+                Err(e @ Error::EqNoRoom) => result = Err(e),
+                other => other?,
+            }
+        }
+        result
     }
 
     /// The preamp base name for input `idx` in the class-compliant
@@ -1555,73 +1725,12 @@ impl BabyfacePro {
             }
         }
 
-        // ── Hardware DSP EQ — analog inputs only (`eq_strip_name`).
-        for i in 0..4 {
-            let Some(strip) = eq_strip_name(i) else {
-                continue;
-            };
-            let mut eq = InputEq::default();
-            let mut found_any = false;
-            if let Some(selem) = self.mixer.find_selem(&format!("{strip} EQ Enable"), 0) {
-                if let Ok(v) = selem.get_playback_switch(mono) {
-                    eq.enabled = v != 0;
-                    found_any = true;
+        // ── Hardware DSP EQ ─────────────────────────────────────────
+        for channel in self.eq_candidates().collect::<Vec<_>>() {
+            if let Some(eq) = self.read_eq(channel) {
+                if let Some(slot) = self.eq_mut(channel) {
+                    *slot = Some(eq);
                 }
-            }
-            for band in 0..3 {
-                if let Some(selem) = self
-                    .mixer
-                    .find_selem(&format!("{strip} EQ Band {} Type", band + 1), 0)
-                {
-                    if let Ok(v) = selem.get_enum_item(mono) {
-                        eq.bands[band].band_type = eq_band_type_from_enum(v);
-                        found_any = true;
-                    }
-                }
-                if let Some(selem) = self
-                    .mixer
-                    .find_selem(&format!("{strip} EQ Band {} Freq", band + 1), 0)
-                {
-                    if let Ok(v) = selem.get_playback_volume(mono) {
-                        eq.bands[band].freq_hz = v.clamp(0, 20_000) as u16;
-                    }
-                }
-                if let Some(selem) = self
-                    .mixer
-                    .find_selem(&format!("{strip} EQ Band {} Q", band + 1), 0)
-                {
-                    if let Ok(v) = selem.get_playback_volume(mono) {
-                        eq.bands[band].q = v as f32 / 100.0;
-                    }
-                }
-                if let Some(selem) = self
-                    .mixer
-                    .find_selem(&format!("{strip} EQ Band {} Gain", band + 1), 0)
-                {
-                    if let Ok(v) = selem.get_playback_volume(mono) {
-                        eq.bands[band].gain_db = v as f32 / 10.0;
-                    }
-                }
-                eq.bands[band] = settle_unset_eq_band(eq.bands[band]);
-            }
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{strip} EQ Low Cut Freq"), 0)
-            {
-                if let Ok(v) = selem.get_playback_volume(mono) {
-                    eq.low_cut_freq_hz = v.clamp(0, 20_000) as u16;
-                }
-            }
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{strip} EQ Low Cut Slope"), 0)
-            {
-                if let Ok(v) = selem.get_enum_item(mono) {
-                    eq.low_cut_slope_db_oct = eq_slope_from_enum(v);
-                }
-            }
-            if found_any {
-                self.inputs[i].eq = Some(eq);
             }
         }
 
@@ -2370,169 +2479,20 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self.mixer.find_selem(&format!("{strip} EQ Enable"), 0) {
-            selem.put_switch(SelemChannelId::mono(), on as i32)?;
+        let mut channels = self.eq_channels(channel);
+        let mut eq = self
+            .eq(channels[0])
+            .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
+        channels.retain(|&c| self.eq(c).is_some());
+        eq.set(param)?;
+        for &c in &channels {
+            self.write_eq_curve(c, &eq)?;
         }
-        inp.eq.get_or_insert_with(InputEq::default).enabled = on;
-        Ok(())
-    }
-
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: EqBandType,
-    ) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {}", band)));
+        if channels.iter().any(|&c| self.eq(c).is_some_and(|w| w.enabled != eq.enabled)) {
+            self.write_eq_switch(&channels, eq.enabled)?;
         }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        // The card may still hold 0 Hz behind the defaults the model shows
-        // (`settle_unset_eq_band`): an active band has to get those values.
-        if band_type != EqBandType::Off {
-            let shown = inp.eq.get_or_insert_with(InputEq::default).bands[band];
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{strip} EQ Band {} Freq", band + 1), 0)
-            {
-                selem.put_volume(SelemChannelId::mono(), shown.freq_hz as i64)?;
-            }
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{strip} EQ Band {} Q", band + 1), 0)
-            {
-                selem.put_volume(
-                    SelemChannelId::mono(),
-                    (shown.q * 100.0).round() as i64,
-                )?;
-            }
-        }
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Band {} Type", band + 1), 0)
-        {
-            selem.put_enum(SelemChannelId::mono(), eq_band_type_to_enum(band_type))?;
-        }
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].band_type = band_type;
-        Ok(())
-    }
-
-    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {}", band)));
-        }
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Band {} Freq", band + 1), 0)
-        {
-            selem.put_volume(SelemChannelId::mono(), clamped as i64)?;
-        }
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {}", band)));
-        }
-        let clamped = q.clamp(0.05, 10.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Band {} Q", band + 1), 0)
-        {
-            selem.put_volume(SelemChannelId::mono(), (clamped * 100.0).round() as i64)?;
-        }
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {}", band)));
-        }
-        let clamped = gain_db.clamp(-24.0, 24.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Band {} Gain", band + 1), 0)
-        {
-            selem.put_volume(SelemChannelId::mono(), (clamped * 10.0).round() as i64)?;
-        }
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Low Cut Freq"), 0)
-        {
-            selem.put_volume(SelemChannelId::mono(), clamped as i64)?;
-        }
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if let Some(selem) = self
-            .mixer
-            .find_selem(&format!("{strip} EQ Low Cut Slope"), 0)
-        {
-            selem.put_enum(SelemChannelId::mono(), eq_slope_to_enum(slope_db_oct))?;
-        }
-        inp.eq
-            .get_or_insert_with(InputEq::default)
-            .low_cut_slope_db_oct = slope_db_oct;
         Ok(())
     }
 
@@ -3062,7 +3022,7 @@ impl RmeDevice for BabyfacePro {
         for (i, saved) in scene.outputs.iter().enumerate() {
             self.set_volume(ChannelId::Output(i), 0, saved.volume)?;
         }
-        let eq_before: Vec<Option<InputEq>> = self.inputs.iter().map(|c| c.eq).collect();
+        let eq_before: Vec<_> = self.eq_candidates().map(|c| (c, self.eq(c))).collect();
         self.inputs = scene.inputs.clone();
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
@@ -3088,7 +3048,7 @@ impl RmeDevice for BabyfacePro {
                 let _ = self.set_loopback(pair, out.loopback);
             }
         }
-        self.write_scene_eq(&eq_before)?;
+        let eq_result = self.write_scene_eq(&eq_before);
         // Best-effort: `ms_proc`/`an12`/`width`/`fx_send`/`clock_source`
         // are all real ALSA controls on this backend, but some (clock
         // source especially — see `PROTOCOL.md`/this session's own
@@ -3107,7 +3067,7 @@ impl RmeDevice for BabyfacePro {
         if !self.settings.clock_source.is_empty() {
             let _ = self.set_clock_source(&self.settings.clock_source.clone());
         }
-        Ok(())
+        eq_result
     }
 
     fn write_crosspoint_raw(
@@ -4185,7 +4145,7 @@ mod tests {
         assert!(dev.set_width(0.5).is_err(), "width");
         assert!(dev.set_dim(true).is_err(), "dim");
         assert!(dev.set_pitch(1.0).is_err(), "pitch");
-        assert!(dev.set_eq_enabled(0, true).is_err(), "eq");
+        assert!(dev.set_eq(ChannelId::Input(0), EqParam::Enabled(true)).is_err(), "eq");
         assert!(dev.set_ms_proc(true).is_err(), "ms proc");
     }
 

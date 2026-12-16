@@ -23,7 +23,7 @@ use iced::advanced::text as advanced_text;
 use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
 use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
-use tuxmix_core::channel::{EqBand, EqBandType, InputEq};
+use tuxmix_core::channel::{EqBand, EqBandType, ChannelEq};
 
 use super::fader::{DOUBLE_CLICK, SCROLL_IDLE};
 use crate::theme;
@@ -61,7 +61,7 @@ pub struct EqPlotActions<Message> {
 }
 
 pub fn eq_plot<'a, Message: 'a>(
-    eq: InputEq,
+    eq: ChannelEq,
     sample_rate: u32,
     scale: f32,
     modifiers: Modifiers,
@@ -97,7 +97,7 @@ enum Drag {
 }
 
 struct EqPlot<Message> {
-    eq: InputEq,
+    eq: ChannelEq,
     sample_rate: u32,
     scale: f32,
     modifiers: Modifiers,
@@ -555,7 +555,7 @@ fn path_from(points: &[Point]) -> Path {
     })
 }
 
-fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, drag: Option<Drag>) {
+fn draw_low_cut(frame: &mut Frame, eq: &ChannelEq, plot: Rectangle, scale: f32, drag: Option<Drag>) {
     let x = freq_to_x(eq.low_cut_freq_hz as f32, plot).clamp(
         plot.x + LOW_CUT_HANDLE_R * scale,
         plot.x + plot.width - LOW_CUT_HANDLE_R * scale,
@@ -614,7 +614,7 @@ fn freq_label(f: f32) -> String {
 /// Combined response in dB at `f`, summing the enabled bands and the low
 /// cut. Bands are independent biquads, so their magnitudes multiply and
 /// their dB values add.
-fn response_db(eq: &InputEq, f: f32, rate: f32) -> f32 {
+fn response_db(eq: &ChannelEq, f: f32, rate: f32) -> f32 {
     let bands = eq
         .bands
         .iter()
@@ -696,7 +696,7 @@ fn biquad_response(c: &[f32; 3], w: f32) -> (f32, f32) {
 
 /// Butterworth high-pass of order `slope / 6`, normalized to 0 dB well
 /// above the cutoff and -3 dB at it.
-fn low_cut_db(eq: &InputEq, f: f32) -> f32 {
+fn low_cut_db(eq: &ChannelEq, f: f32) -> f32 {
     if !eq.low_cut_on() {
         return 0.0;
     }
@@ -713,10 +713,10 @@ mod tests {
         F_MIN,
     };
     use iced::{Point, Rectangle, Size};
-    use tuxmix_core::channel::{EqBand, EqBandType, InputEq};
+    use tuxmix_core::channel::{EqBand, EqBandType, ChannelEq};
 
-    fn bell(gain_db: f32) -> InputEq {
-        let mut eq = InputEq::default();
+    fn bell(gain_db: f32) -> ChannelEq {
+        let mut eq = ChannelEq::default();
         eq.bands[0] = EqBand {
             band_type: EqBandType::Bell,
             freq_hz: 1_000,
@@ -735,14 +735,14 @@ mod tests {
 
     #[test]
     fn a_default_eq_is_flat_at_one_khz() {
-        let eq = InputEq::default();
+        let eq = ChannelEq::default();
         let db = response_db(&eq, 1_000.0, 48_000.0);
         assert!(db.abs() < 0.01, "default EQ read {db} dB at 1 kHz");
     }
 
     #[test]
     fn a_switched_off_low_cut_does_not_touch_the_response() {
-        let mut eq = InputEq::default();
+        let mut eq = ChannelEq::default();
         eq.low_cut_freq_hz = 0;
         assert_eq!(low_cut_db(&eq, 20.0), 0.0);
         assert_eq!(low_cut_db(&eq, 5_000.0), 0.0);
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn low_cut_uses_the_expected_slope() {
-        let mut eq = InputEq::default();
+        let mut eq = ChannelEq::default();
         eq.low_cut_freq_hz = 1_000;
         eq.low_cut_slope_db_oct = 24;
         let db = low_cut_db(&eq, 500.0);
