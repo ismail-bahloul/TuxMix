@@ -25,10 +25,17 @@ future real CC-mode support (see `BabyfacePro::open`'s
   an odd value was saved. TuxMix writes only even values and warns
   about the crosspoints that read back odd. To clear them, make their
   values even in `/var/lib/alsa/asound.state` and replug the unit.
+  Fixed in mainline by commit `d6d13c617d69`, queued on 2026-12-15 for
+  the 7.3, 6.18 and 6.12 stable kernels.
 - The `Main-Out` controls have bit 9 of their index set (992 and up),
   so they always read back odd and read 1 before anything wrote them.
   The driver never reads the unit, so until a master is written, its
   value says nothing about the unit's real level.
+- **Telling a fixed kernel apart:** one even `Main-Out` is enough, since
+  an affected kernel never reads one back even. TuxMix then drops the
+  warning, as an odd level is harmless there. It can still show on a
+  fixed kernel while every `Main-Out` is odd (see the upgrade below),
+  until one is set.
 - **Upgrading to a fixed kernel:** a state saved by `alsactl` on an
   affected kernel holds 1 for every `Main-Out` nobody wrote. The old
   driver skipped that restore, because the control already read 1. A
