@@ -201,6 +201,14 @@ pub trait RmeDevice {
         true
     }
 
+    /// Whether this backend only shows the unit: every setter answers
+    /// [`Error::ReadOnly`] and changes nothing, the model included. The UIs
+    /// say so, and keep this unit's state out of the files that hold a mix
+    /// to restore.
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// Whether the device this handle was opened on is still there, and
     /// still the same one. A card that was unplugged (or re-enumerated
     /// under a new card index, e.g. by a personality switch) keeps

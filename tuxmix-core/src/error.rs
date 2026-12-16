@@ -36,6 +36,10 @@ pub enum Error {
     )]
     UnsupportedDeviceMode { card: String, missing: String },
 
+    /// The backend shows the unit and writes nothing to it.
+    #[error("{model} is read-only for now: TuxMix shows it and writes nothing to it")]
+    ReadOnly { model: String },
+
     #[error("Invalid channel: {0}")]
     InvalidChannel(String),
 
