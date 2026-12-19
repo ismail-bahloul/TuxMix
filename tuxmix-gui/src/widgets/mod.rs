@@ -11,6 +11,7 @@ pub mod fit_icon;
 pub mod fx_slider;
 pub mod knob;
 pub mod panel_icon;
+pub mod row_scroll;
 pub mod sliders_icon;
 pub mod source_icon;
 pub mod splitter;

@@ -230,9 +230,9 @@ const COLUMNS: usize = 2;
 /// The top of the volume faders, dB.
 const VOLUME_TOP: f32 = 6.0;
 
-/// The on/off switch and the type list of one effect. The section header
-/// over the card names it.
+/// The on/off switch, named after the effect, and its type list.
 fn effect_head<'a, T>(
+    name: &'a str,
     on: bool,
     toggle: FxEdit,
     kinds: &'a [T],
@@ -246,7 +246,7 @@ where
     row![
         // A slide switch like the EQ's, as in TotalMix.
         iced::widget::toggler(on)
-            .label("on")
+            .label(name)
             .size(theme::SWITCH_H * scale)
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
@@ -266,7 +266,7 @@ where
 }
 
 /// The on/off switch and its label, at scale 1.
-const SWITCH_W: f32 = 44.0;
+const SWITCH_W: f32 = 62.0;
 
 /// For the type lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -315,6 +315,7 @@ pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Ele
     let d = ReverbParams::default();
     let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
     col = col.push(effect_head(
+        "reverb",
         r.enabled,
         FxEdit::ReverbOn(!r.enabled),
         &REVERB_KINDS,
@@ -359,6 +360,7 @@ pub fn echo_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Eleme
     let d = EchoParams::default();
     let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
     col = col.push(effect_head(
+        "echo",
         x.enabled,
         FxEdit::EchoOn(!x.enabled),
         &ECHO_KINDS,

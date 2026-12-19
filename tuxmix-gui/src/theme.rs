@@ -707,6 +707,20 @@ pub fn segment_track(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// The rail under a row of strips, with its name and scrollbar: the strips'
+/// own fill, so it reads as the foot of the row.
+pub fn row_rail(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SURFACE)),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 /// A button that shows or hides a part of the view: the box of
 /// `toggle_button`, on in the graphite of a picked segment (`segment_cell`)
 /// rather than in white, which is for what acts on the sound.

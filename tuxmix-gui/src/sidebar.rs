@@ -691,7 +691,7 @@ fn hint<'a>(
 }
 
 /// One panel's header — the sidebar's only structure. The same
-/// vocabulary as the mixer's `section_header` (accent tick, label, rule
+/// vocabulary as `app.rs::section_header` (accent tick, label, rule
 /// trailing right) at sidebar scale, with a collapse chevron at the end. This replaced a boxed chip: four
 /// identical bordered headers stacked in one column gave the panels
 /// exactly the weight of the controls inside them, so neither read as
