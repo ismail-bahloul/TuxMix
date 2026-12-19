@@ -1341,7 +1341,7 @@ pub enum Message {
     EscapePressed,
     /// The OS window was resized (or just opened) — tracks the current
     /// width in `TuxMix::window_width` (coalesced, `RESIZE_THROTTLE`) so
-    /// `responsive_row` can decide whether a strip row fits or scrolls.
+    /// `row_rail` can decide whether a strip row fits or scrolls.
     /// This no longer rescales anything: strips keep their current
     /// `ui_scale` (changed only by the interface size messages); the
     /// strips' own scale follows the layout size (`mixer_fit_scale`).
@@ -1580,6 +1580,10 @@ pub enum Message {
     ToggleSidebarPanel(sidebar::Panel),
     /// Shows/hides the reverb and echo in the Mixer (`TuxMix::fx_shown`).
     ToggleFx,
+    /// The bar in a row's rail scrolls it to this offset, pixels.
+    ScrollRow(StripRow, f32),
+    /// A row scrolled, by its bar or by itself (wheel, touchpad).
+    RowScrolled(StripRow, f32),
     /// A change in one of the effects' cards.
     HostFx(crate::fx_panel::FxEdit),
     /// Expands/collapses the *whole* right sidebar — distinct from
@@ -1753,6 +1757,8 @@ pub struct TuxMix {
     /// Whether the Mixer shows the reverb and echo (`fx_panel`), on a card
     /// that can return them. Only what is shown: a hidden effect still runs.
     pub fx_shown: bool,
+    /// How far each `StripRow` is scrolled sideways, pixels (`row_rail`).
+    pub row_scroll: [f32; 3],
     /// The reverb and echo the host computes for the card (see `fx_panel`).
     pub host_fx: tuxmix_core::host_fx::HostFx,
     /// Runs them; `None` for the simulation.
@@ -1911,7 +1917,7 @@ pub struct TuxMix {
     pub fullscreen: bool,
     /// Current window width in logical pixels, kept in sync via
     /// `Message::WindowResized` — lets `mixer_view` decide whether a
-    /// strip row fits without scrolling (see `responsive_row`).
+    /// strip row fits without scrolling (see `row_rail`).
     /// `Length::Fill` alone can't answer that inside a horizontal
     /// `Scrollable`: iced compresses Fill back down to the content's
     /// natural size on the scroll axis, so centering has to be done by
@@ -2550,6 +2556,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
         fx_shown: true,
+        row_scroll: [0.0; 3],
         host_fx: Default::default(),
         fx_runner: (!simulated).then(tuxmix_core::host_fx::Runner::new),
         fx_dirty: None,
@@ -3659,6 +3666,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterRms(_)
+            | Message::ScrollRow(..)
+            | Message::RowScrolled(..)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -4852,6 +4861,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
         Message::ToggleFx => state.fx_shown = !state.fx_shown,
+        Message::RowScrolled(row, x) => state.row_scroll[row as usize] = x,
+        Message::ScrollRow(row, x) => {
+            state.row_scroll[row as usize] = x;
+            return iced::widget::operation::scroll_to(
+                row.id(),
+                scrollable::AbsoluteOffset { x: Some(x), y: None },
+            );
+        }
         Message::HostFx(e) => {
             crate::fx_panel::edit(&mut state.host_fx, e);
             state.fx_dirty = Some(Instant::now());
@@ -7262,23 +7279,17 @@ fn latency_readout(state: &TuxMix, clock: PwClock) -> Element<'_, Message> {
 /// level with the sidebar's device card, which opens it.
 const POPOVER_TOP: f32 = theme::TOP_BAR_H;
 
-/// A section label (HARDWARE INPUTS, SOFTWARE PLAYBACK, ...) with an accent
+/// The Quick view's section label, with an accent
 /// tick and a rule trailing off to the right, instead of bare gray text that
 /// blends into the background.
 fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
-    let role = match label {
-        "HARDWARE INPUTS" => theme::ROLE_INPUT,
-        "SOFTWARE PLAYBACK" => theme::ROLE_PLAYBACK,
-        "HARDWARE OUTPUTS" => theme::ROLE_OUTPUT,
-        _ => theme::ACCENT,
-    };
     row![
         container(
             iced::widget::Space::new()
                 .width(3.0 * scale)
                 .height(12.0 * scale)
         )
-        .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+        .style(theme::accent_bar),
         text(label)
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_MD * scale),
@@ -8019,7 +8030,7 @@ fn snap_scale(size: f32) -> f32 {
 
 /// A strip's on-screen width at the current zoom, matching whatever
 /// `strip::strip()` actually renders (collapsed vs. full) — used to
-/// decide if a row fits without scrolling, see `responsive_row`.
+/// decide if a row fits without scrolling, see `row_rail`.
 fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let w = if state.collapsed.contains(&cid) {
         strip::COLLAPSED_W
@@ -8027,24 +8038,6 @@ fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
         strip::full_width(cid)
     };
     w * scale
-}
-
-/// Wraps a strip row: always left-aligned (stuck to the window's left
-/// edge), like a real mixer's channel strips, whether or not it fits —
-/// falls back to the horizontal scrollable only once it doesn't.
-fn responsive_row<'a>(
-    content: Element<'a, Message>,
-    content_width: f32,
-    available_width: f32,
-) -> Element<'a, Message> {
-    if content_width <= available_width {
-        content
-    } else {
-        scrollable(content)
-            .direction(scrollable::Direction::Horizontal(theme::thin_scrollbar()))
-            .style(theme::scrollable)
-            .into()
-    }
 }
 
 /// The route flyout's content — one button per output bus, current
@@ -8901,12 +8894,10 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
 /// screen at 63, 91, 118 and 165 % (the card is the sum of many small rows,
 /// several of them text, so it is not derived on paper); a plain `331 *
 /// scale` was right at 100 % but 15 px too tall per row at 165 %, which
-/// showed as an empty band under the outputs. A section header is counted
-/// in with it, as `SECTION_HEADER_H * scale`.
+/// showed as an empty band under the outputs. The row's rail is counted in
+/// with it, as `RAIL_H * scale`.
 const STRIP_CARD_H: f32 = 324.0;
 const STRIP_CARD_FIXED: f32 = 7.0;
-/// A section header's height at scale 1 (`section_header`).
-const SECTION_HEADER_H: f32 = 18.0;
 /// The tallest a fader grows, as a multiple of its base height: past this
 /// a very tall window gets a long fader for no gain in resolution.
 const FADER_STRETCH_MAX: f32 = 2.0;
@@ -8926,9 +8917,9 @@ const FADER_SHRINK_MIN: f32 = 0.8;
 /// resolution there.
 fn mixer_fader_extra(height: f32, rows: usize, scale: f32) -> f32 {
     let rows_f = rows as f32;
-    // Each row has a header and the gap under it; the sections are one
-    // gap apart.
-    let chrome = rows_f * (SECTION_HEADER_H * scale + theme::SPACE_LG)
+    // Each row has its rail and the gap over it; the rows are one gap
+    // apart.
+    let chrome = rows_f * (RAIL_H * scale + RAIL_GAP)
         + (rows_f - 1.0) * theme::SPACE_LG;
     let strips = rows_f * (STRIP_CARD_H * scale + STRIP_CARD_FIXED);
     let spare = (height - chrome - strips) / rows_f - MIXER_FIT_MARGIN;
@@ -8959,8 +8950,9 @@ const MIXER_FIT_MARGIN: f32 = 2.0;
 /// it for the scale with no fader stretch.
 fn mixer_fit_scale(height: f32, rows: usize) -> f32 {
     let rows_f = rows as f32;
-    let per_scale = rows_f * (SECTION_HEADER_H + STRIP_CARD_H);
-    let fixed = (2.0 * rows_f - 1.0) * theme::SPACE_LG
+    let per_scale = rows_f * (RAIL_H + STRIP_CARD_H);
+    let fixed = rows_f * RAIL_GAP
+        + (rows_f - 1.0) * theme::SPACE_LG
         + rows_f * (STRIP_CARD_FIXED + MIXER_FIT_MARGIN);
     let fit = (height - fixed) / per_scale;
     if fit.is_finite() {
@@ -9098,7 +9090,6 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
         }
     };
     let side_gap = theme::SPACE_XXL * scale;
-    let side_by_side_width = side_by_side_width(scale);
     // Zero at an exact fit.
     let fader_extra = mixer_fader_extra(height, if two_rows { 2 } else { 3 }, scale);
 
@@ -9367,109 +9358,78 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
 
     // No "Submix: X · Tab for Matrix" line under the first header any more:
     // it repeated the top bar's Submix field, and the strips use its height.
-    // The effects are one column at the right edge, as in TotalMix FX
-    // (seen in a VM, 2026-12-19): the reverb in the first row, the echo in
-    // the second. With three rows the Control Room is under them; with two
-    // the echo is at its right. The strips scroll beside the column. With
-    // no room left for two strips (nor for the rows' titles on one line),
-    // each card goes at the end of its scrolling row instead.
+    // Every row has its name and its scrollbar in a rail under the strips,
+    // and scrolls on its own, as in TotalMix FX (seen in a VM, 2026-12-19).
+    //
+    // The effects are one column at the right edge, also as there: the
+    // reverb beside the first row, the echo beside the second. With three
+    // rows the Control Room is under them; with two the echo is at its
+    // right. The strips scroll beside the column. With no room left for two
+    // strips, each card goes at the end of its scrolling row instead.
+    let two_strips = 2.0 * strip::STRIP_W * scale + theme::SPACE_MD;
     let strips_available = available_width - fx_card_room(scale);
-    let pinned = show_fx && strips_available >= 2.0 * strip::STRIP_W * scale + theme::SPACE_MD;
+    let pinned = show_fx && strips_available >= two_strips;
     let strips_available = if pinned { strips_available } else { available_width };
-    // A pinned card is as tall as the row beside it, which must then give a
-    // height of its own: an open panel or the Control Room's buttons make a
-    // row `Fill`, and two `Fill` neighbours come out endlessly tall. Hence
-    // the `Shrink` on what stands beside a card below.
     let fx_w = fx_card_width(scale);
-    let fx_column = |title: &'static str, card: FxCard| {
-        column![section_header(title, scale), card(state, fx_w, pinned, scale)]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(fx_w))
+    let reverb = || crate::fx_panel::reverb_card(state, fx_w, pinned, scale);
+    let echo = || crate::fx_panel::echo_card(state, fx_w, pinned, scale);
+    // `strips`, `width` wide, with `card` at the end of the row when it is
+    // not pinned beside it.
+    let with_card = |strips: Element<'a, Message>, width: f32, card: Element<'a, Message>| {
+        (
+            row![strips, card].spacing(side_gap).into(),
+            width + fx_card_room(scale),
+        )
     };
-    let sources: Element<'_, Message> = if two_rows {
-        let side_by_side = row![
-            column![
-                section_header("HARDWARE INPUTS", scale),
-                with_flyout(state, input_strips.into(), input_open_x, input_width, scale),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(input_width)),
-            column![
-                section_header("SOFTWARE PLAYBACK", scale),
-                with_flyout(state, pb_strips.into(), pb_open_x, pb_width, scale),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(pb_width)),
+    // What stands beside a card as tall as the row (a pinned effect, the
+    // Control Room's buttons) must give a height of its own: an open panel
+    // or another such card makes it `Fill`, and two `Fill` neighbours come
+    // out endlessly tall.
+    let beside = |content: Element<'a, Message>| {
+        container(content).width(Length::Fill).height(Length::Shrink)
+    };
+    let sources: Element<'a, Message> = if two_rows {
+        let inputs = with_flyout(state, input_strips.into(), input_open_x, input_width, scale);
+        let playbacks = with_flyout(state, pb_strips.into(), pb_open_x, pb_width, scale);
+        let (playbacks, pb_width) = if show_fx && !pinned {
+            with_card(playbacks, pb_width, reverb())
+        } else {
+            (playbacks, pb_width)
+        };
+        let (inputs_w, pb_w) = share_width(input_width, pb_width, strips_available - side_gap);
+        let mut sources = row![
+            row_rail(state, StripRow::Inputs, inputs, input_width, inputs_w, scale),
+            beside(row_rail(state, StripRow::Playbacks, playbacks, pb_width, pb_w, scale)),
         ]
         .spacing(side_gap);
         if pinned {
-            row![
-                container(responsive_row(
-                    side_by_side.into(),
-                    side_by_side_width,
-                    strips_available,
-                ))
-                .width(Length::Fill)
-                .height(Length::Shrink),
-                fx_column("REVERB", crate::fx_panel::reverb_card),
-            ]
-            .spacing(side_gap)
-            .into()
-        } else if show_fx {
-            responsive_row(
-                side_by_side
-                    .push(fx_column("REVERB", crate::fx_panel::reverb_card))
-                    .into(),
-                two_row_width(scale),
-                available_width,
-            )
-        } else {
-            responsive_row(side_by_side.into(), side_by_side_width, available_width)
+            sources = sources.push(reverb());
         }
+        sources.into()
     } else {
-        let source_row = |title: &'static str,
+        // `strips` is given the width an open route list has to fit in: all
+        // there is for the strips, or their own width when they scroll.
+        let source_row = |row: StripRow,
                           strips: Element<'a, Message>,
                           width: f32,
-                          fx_title: &'static str,
-                          card: FxCard|
+                          card: &dyn Fn() -> Element<'a, Message>|
          -> Element<'a, Message> {
             if pinned {
                 row![
-                    column![
-                        section_header(title, scale),
-                        responsive_row(strips, width, strips_available),
-                    ]
-                    .spacing(theme::SPACE_LG)
-                    .width(Length::Fill)
-                    .height(Length::Shrink),
-                    fx_column(fx_title, card),
+                    beside(row_rail(state, row, strips, width, strips_available, scale)),
+                    card(),
                 ]
                 .spacing(side_gap)
                 .into()
-            } else if show_fx {
-                responsive_row(
-                    row![
-                        column![section_header(title, scale), strips]
-                            .spacing(theme::SPACE_LG)
-                            .width(Length::Fixed(width)),
-                        fx_column(fx_title, card),
-                    ]
-                    .spacing(side_gap)
-                    .into(),
-                    width + fx_card_room(scale),
-                    available_width,
-                )
             } else {
-                column![
-                    section_header(title, scale),
-                    responsive_row(strips, width, available_width),
-                ]
-                .spacing(theme::SPACE_LG)
-                .into()
+                let (strips, width) = if show_fx {
+                    with_card(strips, width, card())
+                } else {
+                    (strips, width)
+                };
+                row_rail(state, row, strips, width, strips_available, scale)
             }
         };
-        // The strips' own width, or all there is for them: an open route
-        // list floats inside it.
         let room = |width: f32| {
             if show_fx && !pinned {
                 width
@@ -9479,85 +9439,72 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
         };
         column![
             source_row(
-                "HARDWARE INPUTS",
+                StripRow::Inputs,
                 with_flyout(state, input_strips.into(), input_open_x, room(input_width), scale),
                 input_width,
-                "REVERB",
-                crate::fx_panel::reverb_card,
+                &reverb,
             ),
             source_row(
-                "SOFTWARE PLAYBACK",
+                StripRow::Playbacks,
                 with_flyout(state, pb_strips.into(), pb_open_x, room(pb_width), scale),
                 pb_width,
-                "ECHO",
-                crate::fx_panel::echo_card,
+                &echo,
             ),
         ]
         .spacing(theme::SPACE_LG)
         .into()
     };
-    // With two rows the echo is beside the outputs: pinned at the right
-    // edge, or at the end of the row when that scrolls.
+
+    // The outputs, then the Control Room against the mixer's right edge, and
+    // with two rows the echo after it.
     let echo_beside = two_rows && show_fx;
-    let echo_in_row = echo_beside && !pinned && control_room;
-    let echo_room = if echo_in_row { fx_card_room(scale) } else { 0.0 };
-    let out_available = if two_rows { strips_available } else { available_width };
-    let outputs: Element<'_, Message> = if control_room {
+    let mut out_available = if two_rows { strips_available } else { available_width };
+    let mut out_content: Element<'a, Message> = out_strips.into();
+    let mut room_card: Option<Element<'a, Message>> = None;
+    if control_room {
         let buttons_w = CONTROL_ROOM_BUTTONS_W * scale;
         let room_width = main_width + theme::SPACE_MD + buttons_w;
-        let gap = theme::SPACE_XXL * scale;
-        let row_width = out_width + gap + room_width + echo_room;
-        // When the row fits, the outputs take the free width, so the Control
-        // Room sits against the mixer's right edge, by the sidebar, as in
-        // TotalMix FX. When it scrolls, there is no free width to take.
-        let outputs_width = if row_width <= out_available {
-            Length::Fill
-        } else {
-            Length::Fixed(out_width)
-        };
-        let mut outputs = row![
-            column![section_header("HARDWARE OUTPUTS", scale), out_strips]
-                .spacing(theme::SPACE_LG)
-                .width(outputs_width),
-            column![
-                section_header("CONTROL ROOM", scale),
-                row![
-                    main_strips,
-                    control_room_buttons(
-                        state,
-                        buttons_w,
-                        row_width <= out_available,
-                        scale,
-                    )
+        let room_pinned = out_available - room_width - side_gap >= two_strips;
+        let room = row![
+            main_strips,
+            control_room_buttons(state, buttons_w, room_pinned, scale),
+        ]
+        .spacing(theme::SPACE_MD);
+        if room_pinned {
+            out_available -= room_width + side_gap;
+            room_card = Some(
+                column![
+                    container(room).height(Length::Shrink),
+                    rail("CONTROL ROOM", theme::ACCENT, None, room_width, scale),
                 ]
-                    .spacing(theme::SPACE_MD),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(room_width)),
-        ]
-        .spacing(gap);
-        if echo_in_row {
-            outputs = outputs.push(fx_column("ECHO", crate::fx_panel::echo_card));
+                .spacing(RAIL_GAP)
+                .width(Length::Fixed(room_width))
+                .height(Length::Shrink)
+                .into(),
+            );
+        } else {
+            out_content = row![out_content, room].spacing(side_gap).into();
+            out_width += side_gap + room_width;
         }
-        responsive_row(outputs.into(), row_width, out_available)
-    } else {
-        column![
-            section_header("HARDWARE OUTPUTS", scale),
-            responsive_row(out_strips.into(), out_width, out_available),
-        ]
-        .spacing(theme::SPACE_LG)
-        .into()
-    };
-    let outputs = if echo_beside && !echo_in_row {
-        row![
-            container(outputs).width(Length::Fill).height(Length::Shrink),
-            fx_column("ECHO", crate::fx_panel::echo_card),
-        ]
-        .spacing(side_gap)
-        .into()
-    } else {
-        outputs
-    };
+    }
+    if echo_beside && !pinned {
+        (out_content, out_width) = with_card(out_content, out_width, echo());
+    }
+    let mut outputs = row![beside(row_rail(
+        state,
+        StripRow::Outputs,
+        out_content,
+        out_width,
+        out_available,
+        scale,
+    ))]
+    .spacing(side_gap);
+    if let Some(room) = room_card {
+        outputs = outputs.push(room);
+    }
+    if echo_beside && pinned {
+        outputs = outputs.push(echo());
+    }
     let body = column![sources, outputs]
         .spacing(theme::SPACE_LG)
         .width(Length::Fill);
@@ -9567,9 +9514,125 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
 
 const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
 
-/// One of `fx_panel`'s cards: the state, its width, whether it fills the
-/// row's height, and the scale.
-type FxCard = for<'a> fn(&'a TuxMix, f32, bool, f32) -> Element<'a, Message>;
+/// The Mixer's rows of strips, each scrolling on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripRow {
+    Inputs,
+    Playbacks,
+    Outputs,
+}
+
+impl StripRow {
+    /// Its `scrollable`'s id, for `Message::ScrollRow`.
+    fn id(self) -> &'static str {
+        match self {
+            StripRow::Inputs => "inputs-row",
+            StripRow::Playbacks => "playbacks-row",
+            StripRow::Outputs => "outputs-row",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            StripRow::Inputs => "HARDWARE INPUTS",
+            StripRow::Playbacks => "SOFTWARE PLAYBACK",
+            StripRow::Outputs => "HARDWARE OUTPUTS",
+        }
+    }
+
+    fn role(self) -> iced::Color {
+        match self {
+            StripRow::Inputs => theme::ROLE_INPUT,
+            StripRow::Playbacks => theme::ROLE_PLAYBACK,
+            StripRow::Outputs => theme::ROLE_OUTPUT,
+        }
+    }
+}
+
+/// The widths two rows side by side get out of `available`: their own when
+/// both fit, else at least half of it each, and to one what the other
+/// leaves.
+fn share_width(left: f32, right: f32, available: f32) -> (f32, f32) {
+    if left + right <= available {
+        return (left, available - left);
+    }
+    let half = available / 2.0;
+    let left = left.min(available - right.min(half));
+    (left, available - left)
+}
+
+/// The rail's height at scale 1, and the gap between it and its strips.
+const RAIL_H: f32 = 18.0;
+const RAIL_GAP: f32 = theme::SPACE_SM;
+/// The shortest rail, at scale 1: the longest name still fits.
+const RAIL_MIN_W: f32 = 130.0;
+
+/// The rail under a row of strips: the row's name, then its scrollbar.
+fn rail<'a>(
+    name: &'static str,
+    role: iced::Color,
+    bar: Option<Element<'a, Message>>,
+    width: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let mut content = row![
+        container(iced::widget::Space::new().width(3.0 * scale).height(10.0 * scale))
+            .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+        text(name)
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC)
+            .wrapping(iced::advanced::text::Wrapping::None),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .align_y(iced::Alignment::Center)
+    .height(Length::Fill);
+    if let Some(bar) = bar {
+        content = content.push(bar);
+    }
+    container(content)
+        .padding([0.0, theme::SPACE_MD * scale])
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(RAIL_H * scale))
+        .style(theme::row_rail)
+        .into()
+}
+
+/// A row of strips, `width` wide, over its rail. It scrolls when wider than
+/// `available`; the rail is as wide as the strips in view.
+fn row_rail<'a>(
+    state: &'a TuxMix,
+    strip_row: StripRow,
+    strips: Element<'a, Message>,
+    width: f32,
+    available: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let (strips, bar) = if width > available {
+        let strips = scrollable(strips)
+            .id(strip_row.id())
+            .width(Length::Fixed(available))
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))
+            .on_scroll(move |v| Message::RowScrolled(strip_row, v.absolute_offset().x))
+            .into();
+        let bar = crate::widgets::row_scroll::row_scroll(
+            state.row_scroll[strip_row as usize],
+            width,
+            available,
+            scale,
+            move |x| Message::ScrollRow(strip_row, x),
+        );
+        (strips, Some(bar))
+    } else {
+        (strips, None)
+    };
+    let rail_w = width.max(RAIL_MIN_W * scale).min(available);
+    column![
+        strips,
+        rail(strip_row.name(), strip_row.role(), bar, rail_w, scale),
+    ]
+    .spacing(RAIL_GAP)
+    .into()
+}
 
 /// Whether the Mixer shows the effects: on a card that can return them,
 /// unless hidden with the sidebar's FX button.
@@ -13322,6 +13385,18 @@ mod tests {
         assert_eq!(mixer_fader_extra(10_000.0, 2, 1.0), strip::FADER_H);
         // Zooming in leaves less room to grow into.
         assert!(mixer_fader_extra(1024.0, 2, 1.2) < extra);
+    }
+
+    #[test]
+    fn two_rows_side_by_side_share_the_width() {
+        use super::share_width;
+        // Both fit: the second one has the rest.
+        assert_eq!(share_width(300.0, 200.0, 600.0), (300.0, 300.0));
+        // Neither fits: half each.
+        assert_eq!(share_width(900.0, 800.0, 600.0), (300.0, 300.0));
+        // A short one keeps its width, the other has what is left.
+        assert_eq!(share_width(100.0, 800.0, 600.0), (100.0, 500.0));
+        assert_eq!(share_width(900.0, 100.0, 600.0), (500.0, 100.0));
     }
 
     #[test]
