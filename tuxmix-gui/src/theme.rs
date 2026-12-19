@@ -707,6 +707,22 @@ pub fn segment_track(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// A button that shows or hides a part of the view: the box of
+/// `toggle_button`, on in the graphite of a picked segment (`segment_cell`)
+/// rather than in white, which is for what acts on the sound.
+pub fn view_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let idle = toggle_button(false, ACCENT)(theme, status);
+        if !active || matches!(status, button::Status::Disabled) {
+            return idle;
+        }
+        button::Style {
+            border: idle.border,
+            ..segment_cell(true)(theme, status)
+        }
+    }
+}
+
 /// One cell inside a `segment_track`: the lit side is a raised graphite
 /// thumb, the other is bare text on the track that only gains a fill
 /// under the cursor: a position, not an "on" state, so it never takes the

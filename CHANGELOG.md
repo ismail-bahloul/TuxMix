@@ -11,6 +11,12 @@
   176.4/192 kHz, a stereo channel taking two. When there is no room left,
   the EQ stays off and TuxMix says why.
 
+### Changed
+- GUI: the reverb and the echo are in the Mixer, as in TotalMix FX: one
+  column at the right of the strips, by the Control Room. An FX button in
+  the sidebar, under M / S / F / dim, shows or hides it; a hidden effect
+  keeps running.
+
 ### Fixed
 - `tuxmix-usb`: the low cut's frequency was wrong above 48 kHz.
 - Direct USB backend: changing the sample rate froze the capture and the
