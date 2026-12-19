@@ -1578,7 +1578,9 @@ pub enum Message {
     /// Expands/collapses one of the 4 sidebar panels (each has its own
     /// "−"/"+" header, like the reference).
     ToggleSidebarPanel(sidebar::Panel),
-    /// A change in the FX panel.
+    /// Shows/hides the reverb and echo in the Mixer (`TuxMix::fx_shown`).
+    ToggleFx,
+    /// A change in one of the effects' cards.
     HostFx(crate::fx_panel::FxEdit),
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TuxMix::sidebar_open`'s own doc comment.
@@ -1748,8 +1750,10 @@ pub(crate) const DB_INPUT_ID: &str = "strip-db";
 
 pub struct TuxMix {
     pub device: DeviceHandle,
-    /// The reverb and echo the host computes for the card (the sidebar's
-    /// FX panel, see `fx_panel`).
+    /// Whether the Mixer shows the reverb and echo (`fx_panel`), on a card
+    /// that can return them. Only what is shown: a hidden effect still runs.
+    pub fx_shown: bool,
+    /// The reverb and echo the host computes for the card (see `fx_panel`).
     pub host_fx: tuxmix_core::host_fx::HostFx,
     /// Runs them; `None` for the simulation.
     pub fx_runner: Option<tuxmix_core::host_fx::Runner>,
@@ -2545,6 +2549,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         card_stream: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
+        fx_shown: true,
         host_fx: Default::default(),
         fx_runner: (!simulated).then(tuxmix_core::host_fx::Runner::new),
         fx_dirty: None,
@@ -2656,7 +2661,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
-        fx_open: Some(state.sidebar_panels_open.fx),
+        fx_open: Some(state.fx_shown),
     }
 }
 
@@ -2679,7 +2684,6 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
             snapshots,
             groups,
             layout,
-            fx: state.sidebar_panels_open.fx,
         };
     }
     // `two_row` is the older boolean key: a saved `true` still means two
@@ -2766,7 +2770,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         state.fx_dirty = fx.active().then(Instant::now);
     }
     if let Some(open) = prefs.fx_open {
-        state.sidebar_panels_open.fx = open;
+        state.fx_shown = open;
     }
 }
 
@@ -2926,6 +2930,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleSidebar
             | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
+            | Message::ToggleFx
             | Message::SetRowMode(_)
             | Message::ZoomIn
             | Message::ZoomOut
@@ -3686,6 +3691,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Undo
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
+            | Message::ToggleFx
             | Message::ToggleSidebar
             | Message::SidebarResize(_)
             | Message::SetRowMode(_)
@@ -4845,6 +4851,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
+        Message::ToggleFx => state.fx_shown = !state.fx_shown,
         Message::HostFx(e) => {
             crate::fx_panel::edit(&mut state.host_fx, e);
             state.fx_dirty = Some(Instant::now());
@@ -9021,7 +9028,7 @@ fn strips_row_width(state: &TuxMix, cids: &[ChannelId], scale: f32) -> f32 {
     content + cids.len().saturating_sub(1) as f32 * theme::SPACE_MD
 }
 
-fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
+fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     let height = size.height;
     let mut input_cids = shown_channels(
         state.device.inputs().len() / 2,
@@ -9050,6 +9057,11 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             + theme::SPACE_XXL * scale
             + strips_row_width(state, &pb_cids, scale)
     };
+    let show_fx = fx_column_shown(state);
+    // With the effects' column, at the right of it.
+    let two_row_width = |scale: f32| {
+        side_by_side_width(scale) + if show_fx { fx_card_room(scale) } else { 0.0 }
+    };
     // The scale follows the height (`mixer_fit_scale`), so how many rows
     // share it is decided first. TotalMix's "2 Row" (Options panel):
     // inputs and playbacks side by side, outputs underneath. Always
@@ -9065,7 +9077,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         let two_rows = match state.row_mode {
             RowMode::Two => true,
             RowMode::Three => false,
-            RowMode::Auto => side_by_side_width(scale) <= available_width,
+            RowMode::Auto => two_row_width(scale) <= available_width,
         };
         (two_rows, scale)
     } else {
@@ -9076,7 +9088,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             let two = mixer_fit_scale(height, 2)
                 // A hair under the exact fit, so float rounding cannot
                 // make the row a fraction wider than the room and scroll.
-                .min(width_fit_scale(side_by_side_width, available_width) - 0.001);
+                .min(width_fit_scale(two_row_width, available_width) - 0.001);
             if two > three {
                 (true, two)
             } else {
@@ -9355,6 +9367,25 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
 
     // No "Submix: X · Tab for Matrix" line under the first header any more:
     // it repeated the top bar's Submix field, and the strips use its height.
+    // The effects are one column at the right edge, as in TotalMix FX
+    // (seen in a VM, 2026-12-19): the reverb in the first row, the echo in
+    // the second. With three rows the Control Room is under them; with two
+    // the echo is at its right. The strips scroll beside the column. With
+    // no room left for two strips (nor for the rows' titles on one line),
+    // each card goes at the end of its scrolling row instead.
+    let strips_available = available_width - fx_card_room(scale);
+    let pinned = show_fx && strips_available >= 2.0 * strip::STRIP_W * scale + theme::SPACE_MD;
+    let strips_available = if pinned { strips_available } else { available_width };
+    // A pinned card is as tall as the row beside it, which must then give a
+    // height of its own: an open panel or the Control Room's buttons make a
+    // row `Fill`, and two `Fill` neighbours come out endlessly tall. Hence
+    // the `Shrink` on what stands beside a card below.
+    let fx_w = fx_card_width(scale);
+    let fx_column = |title: &'static str, card: FxCard| {
+        column![section_header(title, scale), card(state, fx_w, pinned, scale)]
+            .spacing(theme::SPACE_LG)
+            .width(Length::Fixed(fx_w))
+    };
     let sources: Element<'_, Message> = if two_rows {
         let side_by_side = row![
             column![
@@ -9371,83 +9402,161 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             .width(Length::Fixed(pb_width)),
         ]
         .spacing(side_gap);
-        responsive_row(side_by_side.into(), side_by_side_width, available_width)
+        if pinned {
+            row![
+                container(responsive_row(
+                    side_by_side.into(),
+                    side_by_side_width,
+                    strips_available,
+                ))
+                .width(Length::Fill)
+                .height(Length::Shrink),
+                fx_column("REVERB", crate::fx_panel::reverb_card),
+            ]
+            .spacing(side_gap)
+            .into()
+        } else if show_fx {
+            responsive_row(
+                side_by_side
+                    .push(fx_column("REVERB", crate::fx_panel::reverb_card))
+                    .into(),
+                two_row_width(scale),
+                available_width,
+            )
+        } else {
+            responsive_row(side_by_side.into(), side_by_side_width, available_width)
+        }
     } else {
+        let source_row = |title: &'static str,
+                          strips: Element<'a, Message>,
+                          width: f32,
+                          fx_title: &'static str,
+                          card: FxCard|
+         -> Element<'a, Message> {
+            if pinned {
+                row![
+                    column![
+                        section_header(title, scale),
+                        responsive_row(strips, width, strips_available),
+                    ]
+                    .spacing(theme::SPACE_LG)
+                    .width(Length::Fill)
+                    .height(Length::Shrink),
+                    fx_column(fx_title, card),
+                ]
+                .spacing(side_gap)
+                .into()
+            } else if show_fx {
+                responsive_row(
+                    row![
+                        column![section_header(title, scale), strips]
+                            .spacing(theme::SPACE_LG)
+                            .width(Length::Fixed(width)),
+                        fx_column(fx_title, card),
+                    ]
+                    .spacing(side_gap)
+                    .into(),
+                    width + fx_card_room(scale),
+                    available_width,
+                )
+            } else {
+                column![
+                    section_header(title, scale),
+                    responsive_row(strips, width, available_width),
+                ]
+                .spacing(theme::SPACE_LG)
+                .into()
+            }
+        };
+        // The strips' own width, or all there is for them: an open route
+        // list floats inside it.
+        let room = |width: f32| {
+            if show_fx && !pinned {
+                width
+            } else {
+                width.max(strips_available)
+            }
+        };
         column![
-            section_header("HARDWARE INPUTS", scale),
-            responsive_row(
-                with_flyout(
-                    state,
-                    input_strips.into(),
-                    input_open_x,
-                    input_width.max(available_width),
-                    scale,
-                ),
+            source_row(
+                "HARDWARE INPUTS",
+                with_flyout(state, input_strips.into(), input_open_x, room(input_width), scale),
                 input_width,
-                available_width,
+                "REVERB",
+                crate::fx_panel::reverb_card,
             ),
-            section_header("SOFTWARE PLAYBACK", scale),
-            responsive_row(
-                with_flyout(
-                    state,
-                    pb_strips.into(),
-                    pb_open_x,
-                    pb_width.max(available_width),
-                    scale,
-                ),
+            source_row(
+                "SOFTWARE PLAYBACK",
+                with_flyout(state, pb_strips.into(), pb_open_x, room(pb_width), scale),
                 pb_width,
-                available_width,
+                "ECHO",
+                crate::fx_panel::echo_card,
             ),
         ]
         .spacing(theme::SPACE_LG)
         .into()
     };
+    // With two rows the echo is beside the outputs: pinned at the right
+    // edge, or at the end of the row when that scrolls.
+    let echo_beside = two_rows && show_fx;
+    let echo_in_row = echo_beside && !pinned && control_room;
+    let echo_room = if echo_in_row { fx_card_room(scale) } else { 0.0 };
+    let out_available = if two_rows { strips_available } else { available_width };
     let outputs: Element<'_, Message> = if control_room {
         let buttons_w = CONTROL_ROOM_BUTTONS_W * scale;
         let room_width = main_width + theme::SPACE_MD + buttons_w;
         let gap = theme::SPACE_XXL * scale;
-        let row_width = out_width + gap + room_width;
+        let row_width = out_width + gap + room_width + echo_room;
         // When the row fits, the outputs take the free width, so the Control
         // Room sits against the mixer's right edge, by the sidebar, as in
         // TotalMix FX. When it scrolls, there is no free width to take.
-        let outputs_width = if row_width <= available_width {
+        let outputs_width = if row_width <= out_available {
             Length::Fill
         } else {
             Length::Fixed(out_width)
         };
-        responsive_row(
-            row![
-                column![section_header("HARDWARE OUTPUTS", scale), out_strips]
-                    .spacing(theme::SPACE_LG)
-                    .width(outputs_width),
-                column![
-                    section_header("CONTROL ROOM", scale),
-                    row![
-                        main_strips,
-                        control_room_buttons(
-                            state,
-                            buttons_w,
-                            row_width <= available_width,
-                            scale,
-                        )
-                    ]
-                        .spacing(theme::SPACE_MD),
-                ]
+        let mut outputs = row![
+            column![section_header("HARDWARE OUTPUTS", scale), out_strips]
                 .spacing(theme::SPACE_LG)
-                .width(Length::Fixed(room_width)),
+                .width(outputs_width),
+            column![
+                section_header("CONTROL ROOM", scale),
+                row![
+                    main_strips,
+                    control_room_buttons(
+                        state,
+                        buttons_w,
+                        row_width <= out_available,
+                        scale,
+                    )
+                ]
+                    .spacing(theme::SPACE_MD),
             ]
-            .spacing(gap)
-            .into(),
-            row_width,
-            available_width,
-        )
+            .spacing(theme::SPACE_LG)
+            .width(Length::Fixed(room_width)),
+        ]
+        .spacing(gap);
+        if echo_in_row {
+            outputs = outputs.push(fx_column("ECHO", crate::fx_panel::echo_card));
+        }
+        responsive_row(outputs.into(), row_width, out_available)
     } else {
         column![
             section_header("HARDWARE OUTPUTS", scale),
-            responsive_row(out_strips.into(), out_width, available_width),
+            responsive_row(out_strips.into(), out_width, out_available),
         ]
         .spacing(theme::SPACE_LG)
         .into()
+    };
+    let outputs = if echo_beside && !echo_in_row {
+        row![
+            container(outputs).width(Length::Fill).height(Length::Shrink),
+            fx_column("ECHO", crate::fx_panel::echo_card),
+        ]
+        .spacing(side_gap)
+        .into()
+    } else {
+        outputs
     };
     let body = column![sources, outputs]
         .spacing(theme::SPACE_LG)
@@ -9457,6 +9566,27 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
 }
 
 const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
+
+/// One of `fx_panel`'s cards: the state, its width, whether it fills the
+/// row's height, and the scale.
+type FxCard = for<'a> fn(&'a TuxMix, f32, bool, f32) -> Element<'a, Message>;
+
+/// Whether the Mixer shows the effects: on a card that can return them,
+/// unless hidden with the sidebar's FX button.
+fn fx_column_shown(state: &TuxMix) -> bool {
+    state.device.has_host_fx() && state.fx_shown
+}
+
+/// An effect's card is as wide as the Control Room under it: the Main strip
+/// and its buttons.
+fn fx_card_width(scale: f32) -> f32 {
+    (strip::STRIP_W + CONTROL_ROOM_BUTTONS_W) * scale + theme::SPACE_MD
+}
+
+/// The width a card takes from the strips: its own and the gap before it.
+fn fx_card_room(scale: f32) -> f32 {
+    fx_card_width(scale) + theme::SPACE_XXL * scale
+}
 
 /// The buttons beside Main: assign, Dim, Recall, Mono, Mute FX, then Store.
 /// Mute FX turns the Main's FX return off and back, as TotalMix FX 2.10
@@ -12150,6 +12280,20 @@ mod tests {
         state.fx_dirty = Some(Instant::now() - crate::fx_panel::APPLY_AFTER);
         crate::fx_panel::tick(&mut state);
         assert!(state.fx_dirty.is_none());
+    }
+
+    #[test]
+    fn the_fx_button_hides_the_effects_and_is_remembered() {
+        let mut state = new(true, None, None);
+        assert!(super::fx_column_shown(&state));
+        let _ = update(&mut state, Message::HostFx(crate::fx_panel::FxEdit::ReverbOn(true)));
+        let _ = update(&mut state, Message::ToggleFx);
+        assert!(!super::fx_column_shown(&state));
+        assert!(state.host_fx.reverb.enabled, "a hidden effect still runs");
+        assert!(super::changes_prefs(&Message::ToggleFx));
+        let mut again = new(true, None, None);
+        apply_prefs(&mut again, prefs_of(&state));
+        assert!(!again.fx_shown);
     }
 
     #[test]

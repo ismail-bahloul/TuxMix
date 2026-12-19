@@ -89,7 +89,6 @@ pub enum Panel {
     Snapshots,
     Groups,
     Layout,
-    Fx,
 }
 
 /// Which of a group's three independent links (`GroupLinkToggle`
@@ -126,7 +125,6 @@ pub struct PanelsOpen {
     pub snapshots: bool,
     pub groups: bool,
     pub layout: bool,
-    pub fx: bool,
 }
 
 impl Default for PanelsOpen {
@@ -136,7 +134,6 @@ impl Default for PanelsOpen {
             snapshots: true,
             groups: true,
             layout: true,
-            fx: true,
         }
     }
 }
@@ -148,7 +145,6 @@ impl PanelsOpen {
             Panel::Snapshots => &mut self.snapshots,
             Panel::Groups => &mut self.groups,
             Panel::Layout => &mut self.layout,
-            Panel::Fx => &mut self.fx,
         };
         *slot = !*slot;
     }
@@ -313,7 +309,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         device_chip(state, scale),
         undo_redo_row(state, scale),
         msf_row(state, scale),
-        fx_panel(state, scale),
+        fx_row(state, scale),
         panel(options_panel(state, scale), scale),
         panel(snapshots_panel(state, scale), scale),
         panel(groups_panel(state, scale), scale),
@@ -637,8 +633,30 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     r.into()
 }
 
-/// A short tooltip under a sidebar control, in the same chip as the panel
-/// toggle's.
+/// TotalMix's FX button: shows or hides the reverb and the echo in the
+/// Mixer (`TuxMix::fx_shown`). Only for a card that can return them, and
+/// pressable only where the Mixer is in view. Graphite rather than white
+/// when on: it says what is shown, not that an effect runs.
+fn fx_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    if !state.device.has_host_fx() {
+        return iced::widget::Space::new().height(0.0).into();
+    }
+    let in_mixer = state.view == crate::app::View::Mixer;
+    hint(
+        button(text("FX").size(theme::TEXT_SM * scale).width(Length::Fill).center())
+            .padding(theme::SPACE_SM * scale)
+            .width(Length::Fill)
+            .style(theme::view_toggle(state.fx_shown))
+            .on_press_maybe(in_mixer.then_some(Message::ToggleFx)),
+        match (in_mixer, state.fx_shown) {
+            (false, _) => "Reverb and echo: in the Mixer",
+            (true, true) => "Hide the reverb and echo",
+            (true, false) => "Show the reverb and echo",
+        },
+        scale,
+    )
+}
+
 /// The device's settings sign (`widgets::sliders_icon`), on the card and
 /// on the folded rail; its knobs move while the device popover is open.
 fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
@@ -655,6 +673,8 @@ fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
     .into()
 }
 
+/// A short tooltip under a sidebar control, in the same chip as the panel
+/// toggle's.
 fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
     label: impl iced::widget::text::IntoFragment<'a>,
@@ -1203,31 +1223,6 @@ const LAYOUT_COUNT: u8 = 6;
 /// persisted to disk per slot (see `layouts.rs`, mirroring `scenes.rs`'s
 /// own file-per-slot pattern). TotalMix's "all/submix" scope row is not
 /// here: a layout is not scoped per submix in this app's model.
-/// TotalMix FX's reverb and echo (see `fx_panel`), for a card that can
-/// return them; nothing otherwise.
-fn fx_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
-    if !state.device.has_host_fx() {
-        return iced::widget::Space::new().height(0.0).into();
-    }
-    let header = panel_header(
-        "fx",
-        state.sidebar_panels_open.fx,
-        Message::ToggleSidebarPanel(Panel::Fx),
-        scale,
-    );
-    let content: Element<'_, Message> = if state.sidebar_panels_open.fx {
-        column![
-            header,
-            container(crate::fx_panel::body(state, scale)).padding(indent(CONTENT_INDENT * scale))
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .into()
-    } else {
-        header
-    };
-    panel(content, scale)
-}
-
 fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "mixer layout",
