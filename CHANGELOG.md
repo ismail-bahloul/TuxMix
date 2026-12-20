@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.23 (2026-12-20)
 
 ### Added
 - EQ and low cut on every channel of the Babyface Pro: AS 1/2, the ADAT
   inputs and all the outputs, on top of AN 1-4. A linked pair shares one
-  EQ. Needs a kernel driver newer than 0.2.10; with an older one, AN 1-4
-  stay the only channels with an EQ.
+  EQ. Needs kernel driver 0.2.11; with an older one, AN 1-4 stay the only
+  channels with an EQ. The sound of the AS 1/2 and ADAT input EQs is not
+  checked yet: that takes an optical source.
 - The unit runs 21 mono EQs at 44.1/48 kHz, 10 at 88.2/96 kHz and 5 at
   176.4/192 kHz, a stereo channel taking two. When there is no room left,
   the EQ stays off and TuxMix says why.
