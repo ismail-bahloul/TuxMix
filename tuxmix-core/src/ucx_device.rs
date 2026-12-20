@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::channel::{ChannelId, EqBandType, InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{ChannelId, InputChannel, OutputChannel, PlaybackChannel};
 use crate::device::{balance_gains, balance_join, DeviceSettings, RmeDevice, RmsLevels};
 use crate::latter::{self, meters::Bank, meters::Packet};
 use crate::profile::DeviceProfile;
@@ -669,13 +669,7 @@ impl RmeDevice for FirefaceUcx {
         set_width_of(channel: ChannelId, width: f32);
         set_width(width: f32);
         set_ref_level(idx: usize, raw: u16);
-        set_eq_enabled(idx: usize, on: bool);
-        set_eq_band_type(idx: usize, band: usize, band_type: EqBandType);
-        set_eq_band_freq(idx: usize, band: usize, freq_hz: u16);
-        set_eq_band_q(idx: usize, band: usize, q: f32);
-        set_eq_band_gain(idx: usize, band: usize, gain_db: f32);
-        set_eq_low_cut_freq(idx: usize, freq_hz: u16);
-        set_eq_low_cut_slope(idx: usize, slope_db_oct: u8);
+        set_eq(channel: ChannelId, param: crate::channel::EqParam);
         set_sensitivity(idx: usize, sensitivity: Sensitivity);
         set_clock_source(source: &str);
         apply_scene(scene: &Scene);

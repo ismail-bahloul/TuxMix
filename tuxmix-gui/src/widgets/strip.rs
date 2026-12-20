@@ -123,7 +123,7 @@ pub(crate) const EQ_FLYOUT_W: f32 = 248.0;
 /// own vertical flow so it doesn't grow/shrink the whole card; Gain stays
 /// inline instead — see `app.rs::settings_popover`'s doc comment for why),
 /// the route trigger opens `Route` (which output bus), the EQ trigger
-/// (analog inputs only) opens `Eq` (3-band + low-cut, see
+/// opens `Eq` (3-band + low-cut, see
 /// `app.rs::eq_popover`), and the "T" trigger (every hardware input, see
 /// `StripParams::has_trim`) opens `Trim` (see `app.rs::trim_popover`).
 /// All render as the same kind of animated panel sliding out over the
@@ -239,8 +239,8 @@ pub struct StripParams<'a> {
     pub has_sensitivity: bool,
     /// `true` = +4dBu, `false` = -10dBV.
     pub sensitivity_plus4: bool,
-    /// Whether this input has an EQ strip at all (the 4 analog inputs
-    /// only — see `InputChannel::eq`).
+    /// Whether this channel has an EQ strip at all (inputs and outputs,
+    /// see `InputChannel::eq`).
     pub has_eq: bool,
     /// Whether the EQ is currently engaged — lights up the trigger button
     /// even when its flyout isn't open, like the 48V/PAD toggles.
@@ -252,9 +252,8 @@ pub struct StripParams<'a> {
     pub has_trim: bool,
     /// Current trim value in dB (-65..+6) — see `InputChannel::trim`.
     pub trim: f32,
-    /// Whether this input has a Phase Ø invert switch — the 4 analog
-    /// inputs only (`InputChannel::eq.is_some()` already means exactly
-    /// that set, reused rather than a parallel gate that could drift).
+    /// Whether this input has a Phase Ø invert switch, see
+    /// `DeviceProfile::input_has_phase`.
     pub has_phase: bool,
     pub phase: bool,
     /// Output-only: `OutputChannel::loopback`.

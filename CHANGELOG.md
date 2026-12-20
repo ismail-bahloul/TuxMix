@@ -9,6 +9,90 @@
   and clock. It writes nothing to the unit. Playback routing set before
   the driver was loaded is unknown and shows as off. Never run on a unit:
   if you own one, please tell us what it shows. `--backend ucx` forces it.
+- Core: MIDI SysEx support for class-compliant Fireface interfaces.
+  The cc-probe example listens by default. Use --request to ask for levels
+  and, on a UCX II, a register dump.
+- Experimental Fireface UCX II support in class-compliant mode. Select it
+  with --backend cc. The mixer can read channel settings and meters and
+  write routing, but cannot read existing crosspoints. They start off in
+  the display. A UCX II owner confirmed gain and volume readings and a
+  volume change on ADAT 7/8. Other writes still need hardware testing.
+
+## 0.3.25 (2026-12-20)
+
+### Added
+- OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
+  ways. A change made over OSC can now be undone, in the app too.
+- OSC, RME dialect: strip names, EQ and low cut, both ways. Band types are
+  bell and shelf, as in TotalMix FX; a band that is off shows as a flat bell.
+- OSC, RME dialect: recall a snapshot, store into the active one, and see
+  which one is active and whether the mix has changed since.
+  `/device/uid` is no longer sent: the oscmix web mixer took TuxMix for
+  oscmix because of it, and kept snapshots of its own.
+- OSC, RME dialect: reverb and echo, FX sends and returns, and Mute FX, both
+  ways. TotalMix FX has reverb types and settings that TuxMix does not:
+  those do nothing.
+
+### Changed
+- GUI: at a scale you picked, the Mixer's vertical scrollbar looks like the
+  ones under the rows and stops above the fit button, as in TotalMix FX.
+  The button no longer covers the strips.
+
+### Fixed
+- GUI: a reverb or echo knob no longer adds empty undo steps. Turning one
+  pushed the mix changes made before out of the undo history.
+- Kernel driver: an input or output pair split into two mono strips stays
+  split when TuxMix restarts or the card is replugged. It came back as a
+  stereo pair (AN 3/4 for example).
+- Kernel driver: undo, redo and snapshots put back a playback pair's
+  stereo or mono state. It flipped back right after.
+- OSC, RME dialect: a linked input pair sent the pan of its left channel
+  instead of the pair's, and the right submix of a split output pair was
+  never sent.
+- OSC: a snapshot recalled in the app, or a reset mix, is sent to the
+  clients. They kept showing the levels from before.
+- GUI: a stereo strip you renamed shows that name as it is in the Channel
+  Layout, the menus and the messages. It had the right channel's number
+  added ("Vocals/2").
+
+## 0.3.24 (2026-12-20)
+
+### Changed
+- GUI: the reverb and the echo are in the Mixer, as in TotalMix FX: one
+  column at the right of the strips, by the Control Room. An FX button in
+  the sidebar, under M / S / F / dim, shows or hides it; a hidden effect
+  keeps running.
+- GUI: each row of the Mixer has a rail under it, as in TotalMix FX, with
+  the row's name and its scrollbar. Every row scrolls on its own, the
+  inputs and the playbacks too when they share a row, while the effects
+  and the Control Room stay in place at the right.
+
+### Fixed
+- Kernel driver: a replug no longer loses the mix. The card came back with
+  the levels of the last shutdown, and what was changed since (faders, EQ,
+  routing) was lost. While TuxMix runs, in the window or in the tray, it
+  now puts every setting back as it was. 48 V is the exception: it is never
+  switched on by itself, TuxMix says so when it was on (that part is not
+  tried on a card yet).
+
+## 0.3.23 (2026-12-20)
+
+### Added
+- EQ and low cut on every channel of the Babyface Pro: AS 1/2, the ADAT
+  inputs and all the outputs, on top of AN 1-4. A linked pair shares one
+  EQ. Needs kernel driver 0.2.11; with an older one, AN 1-4 stay the only
+  channels with an EQ. The sound of the AS 1/2 and ADAT input EQs is not
+  checked yet: that takes an optical source.
+- The unit runs 21 mono EQs at 44.1/48 kHz, 10 at 88.2/96 kHz and 5 at
+  176.4/192 kHz, a stereo channel taking two. When there is no room left,
+  the EQ stays off and TuxMix says why.
+
+### Fixed
+- `tuxmix-usb`: the low cut's frequency was wrong above 48 kHz.
+- Direct USB backend: changing the sample rate froze the capture and the
+  meters that come from it, the unit sent the same 256 frames again and
+  again. A new audio session now starts at the new rate.
+- ALSA plugin: setting the sample rate could block for many seconds.
 
 ## 0.3.22 (2026-12-16)
 

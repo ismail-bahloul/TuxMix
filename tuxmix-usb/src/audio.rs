@@ -57,14 +57,14 @@ pub struct BabyfaceAudio {
     capture_wake: Arc<EventFd>,
     /// Device frame bytes at the active rate (56/40/32).
     frame_bytes: usize,
+    /// The active rate, kept here so that reading it does not wait for
+    /// the pump thread.
+    sample_rate: u32,
 }
 
 impl Drop for BabyfaceAudio {
     fn drop(&mut self) {
-        if let Some(p) = self.pump.take() {
-            p.stop.store(true, Ordering::Release);
-            let _ = p.thread.join();
-        }
+        self.stop_pump();
     }
 }
 
@@ -77,6 +77,7 @@ impl BabyfaceAudio {
     /// Open the device (no streaming yet).
     pub fn open() -> Result<Self, Error> {
         let dev = Arc::new(Mutex::new(BabyfaceUsb::open()?));
+        let sample_rate = dev.lock().unwrap().sample_rate();
         let frame_bytes = rate_to_alt(48_000).unwrap().frame_bytes;
         let cap = RING_MILLIS * 48_000 / 1000;
         let wake = Arc::new(EventFd::new()?);
@@ -91,6 +92,7 @@ impl BabyfaceAudio {
             capture,
             capture_wake: wake,
             frame_bytes,
+            sample_rate,
         })
     }
 
@@ -105,6 +107,14 @@ impl BabyfaceAudio {
             .lock()
             .unwrap()
             .start_streaming_audio(self.playback.clone(), self.capture.clone())?;
+        self.start_pump();
+        Ok(())
+    }
+
+    /// Start the thread that keeps the transfers moving. It holds the
+    /// device nearly all the time: stop it before using `dev`, waiting for
+    /// the lock can take many seconds.
+    fn start_pump(&mut self) {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let dev = self.dev.clone();
@@ -120,21 +130,27 @@ impl BabyfaceAudio {
             }
         });
         self.pump = Some(Pump { thread, stop });
-        Ok(())
+    }
+
+    /// Stop the pump thread. Whether it was running.
+    fn stop_pump(&mut self) -> bool {
+        let Some(p) = self.pump.take() else {
+            return false;
+        };
+        p.stop.store(true, Ordering::Release);
+        let _ = p.thread.join();
+        true
     }
 
     /// Stop the pump thread + streaming + release the interface.
     pub fn stop(&mut self) -> Result<(), Error> {
-        if let Some(p) = self.pump.take() {
-            p.stop.store(true, Ordering::Release);
-            let _ = p.thread.join();
-        }
+        self.stop_pump();
         self.dev.lock().unwrap().stop_streaming()
     }
 
     /// The active sample rate in Hz.
     pub fn sample_rate(&self) -> u32 {
-        self.dev.lock().unwrap().sample_rate()
+        self.sample_rate
     }
 
     /// Change the sample rate: recreate the rings (the frame layout
@@ -155,10 +171,15 @@ impl BabyfaceAudio {
             cap,
             Some(self.capture_wake.clone()),
         ));
+        let running = self.stop_pump();
         self.dev
             .lock()
             .unwrap()
             .set_sample_rate_audio(rate, playback.clone(), capture.clone())?;
+        if running {
+            self.start_pump();
+        }
+        self.sample_rate = rate;
         self.playback = playback;
         self.capture = capture;
         self.frame_bytes = ra.frame_bytes;

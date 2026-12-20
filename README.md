@@ -10,7 +10,7 @@
 
 <br>
 
-<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback and hardware outputs">
+<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback, hardware outputs, reverb, echo and Control Room">
 
 </div>
 
@@ -24,6 +24,7 @@ validated on real hardware.
 > see [Contributing](CONTRIBUTING.md) to help bring yours. The Fireface UCX
 > can be shown, read-only, with the driver [below](#other-rme-units-on-linux):
 > experimental, waiting for an owner to try it.
+> The Fireface UCX II is experimental in class-compliant mode (`--backend cc`).
 
 - **Three views**: Quick, Mixer and Matrix
 - **The whole DSP mixer**: preamp, trim, EQ, width, loopback, mute/solo groups
@@ -40,9 +41,12 @@ paru -S tuxmix        # Arch, CachyOS: built from source
 ```
 
 Debian, Ubuntu, Fedora: the `.deb` and `.rpm` attached to each
-[release](https://github.com/ismail-bahloul/TuxMix/releases). Elsewhere:
-`cargo build --release`, see the [guide](docs/guide.md#building-from-source).
-Try it without hardware: `tuxmix --mock`.
+[release](https://github.com/ismail-bahloul/TuxMix/releases). NixOS:
+[babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix), a community
+package of TuxMix and the kernel driver, maintained outside this repository.
+Elsewhere: `cargo build --release`, see the
+[guide](docs/guide.md#building-from-source). Try it without hardware:
+`tuxmix --mock`.
 
 ## Learn more
 

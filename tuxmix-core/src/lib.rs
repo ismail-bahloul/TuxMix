@@ -21,6 +21,8 @@ pub mod babyface;
 pub mod babyface_meters;
 #[cfg(feature = "alsa")]
 pub(crate) mod capture_meter;
+pub mod cc_device;
+pub mod cc_sysex;
 pub mod channel;
 pub(crate) mod curves;
 pub mod cpu_awake;
@@ -37,6 +39,8 @@ pub mod profile;
 pub mod profiles;
 pub mod pw_clock;
 pub mod pw_meter;
+#[cfg(feature = "alsa")]
+pub mod replug;
 pub mod scene;
 pub mod ucx_device;
 pub mod ucx_hwdep;

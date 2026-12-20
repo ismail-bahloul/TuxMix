@@ -17,7 +17,7 @@ use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 use crate::profile::DeviceProfile;
-use crate::profiles::babyface_pro::PROFILE;
+use crate::profiles::babyface_pro::{self, PROFILE};
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -141,7 +141,7 @@ impl MockBabyfacePro {
             widths: Default::default(),
             inputs,
             playbacks,
-            outputs: profile.build_outputs(),
+            outputs: profile.build_simulated_outputs(),
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
                 // Mocked from the real Babyface Pro FS's own enum items
@@ -870,113 +870,32 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
-    // ── Hardware DSP EQ (mocked: only the 4 analog inputs, same gate
-    // as `babyface.rs`'s `eq_strip_name`) ────────────────────────────
+    // ── Hardware DSP EQ ─────────────────────────────────────────────
 
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
+        let channels = self.eq_channels(channel);
+        let mut eq = self
+            .eq(channels[0])
+            .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
+        let was_on = eq.enabled;
+        eq.set(param)?;
+        if eq.enabled && !was_on && self.profile.id == "babyface_pro" {
+            let others = (0..self.inputs.len())
+                .map(ChannelId::Input)
+                .chain((0..self.outputs.len()).map(ChannelId::Output))
+                .filter(|c| !channels.contains(c) && self.eq(*c).is_some_and(|e| e.enabled))
+                .count();
+            if others + channels.len() > babyface_pro::eq_slots(self.settings.sample_rate) {
+                return Err(Error::EqNoRoom);
+            }
         }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).enabled = on;
-        Ok(())
-    }
-
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: EqBandType,
-    ) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
+        for c in channels {
+            match c {
+                ChannelId::Input(i) => self.inputs[i].eq = Some(eq),
+                ChannelId::Output(i) => self.outputs[i].eq = Some(eq),
+                ChannelId::Playback(_) => {}
+            }
         }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].band_type = band_type;
-        Ok(())
-    }
-
-    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = q.clamp(0.05, 10.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = gain_db.clamp(-24.0, 24.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq
-            .get_or_insert_with(InputEq::default)
-            .low_cut_slope_db_oct = slope_db_oct;
         Ok(())
     }
 
@@ -1437,6 +1356,57 @@ mod tests {
     }
 
     #[test]
+    fn test_restored_links_survive_a_restart_and_move_no_level() {
+        let mut before = MockBabyfacePro::open().unwrap();
+        before.set_input_pair_linked(1, false).unwrap();
+        before.set_output_linked(2, false).unwrap();
+        // Through the file, as the two runs do.
+        let json = before.capture_scene().to_json().unwrap();
+        let saved = Scene::from_json(&json).unwrap();
+
+        let mut dev = MockBabyfacePro::open().unwrap();
+        for i in [2, 3] {
+            dev.set_pan(ChannelId::Input(i), 0, 0).unwrap();
+        }
+        let levels = |d: &MockBabyfacePro| -> Vec<_> {
+            let ins = d.inputs().iter();
+            ins.map(|c| (c.volumes.clone(), c.pans.clone())).collect()
+        };
+        let card = levels(&dev);
+        crate::device::restore_links(&mut dev, &saved.settings);
+        assert!(!dev.input_pair_linked(0), "microphones stay split");
+        assert!(!dev.input_pair_linked(1));
+        assert!(dev.input_pair_linked(2));
+        assert!(!dev.output_linked(2));
+        assert!(dev.output_linked(0));
+        assert_eq!(levels(&dev), card);
+
+        // A linked pair comes back linked, and is not panned either.
+        let mut saved = saved.settings;
+        saved.input_pair_link = vec![true, true];
+        crate::device::restore_links(&mut dev, &saved);
+        assert!(dev.input_pair_linked(0) && dev.input_pair_linked(1));
+        assert_eq!(levels(&dev), card);
+    }
+
+    #[test]
+    fn test_a_restored_split_gives_a_stereo_input_its_two_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        dev.set_stereo_input_balance(true);
+        let (pair, out) = (5, 0);
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        dev.set_input_pair_pan(pair, out, -50).unwrap();
+        let mut saved = dev.settings().clone();
+        saved.input_pair_link = vec![true, true, true, true, true, false];
+        crate::device::restore_links(&mut dev, &saved);
+        let side = |i: usize| {
+            let c = &dev.inputs()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!((side(0), side(1)), ((0.5, 0), (0.25, 0)));
+    }
+
+    #[test]
     fn test_linked_input_pair_phantom_pad_and_gain_move_both_channels() {
         // Previously missing: set_phantom/set_pad/set_gain had no
         // pair-aware wrapper at all (unlike volume/mute/solo above),
@@ -1589,30 +1559,72 @@ mod tests {
     }
 
     #[test]
-    fn test_eq_only_on_first_four_inputs() {
+    fn every_input_and_output_has_an_eq_and_a_linked_pair_shares_it() {
+        use ChannelId::{Input, Output, Playback};
         let mut dev = MockBabyfacePro::open().unwrap();
-        dev.set_eq_enabled(3, true).unwrap();
-        assert!(dev.inputs()[3].eq.unwrap().enabled);
-
-        let err = dev.set_eq_enabled(4, true).unwrap_err();
+        dev.set_eq(Input(3), EqParam::Enabled(true)).unwrap();
+        assert!(dev.eq(Input(3)).unwrap().enabled);
+        // AS1/2 and the outputs are stereo strips until they are unlinked.
+        dev.set_eq(Input(4), EqParam::BandGain(0, 3.0)).unwrap();
+        assert_eq!(dev.eq(Input(4)), dev.eq(Input(5)));
+        assert_eq!(dev.eq(Input(5)).unwrap().bands[0].gain_db, 3.0);
+        dev.set_output_linked(1, false).unwrap();
+        dev.set_eq(Output(3), EqParam::LowCutFreq(80)).unwrap();
+        assert_eq!(dev.eq(Output(3)).unwrap().low_cut_freq_hz, 80);
+        assert_ne!(dev.eq(Output(2)), dev.eq(Output(3)));
+        let err = dev.set_eq(Playback(0), EqParam::Enabled(true)).unwrap_err();
         assert!(matches!(err, Error::InvalidChannel(_)));
+    }
+
+    /// What TotalMix FX does at 48 kHz: 21 mono EQs, a stereo pair gets two
+    /// or none.
+    #[test]
+    fn one_eq_too_many_is_refused_and_stays_off() {
+        use ChannelId::{Input, Output};
+        let mut dev = MockBabyfacePro::open().unwrap();
+        for i in 0..12 {
+            dev.set_eq(Input(i), EqParam::Enabled(true)).unwrap();
+        }
+        for i in (0..8).step_by(2) {
+            dev.set_eq(Output(i), EqParam::Enabled(true)).unwrap();
+        }
+        let on = EqParam::Enabled(true);
+        let err = dev.set_eq(Output(8), on).unwrap_err();
+        assert!(matches!(err, Error::EqNoRoom));
+        assert_eq!(
+            err.to_string(),
+            "No room for this EQ: the unit runs 21 mono EQs up to 48 kHz, 10 up to 96 kHz, \
+             5 above, and a stereo channel takes two. Switch another one off first."
+        );
+        assert!(!dev.eq(Output(8)).unwrap().enabled);
+        // Its curve can still be set, and one mono EQ still fits.
+        dev.set_eq(Output(8), EqParam::BandGain(1, 2.0)).unwrap();
+        dev.set_output_linked(4, false).unwrap();
+        dev.set_eq(Output(8), on).unwrap();
+        assert!(dev.set_eq(Output(9), on).is_err());
+        dev.set_eq(Input(0), EqParam::Enabled(false)).unwrap();
+        dev.set_eq(Output(9), on).unwrap();
     }
 
     #[test]
     fn test_eq_band_params_clamp_and_persist() {
         let mut dev = MockBabyfacePro::open().unwrap();
-        dev.set_eq_band_type(0, 1, EqBandType::Bell).unwrap();
-        dev.set_eq_band_freq(0, 1, 30_000).unwrap(); // clamps to 20_000
-        dev.set_eq_band_q(0, 1, 50.0).unwrap(); // clamps to 10.0
-        dev.set_eq_band_gain(0, 1, 100.0).unwrap(); // clamps to 24.0
-
-        let band = dev.inputs()[0].eq.unwrap().bands[1];
+        let ch = ChannelId::Input(0);
+        for p in [
+            EqParam::BandType(1, EqBandType::Bell),
+            EqParam::BandFreq(1, 30_000),
+            EqParam::BandQ(1, 50.0),
+            EqParam::BandGain(1, 100.0),
+        ] {
+            dev.set_eq(ch, p).unwrap();
+        }
+        let band = dev.eq(ch).unwrap().bands[1];
         assert_eq!(band.band_type, EqBandType::Bell);
         assert_eq!(band.freq_hz, 20_000);
         assert!((band.q - 10.0).abs() < 1e-6);
         assert!((band.gain_db - 24.0).abs() < 1e-6);
 
-        assert!(dev.set_eq_band_type(0, 3, EqBandType::Bell).is_err());
+        assert!(dev.set_eq(ch, EqParam::BandType(3, EqBandType::Bell)).is_err());
     }
 
     #[test]

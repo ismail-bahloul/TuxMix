@@ -12,7 +12,11 @@ use iced::{window, Color, Element, Length, Subscription, Task};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use tuxmix_core::channel::EqBandType;
+use tuxmix_core::channel::{EqBandType, EqParam};
+#[cfg(feature = "alsa")]
+use tuxmix_core::cc_device::FirefaceCc;
+#[cfg(feature = "alsa")]
+use tuxmix_core::cc_sysex::AlsaMidi;
 #[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::{
@@ -23,6 +27,7 @@ use tuxmix_core::{
 use crate::about;
 use crate::matrix;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
+use tuxmix_remote::mixer::Command as RemoteCommand;
 use crate::scenes::{load_scene_file, save_scene_file};
 use crate::sidebar::{self, Group};
 use crate::theme;
@@ -738,6 +743,10 @@ pub enum DeviceHandle {
     Usb(BabyfaceProUsb),
     /// A Fireface UCX through its own kernel driver: shown, not driven.
     Ucx(FirefaceUcx),
+    /// A Fireface UCX II in class-compliant mode, over its MIDI port.
+    /// Experimental: never run against a unit.
+    #[cfg(feature = "alsa")]
+    Cc(FirefaceCc<AlsaMidi>),
 }
 
 impl DeviceHandle {
@@ -786,6 +795,8 @@ macro_rules! delegate {
         DeviceHandle::Ucx(d) => d.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method($($arg),*),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method($($arg),*),
     } };
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
@@ -793,6 +804,8 @@ macro_rules! delegate {
         DeviceHandle::Ucx(d) => d.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method(),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method(),
     } };
 }
 
@@ -1024,45 +1037,8 @@ impl RmeDevice for DeviceHandle {
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_ref_level(idx, raw))
     }
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_enabled(idx, on))
-    }
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: tuxmix_core::channel::EqBandType,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_type(idx, band, band_type))
-    }
-    fn set_eq_band_freq(
-        &mut self,
-        idx: usize,
-        band: usize,
-        freq_hz: u16,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_freq(idx, band, freq_hz))
-    }
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_q(idx, band, q))
-    }
-    fn set_eq_band_gain(
-        &mut self,
-        idx: usize,
-        band: usize,
-        gain_db: f32,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_gain(idx, band, gain_db))
-    }
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_freq(idx, freq_hz))
-    }
-    fn set_eq_low_cut_slope(
-        &mut self,
-        idx: usize,
-        slope_db_oct: u8,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_slope(idx, slope_db_oct))
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_eq(channel, param))
     }
     fn capture_scene(&self) -> Scene {
         delegate!(self, capture_scene)
@@ -1167,9 +1143,52 @@ impl DeviceHandle {
                 }
             }
         }
+        // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
+        // after the Babyface Pro paths so it never changes what they open.
+        #[cfg(feature = "alsa")]
+        if backend.is_none() || backend == Some("cc") {
+            match FirefaceCc::open_unit() {
+                Ok(d) => {
+                    log::info!("Device backend: MIDI SysEx (class-compliant, experimental)");
+                    return Ok(DeviceHandle::Cc(d));
+                }
+                Err(e) if backend == Some("cc") => {
+                    log::warn!("--backend cc requested but the MIDI open failed: {e:?}");
+                    return Err(None);
+                }
+                Err(_) => {}
+            }
+        }
         // Nothing opened: an RME unit TuxMix cannot drive may still be on
         // the bus, and saying so beats the plug-it-in checklist.
         Err(hint.or_else(tuxmix_core::usb_ids::unsupported_hint))
+    }
+    /// Hands the mix of `old`, the card before it was unplugged, to this
+    /// one. Over the kernel driver only: the USB backend gets its mix back
+    /// from the auto-saved scene.
+    fn resume_from(&mut self, old: &mut Self) {
+        #[cfg(feature = "alsa")]
+        if let (DeviceHandle::Real(new), DeviceHandle::Real(old)) = (self, old) {
+            new.resume_from(old);
+        }
+        #[cfg(not(feature = "alsa"))]
+        let _ = old;
+    }
+    /// Whether the mix of a replugged card is not back on it yet.
+    fn restoring(&self) -> bool {
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Real(d) = self {
+            return d.restoring();
+        }
+        false
+    }
+    /// What the user should know about the mix just put back, if anything.
+    fn replug_notice(&mut self) -> Option<String> {
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Real(d) = self {
+            return replug_notice(&d.take_replug_report()?);
+        }
+        None
     }
     pub fn open_mock() -> Self {
         DeviceHandle::Mock(MockBabyfacePro::open().expect("mock opens"))
@@ -1184,6 +1203,8 @@ impl DeviceHandle {
             DeviceHandle::Ucx(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     /// Pauses (`false`) or resumes the unit's own meter stream, where the
@@ -1212,6 +1233,8 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.playback_levels(),
             DeviceHandle::Ucx(d) if d.hw_meters_live() => d.playback_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels(),
             _ => None,
         }
     }
@@ -1221,6 +1244,8 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.output_levels(),
             DeviceHandle::Ucx(d) if d.hw_meters_live() => d.output_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.output_levels(),
             _ => None,
         }
     }
@@ -1233,6 +1258,8 @@ impl DeviceHandle {
             DeviceHandle::Real(_) => vec![0.0; n],
             DeviceHandle::Usb(_) => vec![0.0; n],
             DeviceHandle::Ucx(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     /// Per-channel availability for the input strips. Mock is real
@@ -1253,6 +1280,8 @@ impl DeviceHandle {
             DeviceHandle::Ucx(d) => idx < d.inputs().len(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => idx < d.inputs().len() && d.meters_available(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => idx < d.inputs().len(),
         }
     }
     /// Whether `playback_meters()` is real — true only for Mock. The USB
@@ -1262,6 +1291,10 @@ impl DeviceHandle {
     /// stream at a time (see `tools/alsa/README.md`'s "Known limits"), so
     /// real playback audio from another app never reaches it either.
     pub fn has_playback_meters(&self) -> bool {
+        #[cfg(feature = "alsa")]
+        if matches!(self, DeviceHandle::Cc(_)) {
+            return true;
+        }
         matches!(self, DeviceHandle::Mock(_))
     }
     /// Output meters, computed host-side like TotalMix from levels the
@@ -1300,6 +1333,8 @@ impl DeviceHandle {
             DeviceHandle::Mock(_) => "mock",
             DeviceHandle::Usb(_) => "USB (libusb)",
             DeviceHandle::Ucx(_) => "snd-fireface-ucx (read only)",
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => "MIDI SysEx (class-compliant)",
         }
     }
     /// Whether the sound server, not this app, sets the card's sample rate
@@ -1325,6 +1360,8 @@ impl DeviceHandle {
             DeviceHandle::Mock(_) | DeviceHandle::Usb(_) | DeviceHandle::Ucx(_) => true,
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(_) => true,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => false,
         }
     }
     /// True when the backend lays out outputs as ONE channel per submix
@@ -1343,6 +1380,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(d) => Some(d.panel_selection()),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.panel_selection(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => None,
         }
     }
 }
@@ -1426,7 +1465,7 @@ pub enum Message {
     EscapePressed,
     /// The OS window was resized (or just opened) — tracks the current
     /// width in `TuxMix::window_width` (coalesced, `RESIZE_THROTTLE`) so
-    /// `responsive_row` can decide whether a strip row fits or scrolls.
+    /// `row_rail` can decide whether a strip row fits or scrolls.
     /// This no longer rescales anything: strips keep their current
     /// `ui_scale` (changed only by the interface size messages); the
     /// strips' own scale follows the layout size (`mixer_fit_scale`).
@@ -1508,27 +1547,19 @@ pub enum Message {
     TrimChanged(usize, f32),
     TrimReset(usize),
 
-    /// Hardware 3-band + low-cut EQ (analog inputs only) — `usize` is
-    /// always the input index; the `Eq*Band*` variants carry the band
-    /// index (0-2) as their second field. See `tuxmix_core::channel::InputEq`.
-    EqEnabled(usize, bool),
-    EqBandType(usize, usize, EqBandType),
-    EqBandFreq(usize, usize, u16),
-    EqBandQ(usize, usize, f32),
-    EqBandGain(usize, usize, f32),
+    /// One setting of an input's or output's EQ, see `RmeDevice::set_eq`.
+    /// The `EqBand*` ones below carry the band (0-2) as second field.
+    Eq(ChannelId, EqParam),
     /// A drag in the EQ plot: frequency and gain move together, so the
     /// device gets one update instead of two.
-    EqBandPoint(usize, usize, u16, f32),
+    EqBandPoint(ChannelId, usize, u16, f32),
     /// Double-click on a band handle: back to 1 kHz, Q 0.7, 0 dB.
-    EqBandReset(usize, usize),
-    EqLowCutFreq(usize, u16),
-    /// Applies an EQ preset to an input strip: `usize` is the strip, the
-    /// choice is a factory preset or Reset (see `eq_presets`).
-    EqPreset(usize, EqPresetChoice),
+    EqBandReset(ChannelId, usize),
+    /// Applies an EQ preset to a strip: the choice is a factory preset or Reset (see `eq_presets`).
+    EqPreset(ChannelId, EqPresetChoice),
     /// The low cut's on/off switch: off is a frequency of 0 (see
-    /// `InputEq::low_cut_freq_hz`), on brings back the frequency it had.
-    EqLowCutEnabled(usize, bool),
-    EqLowCutSlope(usize, u8),
+    /// `ChannelEq::low_cut_freq_hz`), on brings back the frequency it had.
+    EqLowCutEnabled(ChannelId, bool),
 
     /// Output-channel index (not the submix pair — converted in the
     /// handler via `DeviceHandle::outputs_one_per_pair`).
@@ -1671,7 +1702,18 @@ pub enum Message {
     /// Expands/collapses one of the 4 sidebar panels (each has its own
     /// "−"/"+" header, like the reference).
     ToggleSidebarPanel(sidebar::Panel),
-    /// A change in the FX panel.
+    /// Shows/hides the reverb and echo in the Mixer (`TuxMix::fx_shown`).
+    ToggleFx,
+    /// The bar in a row's rail scrolls it to this offset, pixels.
+    ScrollRow(StripRow, f32),
+    /// A row scrolled, by its bar or by itself (wheel, touchpad).
+    RowScrolled(StripRow, f32),
+    /// The same for the Mixer's page, up and down.
+    ScrollPage(f32),
+    PageScrolled(f32),
+    /// The height of all the Mixer's rows, in view or not.
+    PageContent(f32),
+    /// A change in one of the effects' cards.
     HostFx(crate::fx_panel::FxEdit),
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TuxMix::sidebar_open`'s own doc comment.
@@ -1841,8 +1883,16 @@ pub(crate) const DB_INPUT_ID: &str = "strip-db";
 
 pub struct TuxMix {
     pub device: DeviceHandle,
-    /// The reverb and echo the host computes for the card (the sidebar's
-    /// FX panel, see `fx_panel`).
+    /// Whether the Mixer shows the reverb and echo (`fx_panel`), on a card
+    /// that can return them. Only what is shown: a hidden effect still runs.
+    pub fx_shown: bool,
+    /// How far each `StripRow` is scrolled sideways, pixels (`row_rail`).
+    pub row_scroll: [f32; 3],
+    /// The same for the Mixer's page, up and down, and how tall it is
+    /// (`mixer_view`).
+    pub page_scroll: f32,
+    pub page_content: f32,
+    /// The reverb and echo the host computes for the card (see `fx_panel`).
     pub host_fx: tuxmix_core::host_fx::HostFx,
     /// Runs them; `None` for the simulation.
     pub fx_runner: Option<tuxmix_core::host_fx::Runner>,
@@ -1919,7 +1969,7 @@ pub struct TuxMix {
     /// The low-cut frequency each input had when it was switched off, so
     /// switching it on again brings it back: off is the frequency 0, which
     /// keeps nothing to bring back.
-    pub eq_low_cut_memory: HashMap<usize, u16>,
+    pub eq_low_cut_memory: HashMap<ChannelId, u16>,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
     /// settled (see `Message::CollapseTick`), which also lets the extra
@@ -2000,7 +2050,7 @@ pub struct TuxMix {
     pub fullscreen: bool,
     /// Current window width in logical pixels, kept in sync via
     /// `Message::WindowResized` — lets `mixer_view` decide whether a
-    /// strip row fits without scrolling (see `responsive_row`).
+    /// strip row fits without scrolling (see `row_rail`).
     /// `Length::Fill` alone can't answer that inside a horizontal
     /// `Scrollable`: iced compresses Fill back down to the content's
     /// natural size on the scroll axis, so centering has to be done by
@@ -2095,6 +2145,10 @@ pub struct TuxMix {
     /// `None` until then (or always, if OSC isn't enabled) — `notify_osc`
     /// is a no-op in that case.
     pub osc_tx: Option<mpsc::Sender<OscOutbound>>,
+    /// What OSC clients were last told, see `sync_osc`.
+    osc_switches: OscSwitches,
+    /// The names and EQs, the same way.
+    osc_strips: HashMap<ChannelId, OscStrip>,
     /// Ring buffer of formatted OSC traffic lines (see `Message::OscLog`),
     /// newest first — capped at `OSC_LOG_MAX` so a busy controller can't
     /// grow this unboundedly. Populated regardless of `show_osc_log`, so
@@ -2282,8 +2336,8 @@ pub enum UndoGesture {
     Pan(ChannelId, usize),
     Gain(usize),
     Trim(usize),
-    EqBand(usize, usize),
-    LowCut(usize),
+    EqBand(ChannelId, usize),
+    LowCut(ChannelId),
     Pitch,
     Width,
 }
@@ -2296,15 +2350,29 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
     Some(match message {
         Message::VolumeChanged(cid, out, _)
         | Message::MatrixVolumeChanged(cid, out, _)
-        | Message::FaderPressed(cid, out, ..) => UndoGesture::Volume(*cid, *out),
-        Message::PanChanged(cid, out, _) => UndoGesture::Pan(*cid, *out),
-        Message::Gain(idx, _) => UndoGesture::Gain(*idx),
+        | Message::FaderPressed(cid, out, ..)
+        | Message::OscCommand(OscCommand::Volume(cid, out, _)) => UndoGesture::Volume(*cid, *out),
+        // An output's fader names the output itself, as in the GUI.
+        Message::OscCommand(OscCommand::OutputVolume(id, _)) => {
+            UndoGesture::Volume(ChannelId::Output(*id), *id)
+        }
+        Message::PanChanged(cid, out, _) | Message::OscCommand(OscCommand::Pan(cid, out, _)) => {
+            UndoGesture::Pan(*cid, *out)
+        }
+        Message::Gain(idx, _) | Message::OscCommand(OscCommand::Gain(idx, _)) => {
+            UndoGesture::Gain(*idx)
+        }
         Message::TrimChanged(idx, _) => UndoGesture::Trim(*idx),
-        Message::EqBandFreq(idx, band, _)
-        | Message::EqBandQ(idx, band, _)
-        | Message::EqBandGain(idx, band, _)
-        | Message::EqBandPoint(idx, band, ..) => UndoGesture::EqBand(*idx, *band),
-        Message::EqLowCutFreq(idx, _) => UndoGesture::LowCut(*idx),
+        Message::Eq(
+            cid,
+            EqParam::BandFreq(band, _) | EqParam::BandQ(band, _) | EqParam::BandGain(band, _),
+        )
+        | Message::EqBandPoint(cid, band, ..)
+        | Message::OscCommand(OscCommand::Eq(
+            cid,
+            EqParam::BandFreq(band, _) | EqParam::BandQ(band, _) | EqParam::BandGain(band, _),
+        )) => UndoGesture::EqBand(*cid, *band),
+        Message::Eq(cid, EqParam::LowCutFreq(_)) => UndoGesture::LowCut(*cid),
         Message::PitchChanged(_) => UndoGesture::Pitch,
         Message::WidthChanged(_) => UndoGesture::Width,
         _ => return None,
@@ -2587,6 +2655,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
         osc_tx: None,
+        osc_switches: OscSwitches::default(),
+        osc_strips: HashMap::new(),
         osc_log: VecDeque::new(),
         show_osc_log: false,
         show_about: false,
@@ -2638,6 +2708,10 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         card_stream: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
+        fx_shown: true,
+        row_scroll: [0.0; 3],
+        page_scroll: 0.0,
+        page_content: 0.0,
         host_fx: Default::default(),
         fx_runner: (!simulated).then(tuxmix_core::host_fx::Runner::new),
         fx_dirty: None,
@@ -2733,12 +2807,13 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
 /// The card is back: the same one carries on from where it was. Another
 /// model (the UCX next to an unplugged Babyface) starts over, since every
 /// list in the app is sized by the model.
-fn reconnect(state: &mut TuxMix, device: DeviceHandle) {
+fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
     if device.canonical_model() != state.device.canonical_model() {
         adopt_device(state, device);
         return;
     }
     log::info!("Device reconnected");
+    device.resume_from(&mut state.device);
     state.device = device;
     state.metering_on = true;
     state.connected = true;
@@ -2804,7 +2879,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         engine_force_rate: Some(state.engine_force_rate),
         engine_force_quantum: Some(state.engine_force_quantum),
         host_fx: Some(state.host_fx),
-        fx_open: Some(state.sidebar_panels_open.fx),
+        fx_open: Some(state.fx_shown),
     }
 }
 
@@ -2827,7 +2902,6 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
             snapshots,
             groups,
             layout,
-            fx: state.sidebar_panels_open.fx,
         };
     }
     // `two_row` is the older boolean key: a saved `true` still means two
@@ -2914,7 +2988,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         state.fx_dirty = fx.active().then(Instant::now);
     }
     if let Some(open) = prefs.fx_open {
-        state.sidebar_panels_open.fx = open;
+        state.fx_shown = open;
     }
 }
 
@@ -3037,8 +3111,8 @@ fn remote_tick(state: &mut TuxMix) -> Task<Message> {
 
 /// The message for a TotalMix Remote client's command, or `None` when
 /// there is nothing to do.
-fn remote_message(state: &mut TuxMix, cmd: tuxmix_remote::mixer::Command) -> Option<Message> {
-    use tuxmix_remote::mixer::Command;
+fn remote_message(state: &mut TuxMix, cmd: RemoteCommand) -> Option<Message> {
+    use RemoteCommand as Command;
     match cmd {
         // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
         Command::Dim(on) => (dim_engaged(state) != on).then_some(Message::DimToggle),
@@ -3049,6 +3123,14 @@ fn remote_message(state: &mut TuxMix, cmd: tuxmix_remote::mixer::Command) -> Opt
             Some(Message::SnapshotStore)
         }
         cmd => crate::remote::message(cmd, &state.device),
+    }
+}
+
+/// Does what a TotalMix Remote command asks, for the OSC commands that
+/// ask the same.
+fn run_remote(state: &mut TuxMix, cmd: RemoteCommand) {
+    if let Some(msg) = remote_message(state, cmd) {
+        let _ = update(state, msg);
     }
 }
 
@@ -3074,6 +3156,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleSidebar
             | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
+            | Message::ToggleFx
             | Message::SetRowMode(_)
             | Message::ZoomIn
             | Message::ZoomOut
@@ -3218,7 +3301,7 @@ fn strip_menu(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
                     // input that has one, on a connection that can set it.
                     let target_has_eq = strip_channels(state, cid)
                         .iter()
-                        .any(|&c| eq_of(state, c).is_some());
+                        .any(|&c| state.device.eq(c).is_some());
                     if fx.iter().any(Option::is_some)
                         && target_has_eq
                         && state.device.protocol_features()
@@ -3613,39 +3696,296 @@ fn osc_snapshot(state: &mut TuxMix) {
             outputs: state.device.output_pair_count() * 2,
         },
     );
+    let switches = osc_switches(state);
+    let channels = all_channel_ids(state);
+    // Before the mix: they say how to read it.
+    for &cid in &channels {
+        if let Some(on) = switches.linked(cid) {
+            notify_osc(state, OscOutbound::Stereo(cid, on));
+        }
+    }
+    notify_osc(state, OscOutbound::Dim(switches.dim));
+    notify_osc(state, OscOutbound::MainMono(switches.mono));
+    notify_osc(state, OscOutbound::Cue(switches.cue));
+    for n in 1..=osc::SNAPSHOTS {
+        notify_osc(state, OscOutbound::Snapshot(n, switches.snapshot_state(n)));
+    }
+    if !switches.fx.is_empty() {
+        notify_osc(state, OscOutbound::Fx(switches.fx.clone()));
+    }
+    state.osc_switches = switches;
     // A controller connecting after startup shouldn't stay blind
     // until the next manual change — snapshot everything once.
-    let n_out = state.device.output_pair_count();
-    for ch in state.device.inputs().to_vec() {
-        let cid = ChannelId::Input(ch.id);
-        for out in 0..n_out {
-            notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
-        }
-        notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
-        if let Some(gain) = ch.gain {
-            notify_osc(state, OscOutbound::Gain(ch.id, gain));
-        }
-        notify_osc(state, OscOutbound::Phantom(ch.id, ch.phantom));
-        notify_osc(state, OscOutbound::Pad(ch.id, ch.pad));
-        notify_osc(state, OscOutbound::InputPhase(ch.id, ch.phase));
+    for cid in channels {
+        osc_channel(state, cid);
     }
-    for ch in state.device.playbacks().to_vec() {
-        let cid = ChannelId::Playback(ch.id);
-        for out in 0..n_out {
-            notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
-        }
-        notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+}
+
+/// Pushes one channel out over OSC, its link aside.
+fn osc_channel(state: &mut TuxMix, cid: ChannelId) {
+    let sends = match cid {
+        ChannelId::Output(_) => 0,
+        _ => state.device.output_pair_count(),
+    };
+    for out in 0..sends {
+        let volume = state.device.volume(cid, out).unwrap_or(0.0);
+        notify_osc(state, OscOutbound::Volume(cid, out, volume));
+        let pan = strip_pan(state, cid, out).unwrap_or(0);
+        notify_osc(state, OscOutbound::Pan(cid, out, pan));
     }
-    for ch in state.device.outputs().to_vec() {
-        notify_osc(state, OscOutbound::OutputVolume(ch.id, ch.volume));
-        notify_osc(state, OscOutbound::Mute(ChannelId::Output(ch.id), ch.mute));
-        notify_osc(state, OscOutbound::Solo(ChannelId::Output(ch.id), ch.solo));
-        if ch.id % 2 == 0 {
-            notify_osc(state, OscOutbound::Loopback(ch.id / 2, ch.loopback));
+    match cid {
+        ChannelId::Input(i) => {
+            let ch = state.device.inputs()[i].clone();
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            if let Some(gain) = ch.gain {
+                notify_osc(state, OscOutbound::Gain(i, gain));
+            }
+            notify_osc(state, OscOutbound::Phantom(i, ch.phantom));
+            notify_osc(state, OscOutbound::Pad(i, ch.pad));
+            notify_osc(state, OscOutbound::InputPhase(i, ch.phase));
+        }
+        ChannelId::Playback(i) => {
+            let ch = state.device.playbacks()[i].clone();
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+        }
+        ChannelId::Output(i) => {
+            let ch = state.device.outputs()[i].clone();
+            notify_osc(state, OscOutbound::OutputVolume(i, ch.volume));
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            if i % 2 == 0 {
+                notify_osc(state, OscOutbound::Loopback(i / 2, ch.loopback));
+            }
+        }
+    }
+    let strip = osc_strip(state, cid);
+    notify_osc(state, OscOutbound::Name(cid, strip.name.clone()));
+    if !strip.values.is_empty() {
+        notify_osc(state, OscOutbound::Strip(cid, strip.values.clone()));
+    }
+    state.osc_strips.insert(cid, strip);
+}
+
+/// A channel's name, EQ and FX level as an OSC client shows them, compared
+/// by `sync_osc` like `OscSwitches`.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct OscStrip {
+    name: String,
+    /// Only what the channel has.
+    values: Vec<osc::Value>,
+}
+
+/// Both sides of a linked pair are the one strip the Mixer shows.
+fn osc_strip(state: &TuxMix, cid: ChannelId) -> OscStrip {
+    let strip = strip_of(state, cid);
+    let mut values = state.device.eq(strip).map_or_else(Vec::new, |eq| {
+        let low_cut_hz = if eq.low_cut_on() {
+            eq.low_cut_freq_hz
+        } else {
+            low_cut_off_hz(state, strip)
+        };
+        osc::eq_values(&eq, low_cut_hz)
+    });
+    if state.device.has_fx_levels() {
+        // Whole dB, as the knobs show.
+        values.push(match strip {
+            ChannelId::Output(i) => ("fxreturn", shown_fx_return(state, i / 2).round()),
+            _ => ("fxsend", state.device.fx_send_of(strip).round()),
+        });
+    }
+    OscStrip {
+        name: strip_display_name(state, strip),
+        values,
+    }
+}
+
+/// The reverb, the echo and Mute FX as an OSC client shows them.
+fn osc_fx(state: &TuxMix) -> Vec<osc::Value> {
+    let mut values = Vec::new();
+    if state.device.has_host_fx() {
+        values = osc::fx_values(&state.host_fx);
+    }
+    if state.device.has_fx_levels() {
+        let muted = if state.mute_fx.is_some() { 1.0 } else { 0.0 };
+        values.push((OSC_MUTE_FX, muted));
+    }
+    values
+}
+
+const OSC_MUTE_FX: &str = "controlroom/mutefx";
+
+/// Sends what changed, and the setting of `osc_fx` at `address` even if it
+/// did not.
+fn osc_answer_fx(state: &mut TuxMix, address: &str) {
+    state.osc_switches.fx.retain(|(a, _)| *a != address);
+    sync_osc(state);
+}
+
+/// Sends what changed, and the active snapshot even if it did not.
+fn osc_answer_snapshot(state: &mut TuxMix) {
+    let told = state.osc_switches.snapshot;
+    sync_osc(state);
+    let now = &state.osc_switches;
+    if let Some((n, _)) = now.snapshot.filter(|_| now.snapshot == told) {
+        let at = now.snapshot_state(n);
+        notify_osc(state, OscOutbound::Snapshot(n, at));
+    }
+}
+
+/// Changes an EQ setting for an OSC client, then answers with where it
+/// stands, as for the switches.
+fn osc_set_eq(state: &mut TuxMix, cid: ChannelId, param: EqParam) {
+    let strip = strip_of(state, cid);
+    let Some(eq) = state.device.eq(strip) else {
+        return;
+    };
+    let off = |band: usize| eq.bands.get(band).is_some_and(|b| b.band_type == EqBandType::Off);
+    match param {
+        EqParam::LowCutFreq(hz) if !eq.low_cut_on() => {
+            state.eq_low_cut_memory.insert(strip, hz);
+        }
+        EqParam::LowCutFreq(_) => {
+            let _ = update(state, Message::Eq(strip, param));
+        }
+        // The client was told a band that is off is a flat bell, and it
+        // has no other way to switch it on.
+        EqParam::BandGain(band, db) if off(band) => {
+            if db != 0.0 {
+                set_eq(state, strip, &[param, EqParam::BandType(band, EqBandType::Bell)]);
+            }
+        }
+        EqParam::BandType(band, band_type) if off(band) => {
+            if band_type != EqBandType::Bell {
+                set_eq(state, strip, &[EqParam::BandGain(band, 0.0), param]);
+            }
+        }
+        _ => set_eq(state, strip, &[param]),
+    }
+    if let Some(address) = osc::eq_address(param) {
+        osc_answer_strip(state, cid, address);
+    }
+}
+
+/// Sends what changed, and the setting at `address` even if it did not.
+fn osc_answer_strip(state: &mut TuxMix, cid: ChannelId, address: &str) {
+    if let Some(told) = state.osc_strips.get_mut(&cid) {
+        told.values.retain(|(a, _)| *a != address);
+    }
+    sync_osc(state);
+}
+
+/// The stereo links and Control Room switches an OSC client shows. They
+/// change from many places (a click, the front panel, undo, a scene), so
+/// `sync_osc` compares them instead of each place telling.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct OscSwitches {
+    inputs: Vec<bool>,
+    playbacks: Vec<bool>,
+    outputs: Vec<bool>,
+    dim: bool,
+    mono: bool,
+    /// The left channel of the output pair in CUE.
+    cue: Option<usize>,
+    /// The active snapshot, and whether the mix has changed since.
+    snapshot: Option<(usize, bool)>,
+    /// See `osc_fx`.
+    fx: Vec<osc::Value>,
+}
+
+impl OscSwitches {
+    /// Whether `cid`'s pair is linked, `None` for a channel the unit has not.
+    fn linked(&self, cid: ChannelId) -> Option<bool> {
+        let (links, i) = match cid {
+            ChannelId::Input(i) => (&self.inputs, i),
+            ChannelId::Playback(i) => (&self.playbacks, i),
+            ChannelId::Output(i) => (&self.outputs, i),
+        };
+        links.get(i / 2).copied()
+    }
+
+    /// Where snapshot `n` stands, numbered from 1.
+    fn snapshot_state(&self, n: usize) -> osc::SnapshotState {
+        match self.snapshot {
+            Some((active, true)) if active == n => osc::SnapshotState::Changed,
+            Some((active, false)) if active == n => osc::SnapshotState::Active,
+            _ => osc::SnapshotState::Off,
+        }
+    }
+}
+
+fn osc_switches(state: &TuxMix) -> OscSwitches {
+    let d = &state.device;
+    OscSwitches {
+        inputs: (0..d.inputs().len() / 2)
+            .map(|p| d.input_pair_linked(p))
+            .collect(),
+        playbacks: (0..d.playbacks().len() / 2)
+            .map(|p| d.playback_linked(p))
+            .collect(),
+        outputs: (0..d.output_pair_count())
+            .map(|p| d.output_linked(p))
+            .collect(),
+        dim: dim_engaged(state),
+        mono: d.settings().main_mono,
+        cue: match &state.soft_cue {
+            Some(cue) => Some(cue.cued * 2),
+            None => d.outputs().iter().position(|o| o.cue).map(|i| i & !1),
+        },
+        snapshot: state.active_snapshot.map(|n| (n, state.snapshot_dirty)),
+        fx: osc_fx(state),
+    }
+}
+
+/// Tells OSC clients about the switches that moved since the last time. A
+/// new link changes what the levels and pans of the pair mean, so all of
+/// the mix goes with it.
+fn sync_osc(state: &mut TuxMix) {
+    if state.osc_tx.is_none() {
+        return;
+    }
+    let now = osc_switches(state);
+    let before = std::mem::replace(&mut state.osc_switches, now.clone());
+    if (&now.inputs, &now.playbacks, &now.outputs)
+        != (&before.inputs, &before.playbacks, &before.outputs)
+    {
+        return osc_snapshot(state);
+    }
+    if now.dim != before.dim {
+        notify_osc(state, OscOutbound::Dim(now.dim));
+    }
+    if now.mono != before.mono {
+        notify_osc(state, OscOutbound::MainMono(now.mono));
+    }
+    if now.cue != before.cue {
+        notify_osc(state, OscOutbound::Cue(now.cue));
+    }
+    for n in 1..=osc::SNAPSHOTS {
+        let at = now.snapshot_state(n);
+        if at != before.snapshot_state(n) {
+            notify_osc(state, OscOutbound::Snapshot(n, at));
+        }
+    }
+    let mut fx = now.fx;
+    fx.retain(|value| !before.fx.contains(value));
+    if !fx.is_empty() {
+        notify_osc(state, OscOutbound::Fx(fx));
+    }
+    for cid in all_channel_ids(state) {
+        let now = osc_strip(state, cid);
+        let before = state.osc_strips.insert(cid, now.clone());
+        if before.as_ref() == Some(&now) {
+            continue;
+        }
+        let before = before.unwrap_or_default();
+        if now.name != before.name {
+            notify_osc(state, OscOutbound::Name(cid, now.name));
+        }
+        let mut values = now.values;
+        values.retain(|value| !before.values.contains(value));
+        if !values.is_empty() {
+            notify_osc(state, OscOutbound::Strip(cid, values));
         }
     }
 }
@@ -3773,6 +4113,9 @@ const UNDO_STACK_CAP: usize = 50;
 /// messages are excluded below not just to avoid noise but because
 /// capturing around them would be a no-op anyway.
 fn is_undoable(message: &Message) -> bool {
+    if let Message::OscCommand(cmd) = message {
+        return cmd.edits_mix();
+    }
     !matches!(
         message,
         Message::Tick
@@ -3802,6 +4145,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterRms(_)
+            | Message::ScrollRow(..)
+            | Message::RowScrolled(..)
+            | Message::ScrollPage(_)
+            | Message::PageScrolled(_)
+            | Message::PageContent(_)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -3814,7 +4162,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ClearSelection
             | Message::StripHovered(_)
             | Message::OscReady(_)
-            | Message::OscCommand(_)
             | Message::OscLog(_)
             | Message::ToggleOscLog
             | Message::ClearOscLog
@@ -3834,11 +4181,14 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Undo
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
+            | Message::ToggleFx
             | Message::ToggleSidebar
             | Message::SidebarResize(_)
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::SetMainOut(_)
+            // Not in a `Scene`: an undo step would do nothing.
+            | Message::HostFx(_)
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
@@ -3955,20 +4305,15 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
             | Message::DimLevelChanged(_)
-            | Message::EqEnabled(..)
-            | Message::EqBandType(..)
-            | Message::EqBandFreq(..)
-            | Message::EqBandQ(..)
-            | Message::EqBandGain(..)
+            | Message::Eq(..)
             | Message::EqBandPoint(..)
             | Message::EqBandReset(..)
-            | Message::EqLowCutFreq(..)
+            | Message::EqLowCutEnabled(..)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
             | Message::MatrixFxReturn(..)
             | Message::EqPreset(..)
-            | Message::EqLowCutSlope(..)
     )
 }
 
@@ -4052,7 +4397,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
             flush_prefs(state);
-            if !state.device.read_only() {
+            // A replugged card shows the driver's levels until its mix is
+            // back: nothing may copy those over it.
+            let restoring = state.device.restoring();
+            if !restoring && !state.device.read_only() {
                 sync_mirrors(state);
                 sync_main_b(state);
             }
@@ -4084,8 +4432,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             } else if conn_due {
                 state.last_conn_check = Some(Instant::now());
-                sync_main_out(state);
-                sync_meter_post_fx(state);
+                if !restoring {
+                    sync_main_out(state);
+                    sync_meter_post_fx(state);
+                }
                 state.connected = state.device.is_connected();
                 if !state.connected && !state.explicit_mock {
                     if let Some(fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
@@ -4100,6 +4450,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             let before = panel_fingerprint(state);
             let _ = state.device.poll_events();
+            if let Some(text) = state.device.replug_notice() {
+                state.notice = Some((text, Instant::now()));
+            }
             if panel_fingerprint(state) != before {
                 // The front panel moved a level, a mute or the dim: show
                 // it at the fast rate while it keeps moving.
@@ -4122,6 +4475,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     state.sel_out = out;
                 }
             }
+            sync_osc(state);
             // Hidden in the tray with no remote listening, nobody sees a
             // meter: no reading, no ballistics, and the playback tap's
             // capture is stopped (`sync_playback_tap`).
@@ -4511,125 +4865,63 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "set_trim", &e);
             }
         }
-        Message::EqEnabled(idx, on) => {
-            if let Err(e) = state.device.set_eq_enabled(idx, on) {
-                fail(state, "set_eq_enabled", &e);
-            }
-        }
-        Message::EqBandType(idx, band, t) => {
-            if let Err(e) = state.device.set_eq_band_type(idx, band, t) {
-                fail(state, "set_eq_band_type", &e);
-            }
-        }
-        Message::EqBandFreq(idx, band, freq) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-        }
-        Message::EqBandQ(idx, band, q) => {
-            if let Err(e) = state.device.set_eq_band_q(idx, band, q) {
-                fail(state, "set_eq_band_q", &e);
-            }
-        }
-        Message::EqBandGain(idx, band, gain) => {
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqBandPoint(idx, band, freq, gain) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqBandReset(idx, band) => {
-            if let Err(e) = state.device.set_eq_band_freq(idx, band, 1000) {
-                fail(state, "set_eq_band_freq", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_q(idx, band, 0.7) {
-                fail(state, "set_eq_band_q", &e);
-            }
-            if let Err(e) = state.device.set_eq_band_gain(idx, band, 0.0) {
-                fail(state, "set_eq_band_gain", &e);
-            }
-        }
-        Message::EqLowCutFreq(idx, freq) => {
-            if let Err(e) = state.device.set_eq_low_cut_freq(idx, freq) {
-                fail(state, "set_eq_low_cut_freq", &e);
-            }
-        }
-        Message::EqLowCutEnabled(idx, on) => {
-            let current = state
-                .device
-                .inputs()
-                .get(idx)
-                .and_then(|c| c.eq)
-                .map_or(0, |e| e.low_cut_freq_hz);
+        Message::Eq(cid, param) => set_eq(state, cid, &[param]),
+        Message::EqBandPoint(cid, band, freq, gain) => set_eq(
+            state,
+            cid,
+            &[
+                EqParam::BandFreq(band, freq),
+                EqParam::BandGain(band, gain),
+            ],
+        ),
+        Message::EqBandReset(cid, band) => set_eq(
+            state,
+            cid,
+            &[
+                EqParam::BandFreq(band, 1000),
+                EqParam::BandQ(band, 0.7),
+                EqParam::BandGain(band, 0.0),
+            ],
+        ),
+        Message::EqLowCutEnabled(cid, on) => {
+            let current = state.device.eq(cid).map_or(0, |e| e.low_cut_freq_hz);
             let target = if on {
                 if current > 0 {
                     current
                 } else {
-                    state
-                        .eq_low_cut_memory
-                        .get(&idx)
-                        .copied()
-                        .unwrap_or(LOW_CUT_ON_HZ)
+                    low_cut_off_hz(state, cid)
                 }
             } else {
                 if current > 0 {
-                    state.eq_low_cut_memory.insert(idx, current);
+                    state.eq_low_cut_memory.insert(cid, current);
                 }
                 0
             };
             if target != current {
-                if let Err(e) = state.device.set_eq_low_cut_freq(idx, target) {
-                    fail(state, "set_eq_low_cut_freq", &e);
-                }
+                set_eq(state, cid, &[EqParam::LowCutFreq(target)]);
             }
         }
-        Message::EqLowCutSlope(idx, slope) => {
-            if let Err(e) = state.device.set_eq_low_cut_slope(idx, slope) {
-                fail(state, "set_eq_low_cut_slope", &e);
-            }
-        }
-        Message::EqPreset(idx, choice) => {
+        Message::EqPreset(cid, choice) => {
             let preset = *choice.preset();
+            let mut params = Vec::with_capacity(14);
             for (band, &(band_type, freq, q, gain)) in preset.bands.iter().enumerate() {
-                // Type first: a band that is off takes no gain.
-                if let Err(e) = state.device.set_eq_band_type(idx, band, band_type) {
-                    fail(state, "set_eq_band_type", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_freq(idx, band, freq) {
-                    fail(state, "set_eq_band_freq", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_q(idx, band, q) {
-                    fail(state, "set_eq_band_q", &e);
-                }
-                if let Err(e) = state.device.set_eq_band_gain(idx, band, gain) {
-                    fail(state, "set_eq_band_gain", &e);
-                }
+                params.extend([
+                    EqParam::BandType(band, band_type),
+                    EqParam::BandFreq(band, freq),
+                    EqParam::BandQ(band, q),
+                    EqParam::BandGain(band, gain),
+                ]);
             }
-            if let Err(e) = state.device.set_eq_low_cut_slope(idx, preset.low_cut_slope) {
-                fail(state, "set_eq_low_cut_slope", &e);
-            }
+            params.push(EqParam::LowCutSlope(preset.low_cut_slope));
             // The low cut's switch stays as it is (TotalMix leaves it):
             // an engaged one takes the new frequency, a switched-off one
             // remembers it for the next time it is turned on.
-            let current = state
-                .device
-                .inputs()
-                .get(idx)
-                .and_then(|c| c.eq)
-                .map_or(0, |e| e.low_cut_freq_hz);
-            if current > 0 {
-                if let Err(e) = state.device.set_eq_low_cut_freq(idx, preset.low_cut_hz) {
-                    fail(state, "set_eq_low_cut_freq", &e);
-                }
+            if state.device.eq(cid).is_some_and(|e| e.low_cut_on()) {
+                params.push(EqParam::LowCutFreq(preset.low_cut_hz));
             } else {
-                state.eq_low_cut_memory.insert(idx, preset.low_cut_hz);
+                state.eq_low_cut_memory.insert(cid, preset.low_cut_hz);
             }
+            set_eq(state, cid, &params);
         }
         Message::LoopbackChanged(i, on) => {
             let pair = if state.device.outputs_one_per_pair() {
@@ -4918,6 +5210,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::OscCommand(cmd) => match cmd {
             OscCommand::Refresh => osc_snapshot(state),
+            OscCommand::RefreshChannel(cid) => {
+                if all_channel_ids(state).contains(&cid) {
+                    osc_channel(state, cid);
+                }
+            }
             OscCommand::Volume(cid, out, v) => apply_grouped_volume(state, cid, out, v),
             OscCommand::Pan(cid, out, p) => apply_grouped_pan(state, cid, out, p),
             OscCommand::Mute(cid, m) => {
@@ -4977,6 +5274,111 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     notify_osc(state, OscOutbound::Loopback(pair, on));
                 }
             }
+            // The four below always answer with where the switch stands: a
+            // client that shows its own click is corrected if it did not
+            // take.
+            OscCommand::Stereo(cid, on) => {
+                // An address can name any channel.
+                if osc_switches(state).linked(cid).is_some() {
+                    run_remote(state, RemoteCommand::Link(cid, on));
+                    sync_osc(state);
+                    if let Some(linked) = osc_switches(state).linked(cid) {
+                        notify_osc(state, OscOutbound::Stereo(cid, linked));
+                    }
+                }
+            }
+            OscCommand::Dim(on) => {
+                run_remote(state, RemoteCommand::Dim(on));
+                notify_osc(state, OscOutbound::Dim(dim_engaged(state)));
+            }
+            OscCommand::MainMono(on) => {
+                run_remote(state, RemoteCommand::MainMono(on));
+                let mono = state.device.settings().main_mono;
+                notify_osc(state, OscOutbound::MainMono(mono));
+            }
+            OscCommand::Cue(ch) => {
+                let pair = ch.map(|c| c / 2);
+                let cued = osc_switches(state).cue.map(|c| c / 2);
+                if pair != cued {
+                    // One CUE at a time: a new one takes the old one's place.
+                    if let Some(p) = pair.or(cued) {
+                        let out = ChannelId::Output(p * 2);
+                        if all_channel_ids(state).contains(&out) {
+                            let _ = update(state, Message::CueChanged(out, pair.is_some()));
+                        }
+                    }
+                }
+                let cue = osc_switches(state).cue;
+                notify_osc(state, OscOutbound::Cue(cue));
+            }
+            OscCommand::Name(cid, name) => {
+                if all_channel_ids(state).contains(&cid) {
+                    let strip = strip_of(state, cid);
+                    state.labels.remove(&strip);
+                    // The strip's own name is no label: it would stay when
+                    // the pair is split.
+                    if !name.is_empty() && name != strip_display_name(state, strip) {
+                        state.labels.insert(strip, name);
+                    }
+                    state.prefs_dirty = true;
+                    // Answered even if it is the same.
+                    state.osc_strips.entry(cid).or_default().name.clear();
+                    sync_osc(state);
+                }
+            }
+            OscCommand::Eq(cid, param) => osc_set_eq(state, cid, param),
+            OscCommand::LowCut(cid, on) => {
+                let strip = strip_of(state, cid);
+                if state.device.eq(strip).is_some() {
+                    let _ = update(state, Message::EqLowCutEnabled(strip, on));
+                    osc_answer_strip(state, cid, "lowcut/enable");
+                }
+            }
+            // These four answer with where the setting stands too.
+            OscCommand::Fx(address, edit) => {
+                if state.device.has_host_fx() {
+                    // Picking a type loads its settings. A client that
+                    // repeats the one in place must not lose the others.
+                    let same = edit == Some(crate::fx_panel::FxEdit::ReverbKind(state.host_fx.reverb.kind));
+                    if let Some(edit) = edit.filter(|_| !same) {
+                        let _ = update(state, Message::HostFx(edit));
+                    }
+                    osc_answer_fx(state, address);
+                }
+            }
+            OscCommand::MuteFx(on) => {
+                if state.device.has_fx_levels() {
+                    if state.mute_fx.is_some() != on {
+                        let _ = update(state, Message::MuteFxToggle);
+                    }
+                    osc_answer_fx(state, OSC_MUTE_FX);
+                }
+            }
+            OscCommand::FxSend(cid, db) => {
+                if state.device.has_fx_levels() && all_channel_ids(state).contains(&cid) {
+                    let strip = strip_of(state, cid);
+                    let _ = update(state, Message::FxSendChanged(strip, db));
+                    osc_answer_strip(state, cid, "fxsend");
+                }
+            }
+            OscCommand::FxReturn(i, db) => {
+                let cid = ChannelId::Output(i);
+                if state.device.has_fx_levels() && all_channel_ids(state).contains(&cid) {
+                    let _ = update(state, Message::FxReturnChanged(i / 2, db));
+                    osc_answer_strip(state, cid, "fxreturn");
+                }
+            }
+            // Both answer with where the snapshot stands.
+            OscCommand::SnapshotLoad(n) => {
+                run_remote(state, RemoteCommand::SnapshotRecall(n));
+                osc_answer_snapshot(state);
+            }
+            OscCommand::SnapshotSave => {
+                let _ = update(state, Message::SnapshotStore);
+                osc_answer_snapshot(state);
+            }
+            OscCommand::Undo => return update(state, Message::Undo),
+            OscCommand::Redo => return update(state, Message::Redo),
         },
         Message::OscLog(line) => {
             state.osc_log.push_front(line);
@@ -5058,6 +5460,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "undo", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::Redo => {
@@ -5067,9 +5470,28 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "redo", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
+        Message::ToggleFx => state.fx_shown = !state.fx_shown,
+        Message::RowScrolled(row, x) => state.row_scroll[row as usize] = x,
+        Message::ScrollRow(row, x) => {
+            state.row_scroll[row as usize] = x;
+            return iced::widget::operation::scroll_to(
+                row.id(),
+                scrollable::AbsoluteOffset { x: Some(x), y: None },
+            );
+        }
+        Message::PageScrolled(y) => state.page_scroll = y,
+        Message::PageContent(height) => state.page_content = height,
+        Message::ScrollPage(y) => {
+            state.page_scroll = y;
+            return iced::widget::operation::scroll_to(
+                PAGE_ID,
+                scrollable::AbsoluteOffset { x: None, y: Some(y) },
+            );
+        }
         Message::HostFx(e) => {
             crate::fx_panel::edit(&mut state.host_fx, e);
             state.fx_dirty = Some(Instant::now());
@@ -5358,6 +5780,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "snapshot", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::SnapshotStore => {
@@ -5469,7 +5892,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     MixClip::Strip {
                         from: cid,
                         sends: channels.iter().map(|&c| sends_of(state, c)).collect(),
-                        fx: channels.iter().map(|&c| eq_of(state, c)).collect(),
+                        fx: channels.iter().map(|&c| state.device.eq(c)).collect(),
                     }
                 }
             });
@@ -5626,6 +6049,7 @@ fn apply_reset_mix(state: &mut TuxMix, kind: ResetMix) {
             let now = Instant::now();
             state.notice = Some((format!("{kind}: done."), now));
             state.notice_undo = Some(now);
+            osc_snapshot(state);
         }
         Err(e) => fail(state, "reset_mix", &e),
     }
@@ -5661,16 +6085,14 @@ fn clear_effects(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
     if !state.device.protocol_features() {
         return Ok(());
     }
-    let with_eq: Vec<usize> = state
-        .device
-        .inputs()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, ch)| ch.eq.map(|_| i))
-        .collect();
-    for idx in with_eq {
-        state.device.set_eq_enabled(idx, false)?;
-        state.device.set_eq_low_cut_freq(idx, 0)?;
+    let channels = (0..state.device.inputs().len())
+        .map(ChannelId::Input)
+        .chain((0..state.device.outputs().len()).map(ChannelId::Output));
+    for cid in channels {
+        if state.device.eq(cid).is_some() {
+            state.device.set_eq(cid, EqParam::Enabled(false))?;
+            state.device.set_eq(cid, EqParam::LowCutFreq(0))?;
+        }
     }
     Ok(())
 }
@@ -5688,6 +6110,28 @@ fn reset_links(
         state.device.set_output_linked(pair, outputs_linked)?;
     }
     Ok(())
+}
+
+/// The frequency the low cut of `cid` comes back at when it is off.
+fn low_cut_off_hz(state: &TuxMix, cid: ChannelId) -> u16 {
+    let memory = state.eq_low_cut_memory.get(&cid);
+    memory.copied().unwrap_or(LOW_CUT_ON_HZ)
+}
+
+/// Changes settings of a channel's EQ, up to the first that fails.
+fn set_eq(state: &mut TuxMix, cid: ChannelId, params: &[EqParam]) {
+    let result = params
+        .iter()
+        .try_for_each(|&p| state.device.set_eq(cid, p));
+    match result {
+        Ok(()) => {}
+        // Says by itself what happened and what to do about it.
+        Err(e @ tuxmix_core::Error::EqNoRoom) => {
+            log::warn!("{cid:?}: {e}");
+            state.notice = Some((e.to_string(), Instant::now()));
+        }
+        Err(e) => fail(state, "set_eq", &e),
+    }
 }
 
 /// Reports a refused device write: logged, and shown briefly so a fader that
@@ -5731,6 +6175,31 @@ fn stuck_notice(stuck: &[String]) -> Option<(String, Instant)> {
         stuck.len()
     );
     Some((text, Instant::now()))
+}
+
+/// What to say about the mix put back after a replug: nothing when it all
+/// went back. 48 V is never switched on again by itself.
+#[cfg(feature = "alsa")]
+fn replug_notice(report: &tuxmix_core::replug::ReplugReport) -> Option<String> {
+    let mut parts = Vec::new();
+    if !report.phantom_left_off.is_empty() {
+        let mics: Vec<String> = report
+            .phantom_left_off
+            .iter()
+            .map(|i| format!("AN{}", i + 1))
+            .collect();
+        parts.push(format!(
+            "48V was on for {} and is off since the replug.",
+            mics.join(" and ")
+        ));
+    }
+    if !report.failed.is_empty() {
+        parts.push(format!(
+            "Not restored after the replug: {}.",
+            report.failed.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Hides the window in the tray by closing it: the process, and with it the
@@ -6863,9 +7332,6 @@ fn tag_swatches(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
 /// name for a linked pair.
 fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
     let name = |c: ChannelId| -> String {
-        if let Some(label) = user_label(state, c) {
-            return label.to_string();
-        }
         match c {
             ChannelId::Input(i) => state.device.inputs().get(i).map(|ch| ch.name.clone()),
             ChannelId::Playback(i) => state.device.playbacks().get(i).map(|ch| ch.name.clone()),
@@ -6884,9 +7350,12 @@ fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
         ),
         ChannelId::Output(i) => (state.device.output_linked(i / 2), ChannelId::Output(i + 1)),
     };
-    // The Control Room's Main goes by that name, as in the Mixer, unless
-    // the user named it.
-    if linked && is_control_room_main(state, cid) && user_label(state, cid).is_none() {
+    // The user's name is the whole strip's, as in `finish_params`.
+    if let Some(label) = user_label(state, cid) {
+        return label.to_string();
+    }
+    // The Control Room's Main goes by that name, as in the Mixer.
+    if linked && is_control_room_main(state, cid) {
         return "Main".to_string();
     }
     let left = name(cid);
@@ -6945,7 +7414,7 @@ pub enum MixClip {
     Strip {
         from: ChannelId,
         sends: MixSends,
-        fx: Vec<Option<tuxmix_core::channel::InputEq>>,
+        fx: Vec<Option<tuxmix_core::channel::ChannelEq>>,
     },
     /// An output: what every input and playback channel sends into its
     /// submix, as (channel, volume, pan).
@@ -7003,38 +7472,37 @@ fn sync_mirrors(state: &mut TuxMix) {
     }
 }
 
-/// An input's EQ and low cut, if it has them.
-fn eq_of(state: &TuxMix, cid: ChannelId) -> Option<tuxmix_core::channel::InputEq> {
-    match cid {
-        ChannelId::Input(i) => state.device.inputs().get(i)?.eq,
-        _ => None,
-    }
-}
-
 /// Gives the inputs of strip `cid` the EQ in `fx` (from `CopyMix`), the
 /// same way round as `paste_mix`. Inputs without an EQ are left alone.
 fn paste_fx(
     state: &mut TuxMix,
     cid: ChannelId,
-    fx: &[Option<tuxmix_core::channel::InputEq>],
+    fx: &[Option<tuxmix_core::channel::ChannelEq>],
 ) -> Result<(), tuxmix_core::Error> {
     for (k, c) in strip_channels(state, cid).into_iter().enumerate() {
-        let (ChannelId::Input(i), Some(Some(eq))) = (c, fx.get(k).or(fx.first())) else {
+        let Some(Some(eq)) = fx.get(k).or(fx.first()) else {
             continue;
         };
-        if eq_of(state, c).is_none() {
+        if state.device.eq(c).is_none() {
             continue;
         }
-        let d = &mut state.device;
-        d.set_eq_enabled(i, eq.enabled)?;
+        let mut params = Vec::with_capacity(15);
         for (band, b) in eq.bands.iter().enumerate() {
-            d.set_eq_band_type(i, band, b.band_type)?;
-            d.set_eq_band_freq(i, band, b.freq_hz)?;
-            d.set_eq_band_q(i, band, b.q)?;
-            d.set_eq_band_gain(i, band, b.gain_db)?;
+            params.extend([
+                EqParam::BandType(band, b.band_type),
+                EqParam::BandFreq(band, b.freq_hz),
+                EqParam::BandQ(band, b.q),
+                EqParam::BandGain(band, b.gain_db),
+            ]);
         }
-        d.set_eq_low_cut_freq(i, eq.low_cut_freq_hz)?;
-        d.set_eq_low_cut_slope(i, eq.low_cut_slope_db_oct)?;
+        params.extend([
+            EqParam::LowCutFreq(eq.low_cut_freq_hz),
+            EqParam::LowCutSlope(eq.low_cut_slope_db_oct),
+            EqParam::Enabled(eq.enabled),
+        ]);
+        for p in params {
+            state.device.set_eq(c, p)?;
+        }
     }
     Ok(())
 }
@@ -7481,23 +7949,17 @@ fn latency_readout(state: &TuxMix, clock: PwClock) -> Element<'_, Message> {
 /// level with the sidebar's device card, which opens it.
 const POPOVER_TOP: f32 = theme::TOP_BAR_H;
 
-/// A section label (HARDWARE INPUTS, SOFTWARE PLAYBACK, ...) with an accent
+/// The Quick view's section label, with an accent
 /// tick and a rule trailing off to the right, instead of bare gray text that
 /// blends into the background.
 fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
-    let role = match label {
-        "HARDWARE INPUTS" => theme::ROLE_INPUT,
-        "SOFTWARE PLAYBACK" => theme::ROLE_PLAYBACK,
-        "HARDWARE OUTPUTS" => theme::ROLE_OUTPUT,
-        _ => theme::ACCENT,
-    };
     row![
         container(
             iced::widget::Space::new()
                 .width(3.0 * scale)
                 .height(12.0 * scale)
         )
-        .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+        .style(theme::accent_bar),
         text(label)
             .color(theme::TEXT_PRIMARY)
             .size(theme::TEXT_MD * scale),
@@ -7507,29 +7969,6 @@ fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center)
     .into()
 }
-
-/// A page's vertical scrollbar, for when the stacked sections don't fit
-/// the window height. The Mixer puts a `responsive` between this and
-/// `page_frame`, to size its faders to the height it is given.
-fn page_scroll<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    // With a spacing the scrollbar is embedded: while the page overflows it
-    // gets a lane of its own (`PAGE_SCROLLBAR_LANE`) instead of floating
-    // over the strips at the right edge (it ran over the Control Room's
-    // buttons). A page that fits gives the lane back.
-    scrollable(body)
-        .direction(scrollable::Direction::Vertical(
-            theme::thin_scrollbar().spacing(PAGE_SCROLLBAR_SPACING),
-        ))
-        .width(Length::Fill)
-        .style(theme::scrollable)
-        .into()
-}
-
-/// The gap between the page's scrollbar and its content.
-const PAGE_SCROLLBAR_SPACING: f32 = theme::SPACE_SM;
-/// The width the page's scrollbar takes while the page scrolls: the bar
-/// (`theme::thin_scrollbar`, 4 px) and its gap.
-const PAGE_SCROLLBAR_LANE: f32 = 4.0 + PAGE_SCROLLBAR_SPACING;
 
 /// A page's frame: the root background and padding, filling the window,
 /// and the click on empty space that clears the selection.
@@ -8030,7 +8469,7 @@ fn strip_params<'a>(
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_trim: true,
                 trim: ch.trim,
-                has_phase: ch.eq.is_some(),
+                has_phase: state.device.profile().input_has_phase(i) && ch.eq.is_some(),
                 phase: ch.phase,
                 stereo_linked: state.device.input_pair_linked(i / 2),
                 mute: ch.mute,
@@ -8085,6 +8524,8 @@ fn strip_params<'a>(
                 meter_available: output_meter_available(state, i),
                 clip: state.output_meters.get(i).is_some_and(|m| m.clipped),
                 loopback: ch.loopback,
+                has_eq: ch.eq.is_some(),
+                eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 stereo_linked: state.device.output_linked(i / 2),
                 mute: ch.mute,
                 solo: ch.solo,
@@ -8180,14 +8621,26 @@ pub(crate) fn sidebar_scale(state: &TuxMix) -> f32 {
 /// strips follow the window again, as the square at the corner of TotalMix
 /// FX's mixer after "Set Scale to". Only while they follow the scale: with
 /// the fit on there is nothing to bring back (the switch in Settings turns
-/// it off). Sits in the corner the page's scrollbars leave free.
+/// it off). The Mixer has it at the foot of its scrollbar instead.
 fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Element<'a, Message> {
-    if state.strips_fit {
+    if state.strips_fit || state.view == View::Mixer {
         return content;
     }
-    let scale = state.ui_scale;
-    let size = 22.0 * scale;
-    let fit = hint(
+    stack![
+        content,
+        container(fit_button(22.0 * state.ui_scale, state.ui_scale))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(theme::SPACE_SM),
+    ]
+    .into()
+}
+
+/// The button itself, `size` pixels wide and high.
+fn fit_button<'a>(size: f32, scale: f32) -> Element<'a, Message> {
+    hint(
         button(
             iced::widget::canvas(crate::widgets::fit_icon::FitIcon {
                 // The idle grey of `theme::action_button`'s labels.
@@ -8202,17 +8655,7 @@ fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Elem
         .on_press(Message::SetStripsFit(true)),
         "Fit the strips to the window",
         scale,
-    );
-    stack![
-        content,
-        container(fit)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_right(Length::Fill)
-            .align_bottom(Length::Fill)
-            .padding(theme::SPACE_SM),
-    ]
-    .into()
+    )
 }
 
 /// Touchpad scroll pixels to one wheel notch, for Ctrl+wheel scaling.
@@ -8238,7 +8681,7 @@ fn snap_scale(size: f32) -> f32 {
 
 /// A strip's on-screen width at the current zoom, matching whatever
 /// `strip::strip()` actually renders (collapsed vs. full) — used to
-/// decide if a row fits without scrolling, see `responsive_row`.
+/// decide if a row fits without scrolling, see `row_rail`.
 fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let w = if state.collapsed.contains(&cid) {
         strip::COLLAPSED_W
@@ -8246,24 +8689,6 @@ fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
         strip::full_width(cid)
     };
     w * scale
-}
-
-/// Wraps a strip row: always left-aligned (stuck to the window's left
-/// edge), like a real mixer's channel strips, whether or not it fits —
-/// falls back to the horizontal scrollable only once it doesn't.
-fn responsive_row<'a>(
-    content: Element<'a, Message>,
-    content_width: f32,
-    available_width: f32,
-) -> Element<'a, Message> {
-    if content_width <= available_width {
-        content
-    } else {
-        scrollable(content)
-            .direction(scrollable::Direction::Horizontal(theme::thin_scrollbar()))
-            .style(theme::scrollable)
-            .into()
-    }
 }
 
 /// The route flyout's content — one button per output bus, current
@@ -8656,7 +9081,7 @@ fn eq_band_tint(band_type: EqBandType, band: usize) -> Color {
 /// three-column band matrix (one column per band) with type, gain,
 /// frequency and Q rows, and the low-cut slope/frequency row below.
 /// Laid out like TotalMix's own EQ panel, with TuxMix's knobs and
-/// palette. Analog inputs only (`ch.eq: Some(_)`).
+/// palette. For a linked pair it is the pair's one EQ.
 ///
 /// The panel is height-constrained to the strip so opening it does not
 /// stretch the row; its controls scroll when the window is too short to
@@ -8675,10 +9100,7 @@ fn eq_knob_hz(hz: f32) -> String {
 }
 
 fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
-    let ChannelId::Input(idx) = cid else {
-        return container(iced::widget::Space::new()).into();
-    };
-    let Some(eq) = state.device.inputs()[idx].eq else {
+    let Some(eq) = state.device.eq(cid) else {
         return container(iced::widget::Space::new()).into();
     };
     let modifiers = state.modifiers;
@@ -8704,7 +9126,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
             .style(theme::switch)
-            .on_toggle(move |on| Message::EqEnabled(idx, on)),
+            .on_toggle(move |on| Message::Eq(cid, EqParam::Enabled(on))),
         if eq.enabled {
             "EQ on"
         } else {
@@ -8727,16 +9149,16 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         scale,
         modifiers,
         EqPlotActions {
-            on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(idx, band, freq, gain)),
-            on_band_reset: Box::new(move |band| Message::EqBandReset(idx, band)),
-            on_band_q: Box::new(move |band, q| Message::EqBandQ(idx, band, q)),
-            on_low_cut: Box::new(move |freq| Message::EqLowCutFreq(idx, freq)),
+            on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(cid, band, freq, gain)),
+            on_band_reset: Box::new(move |band| Message::EqBandReset(cid, band)),
+            on_band_q: Box::new(move |band, q| Message::Eq(cid, EqParam::BandQ(band, q))),
+            on_low_cut: Box::new(move |freq| Message::Eq(cid, EqParam::LowCutFreq(freq))),
         },
     );
     // The preset menu mirrors the EQ button in the plot's other corner.
     let presets = container(
         pick_list(eq_preset_choices(), None::<EqPresetChoice>, move |c| {
-            Message::EqPreset(idx, c)
+            Message::EqPreset(cid, c)
         })
         .placeholder("Presets")
         .style(theme::pick_list)
@@ -8812,7 +9234,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                     .width(Length::Fill)
                     .style(theme::toggle_button(on, theme::EQ_BAND[band]))
-                    .on_press(Message::EqBandType(idx, band, next_type)),
+                    .on_press(Message::Eq(cid, EqParam::BandType(band, next_type))),
                 full,
                 scale,
             ))
@@ -8840,9 +9262,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     modifiers,
                     scale: eq_scale,
                     on_change: Box::new(move |v| {
-                        Message::EqBandGain(idx, band, v.clamp(-24.0, 24.0))
+                        Message::Eq(cid, EqParam::BandGain(band, v.clamp(-24.0, 24.0)))
                     }),
-                    on_reset: Box::new(move || Message::EqBandGain(idx, band, 0.0)),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandGain(band, 0.0))),
                 }),
                 "Band gain",
                 scale,
@@ -8872,9 +9294,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     modifiers,
                     scale: eq_scale,
                     on_change: Box::new(move |v| {
-                        Message::EqBandFreq(idx, band, v.round().clamp(20.0, 20_000.0) as u16)
+                        Message::Eq(cid, EqParam::BandFreq(band, v.round().clamp(20.0, 20_000.0) as u16))
                     }),
-                    on_reset: Box::new(move || Message::EqBandFreq(idx, band, 1000)),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandFreq(band, 1000))),
                 }),
                 "Band frequency",
                 scale,
@@ -8902,8 +9324,8 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
-                    on_change: Box::new(move |v| Message::EqBandQ(idx, band, v.clamp(0.05, 10.0))),
-                    on_reset: Box::new(move || Message::EqBandQ(idx, band, 0.7)),
+                    on_change: Box::new(move |v| Message::Eq(cid, EqParam::BandQ(band, v.clamp(0.05, 10.0)))),
+                    on_reset: Box::new(move || Message::Eq(cid, EqParam::BandQ(band, 0.7))),
                 }),
                 "Band Q",
                 scale,
@@ -8934,7 +9356,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .style(theme::segment_cell(
                 low_cut_on && eq.low_cut_slope_db_oct == slope,
             ))
-            .on_press_maybe(low_cut_on.then_some(Message::EqLowCutSlope(idx, slope))),
+            .on_press_maybe(low_cut_on.then_some(Message::Eq(cid, EqParam::LowCutSlope(slope)))),
         );
     }
     let slope_row = container(slope_row)
@@ -8980,9 +9402,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             modifiers,
             scale: eq_scale,
             on_change: Box::new(move |v| {
-                Message::EqLowCutFreq(idx, v.round().clamp(20.0, 20_000.0) as u16)
+                Message::Eq(cid, EqParam::LowCutFreq(v.round().clamp(20.0, 20_000.0) as u16))
             }),
-            on_reset: Box::new(move || Message::EqLowCutFreq(idx, 20)),
+            on_reset: Box::new(move || Message::Eq(cid, EqParam::LowCutFreq(20))),
         }),
         "Low-cut frequency",
         scale,
@@ -8996,7 +9418,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
             .style(theme::switch)
-            .on_toggle(move |on| Message::EqLowCutEnabled(idx, on)),
+            .on_toggle(move |on| Message::EqLowCutEnabled(cid, on)),
         if low_cut_on {
             "Low cut on"
         } else {
@@ -9111,11 +9533,57 @@ fn with_flyout<'a>(
 /// the room the page gives it: its scale follows the height, as TotalMix
 /// FX's does (`mixer_fit_scale`), and is worked out again on every layout
 /// pass, so it follows a window drag frame by frame.
+///
+/// At a chosen scale the rows may not fit: the page then scrolls, and at
+/// its right is a column with its scrollbar over the button that fits the
+/// strips again, as in TotalMix FX after "Set Scale to". The column stays
+/// when the rows do fit, for the button.
 fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
     page_frame(iced::widget::responsive(move |size| {
-        page_scroll(mixer_body(state, size))
+        let scale = state.ui_scale;
+        let side = RAIL_H * scale;
+        let body_w = if state.strips_fit {
+            size.width
+        } else {
+            (size.width - side - theme::SPACE_MD).max(0.0)
+        };
+        let body = mixer_body(state, iced::Size::new(body_w, size.height));
+        // The page says how far it is scrolled, but not that it stopped
+        // being too tall: the sensor gives its height.
+        let page = scrollable(
+            iced::widget::sensor(body).on_resize(|size| Message::PageContent(size.height)),
+        )
+        .id(PAGE_ID)
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
+        .on_scroll(|v| Message::PageScrolled(v.absolute_offset().y))
+        .width(Length::Fixed(body_w));
+        if state.strips_fit {
+            return page.into();
+        }
+        let bar: Element<'_, Message> = if state.page_content > size.height {
+            container(crate::widgets::row_scroll::page_scroll(
+                state.page_scroll,
+                state.page_content,
+                size.height,
+                scale,
+                Message::ScrollPage,
+            ))
+            .padding([theme::SPACE_MD * scale, 0.0])
+            .width(Length::Fixed(side))
+            .height(Length::Fill)
+            .style(theme::row_rail)
+            .into()
+        } else {
+            iced::widget::Space::new().height(Length::Fill).into()
+        };
+        row![page, column![bar, fit_button(side, scale)].spacing(RAIL_GAP)]
+            .spacing(theme::SPACE_MD)
+            .into()
     }))
 }
+
+/// The Mixer page's `scrollable`'s id, for `Message::ScrollPage`.
+const PAGE_ID: &str = "mixer-page";
 
 /// A full strip card's height with the base `FADER_H` fader is
 /// `STRIP_CARD_H * scale + STRIP_CARD_FIXED`: part of it (borders, some
@@ -9123,12 +9591,10 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
 /// screen at 63, 91, 118 and 165 % (the card is the sum of many small rows,
 /// several of them text, so it is not derived on paper); a plain `331 *
 /// scale` was right at 100 % but 15 px too tall per row at 165 %, which
-/// showed as an empty band under the outputs. A section header is counted
-/// in with it, as `SECTION_HEADER_H * scale`.
+/// showed as an empty band under the outputs. The row's rail is counted in
+/// with it, as `RAIL_H * scale`.
 const STRIP_CARD_H: f32 = 324.0;
 const STRIP_CARD_FIXED: f32 = 7.0;
-/// A section header's height at scale 1 (`section_header`).
-const SECTION_HEADER_H: f32 = 18.0;
 /// The tallest a fader grows, as a multiple of its base height: past this
 /// a very tall window gets a long fader for no gain in resolution.
 const FADER_STRETCH_MAX: f32 = 2.0;
@@ -9148,9 +9614,9 @@ const FADER_SHRINK_MIN: f32 = 0.8;
 /// resolution there.
 fn mixer_fader_extra(height: f32, rows: usize, scale: f32) -> f32 {
     let rows_f = rows as f32;
-    // Each row has a header and the gap under it; the sections are one
-    // gap apart.
-    let chrome = rows_f * (SECTION_HEADER_H * scale + theme::SPACE_LG)
+    // Each row has its rail and the gap over it; the rows are one gap
+    // apart.
+    let chrome = rows_f * (RAIL_H * scale + RAIL_GAP)
         + (rows_f - 1.0) * theme::SPACE_LG;
     let strips = rows_f * (STRIP_CARD_H * scale + STRIP_CARD_FIXED);
     let spare = (height - chrome - strips) / rows_f - MIXER_FIT_MARGIN;
@@ -9181,8 +9647,9 @@ const MIXER_FIT_MARGIN: f32 = 2.0;
 /// it for the scale with no fader stretch.
 fn mixer_fit_scale(height: f32, rows: usize) -> f32 {
     let rows_f = rows as f32;
-    let per_scale = rows_f * (SECTION_HEADER_H + STRIP_CARD_H);
-    let fixed = (2.0 * rows_f - 1.0) * theme::SPACE_LG
+    let per_scale = rows_f * (RAIL_H + STRIP_CARD_H);
+    let fixed = rows_f * RAIL_GAP
+        + (rows_f - 1.0) * theme::SPACE_LG
         + rows_f * (STRIP_CARD_FIXED + MIXER_FIT_MARGIN);
     let fit = (height - fixed) / per_scale;
     if fit.is_finite() {
@@ -9250,7 +9717,7 @@ fn strips_row_width(state: &TuxMix, cids: &[ChannelId], scale: f32) -> f32 {
     content + cids.len().saturating_sub(1) as f32 * theme::SPACE_MD
 }
 
-fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
+fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     let height = size.height;
     let mut input_cids = shown_channels(
         state.device.inputs().len() / 2,
@@ -9268,16 +9735,16 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     // padding, as this layout pass sees it (the throttled `window_width`
     // would lag a drag), less a small margin so a borderline-fitting row
     // biases toward scrolling instead of clipping.
-    // At a chosen scale the page may scroll down, and its scrollbar then
-    // takes a lane at the right (`page_scroll`): keep it out of the rows'
-    // width so they are not pushed into a sideways scroll by it. Fitted,
-    // the page never scrolls down.
-    let lane = if state.strips_fit { 0.0 } else { PAGE_SCROLLBAR_LANE };
-    let available_width = (size.width - 4.0 - lane).max(0.0);
+    let available_width = (size.width - 4.0).max(0.0);
     let side_by_side_width = |scale: f32| {
         strips_row_width(state, &input_cids, scale)
             + theme::SPACE_XXL * scale
             + strips_row_width(state, &pb_cids, scale)
+    };
+    let show_fx = fx_column_shown(state);
+    // With the effects' column, at the right of it.
+    let two_row_width = |scale: f32| {
+        side_by_side_width(scale) + if show_fx { fx_card_room(scale) } else { 0.0 }
     };
     // The scale follows the height (`mixer_fit_scale`), so how many rows
     // share it is decided first. TotalMix's "2 Row" (Options panel):
@@ -9294,7 +9761,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         let two_rows = match state.row_mode {
             RowMode::Two => true,
             RowMode::Three => false,
-            RowMode::Auto => side_by_side_width(scale) <= available_width,
+            RowMode::Auto => two_row_width(scale) <= available_width,
         };
         (two_rows, scale)
     } else {
@@ -9305,7 +9772,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             let two = mixer_fit_scale(height, 2)
                 // A hair under the exact fit, so float rounding cannot
                 // make the row a fraction wider than the room and scroll.
-                .min(width_fit_scale(side_by_side_width, available_width) - 0.001);
+                .min(width_fit_scale(two_row_width, available_width) - 0.001);
             if two > three {
                 (true, two)
             } else {
@@ -9315,7 +9782,6 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         }
     };
     let side_gap = theme::SPACE_XXL * scale;
-    let side_by_side_width = side_by_side_width(scale);
     // Zero at an exact fit.
     let fader_extra = mixer_fader_extra(height, if two_rows { 2 } else { 3 }, scale);
 
@@ -9499,7 +9965,7 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     // as ONE bus strip driving both channels; a split pair shows its two
     // channels as independent strips — see `RmeDevice::output_linked`.
     // Outputs have no Route flyout (a single master, not a per-submix
-    // crosspoint), only Settings (the STEREO toggle) — pushed the same
+    // crosspoint), only Settings (the STEREO toggle) and EQ — pushed the same
     // way Input/Playback do, no `with_flyout`/open_x tracking needed.
     let mut out_strips = row![].spacing(theme::SPACE_MD);
     let mut out_width = 0.0f32;
@@ -9556,6 +10022,15 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
                 } else {
                     out_strips = out_strips.push(strip_with_panel(strip_widget, panel));
                 }
+            } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Eq)) {
+                let panel_w = strip::EQ_FLYOUT_W * scale;
+                let panel = eq_popover(state, cid, panel_w, scale);
+                item_width += panel_w;
+                if is_main {
+                    main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
+                } else {
+                    out_strips = out_strips.push(strip_with_panel(strip_widget, panel));
+                }
             } else if is_main {
                 main_strips = main_strips.push(strip_widget);
             } else {
@@ -9575,100 +10050,153 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
 
     // No "Submix: X · Tab for Matrix" line under the first header any more:
     // it repeated the top bar's Submix field, and the strips use its height.
-    let sources: Element<'_, Message> = if two_rows {
-        let side_by_side = row![
-            column![
-                section_header("HARDWARE INPUTS", scale),
-                with_flyout(state, input_strips.into(), input_open_x, input_width, scale),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(input_width)),
-            column![
-                section_header("SOFTWARE PLAYBACK", scale),
-                with_flyout(state, pb_strips.into(), pb_open_x, pb_width, scale),
-            ]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(pb_width)),
+    // Every row has its name and its scrollbar in a rail under the strips,
+    // and scrolls on its own, as in TotalMix FX (seen in a VM, 2026-12-19).
+    //
+    // The effects are one column at the right edge, also as there: the
+    // reverb beside the first row, the echo beside the second. With three
+    // rows the Control Room is under them; with two the echo is at its
+    // right. The strips scroll beside the column. With no room left for two
+    // strips, each card goes at the end of its scrolling row instead.
+    let two_strips = 2.0 * strip::STRIP_W * scale + theme::SPACE_MD;
+    let strips_available = available_width - fx_card_room(scale);
+    let pinned = show_fx && strips_available >= two_strips;
+    let strips_available = if pinned { strips_available } else { available_width };
+    let fx_w = fx_card_width(scale);
+    let reverb = || crate::fx_panel::reverb_card(state, fx_w, pinned, scale);
+    let echo = || crate::fx_panel::echo_card(state, fx_w, pinned, scale);
+    // `strips`, `width` wide, with `card` at the end of the row when it is
+    // not pinned beside it.
+    let with_card = |strips: Element<'a, Message>, width: f32, card: Element<'a, Message>| {
+        (
+            row![strips, card].spacing(side_gap).into(),
+            width + fx_card_room(scale),
+        )
+    };
+    // What stands beside a card as tall as the row (a pinned effect, the
+    // Control Room's buttons) must give a height of its own: an open panel
+    // or another such card makes it `Fill`, and two `Fill` neighbours come
+    // out endlessly tall.
+    let beside = |content: Element<'a, Message>| {
+        container(content).width(Length::Fill).height(Length::Shrink)
+    };
+    let sources: Element<'a, Message> = if two_rows {
+        let inputs = with_flyout(state, input_strips.into(), input_open_x, input_width, scale);
+        let playbacks = with_flyout(state, pb_strips.into(), pb_open_x, pb_width, scale);
+        let (playbacks, pb_width) = if show_fx && !pinned {
+            with_card(playbacks, pb_width, reverb())
+        } else {
+            (playbacks, pb_width)
+        };
+        let (inputs_w, pb_w) = share_width(input_width, pb_width, strips_available - side_gap);
+        let mut sources = row![
+            row_rail(state, StripRow::Inputs, inputs, input_width, inputs_w, scale),
+            beside(row_rail(state, StripRow::Playbacks, playbacks, pb_width, pb_w, scale)),
         ]
         .spacing(side_gap);
-        responsive_row(side_by_side.into(), side_by_side_width, available_width)
+        if pinned {
+            sources = sources.push(reverb());
+        }
+        sources.into()
     } else {
+        // `strips` is given the width an open route list has to fit in: all
+        // there is for the strips, or their own width when they scroll.
+        let source_row = |row: StripRow,
+                          strips: Element<'a, Message>,
+                          width: f32,
+                          card: &dyn Fn() -> Element<'a, Message>|
+         -> Element<'a, Message> {
+            if pinned {
+                row![
+                    beside(row_rail(state, row, strips, width, strips_available, scale)),
+                    card(),
+                ]
+                .spacing(side_gap)
+                .into()
+            } else {
+                let (strips, width) = if show_fx {
+                    with_card(strips, width, card())
+                } else {
+                    (strips, width)
+                };
+                row_rail(state, row, strips, width, strips_available, scale)
+            }
+        };
+        let room = |width: f32| {
+            if show_fx && !pinned {
+                width
+            } else {
+                width.max(strips_available)
+            }
+        };
         column![
-            section_header("HARDWARE INPUTS", scale),
-            responsive_row(
-                with_flyout(
-                    state,
-                    input_strips.into(),
-                    input_open_x,
-                    input_width.max(available_width),
-                    scale,
-                ),
+            source_row(
+                StripRow::Inputs,
+                with_flyout(state, input_strips.into(), input_open_x, room(input_width), scale),
                 input_width,
-                available_width,
+                &reverb,
             ),
-            section_header("SOFTWARE PLAYBACK", scale),
-            responsive_row(
-                with_flyout(
-                    state,
-                    pb_strips.into(),
-                    pb_open_x,
-                    pb_width.max(available_width),
-                    scale,
-                ),
+            source_row(
+                StripRow::Playbacks,
+                with_flyout(state, pb_strips.into(), pb_open_x, room(pb_width), scale),
                 pb_width,
-                available_width,
+                &echo,
             ),
         ]
         .spacing(theme::SPACE_LG)
         .into()
     };
-    let outputs: Element<'_, Message> = if control_room {
+
+    // The outputs, then the Control Room against the mixer's right edge, and
+    // with two rows the echo after it.
+    let echo_beside = two_rows && show_fx;
+    let mut out_available = if two_rows { strips_available } else { available_width };
+    let mut out_content: Element<'a, Message> = out_strips.into();
+    let mut room_card: Option<Element<'a, Message>> = None;
+    if control_room {
         let buttons_w = CONTROL_ROOM_BUTTONS_W * scale;
         let room_width = main_width + theme::SPACE_MD + buttons_w;
-        let gap = theme::SPACE_XXL * scale;
-        let row_width = out_width + gap + room_width;
-        // When the row fits, the outputs take the free width, so the Control
-        // Room sits against the mixer's right edge, by the sidebar, as in
-        // TotalMix FX. When it scrolls, there is no free width to take.
-        let outputs_width = if row_width <= available_width {
-            Length::Fill
-        } else {
-            Length::Fixed(out_width)
-        };
-        responsive_row(
-            row![
-                column![section_header("HARDWARE OUTPUTS", scale), out_strips]
-                    .spacing(theme::SPACE_LG)
-                    .width(outputs_width),
-                column![
-                    section_header("CONTROL ROOM", scale),
-                    row![
-                        main_strips,
-                        control_room_buttons(
-                            state,
-                            buttons_w,
-                            row_width <= available_width,
-                            scale,
-                        )
-                    ]
-                        .spacing(theme::SPACE_MD),
-                ]
-                .spacing(theme::SPACE_LG)
-                .width(Length::Fixed(room_width)),
-            ]
-            .spacing(gap)
-            .into(),
-            row_width,
-            available_width,
-        )
-    } else {
-        column![
-            section_header("HARDWARE OUTPUTS", scale),
-            responsive_row(out_strips.into(), out_width, available_width),
+        let room_pinned = out_available - room_width - side_gap >= two_strips;
+        let room = row![
+            main_strips,
+            control_room_buttons(state, buttons_w, room_pinned, scale),
         ]
-        .spacing(theme::SPACE_LG)
-        .into()
-    };
+        .spacing(theme::SPACE_MD);
+        if room_pinned {
+            out_available -= room_width + side_gap;
+            room_card = Some(
+                column![
+                    container(room).height(Length::Shrink),
+                    rail("CONTROL ROOM", theme::ACCENT, None, room_width, scale),
+                ]
+                .spacing(RAIL_GAP)
+                .width(Length::Fixed(room_width))
+                .height(Length::Shrink)
+                .into(),
+            );
+        } else {
+            out_content = row![out_content, room].spacing(side_gap).into();
+            out_width += side_gap + room_width;
+        }
+    }
+    if echo_beside && !pinned {
+        (out_content, out_width) = with_card(out_content, out_width, echo());
+    }
+    let mut outputs = row![beside(row_rail(
+        state,
+        StripRow::Outputs,
+        out_content,
+        out_width,
+        out_available,
+        scale,
+    ))]
+    .spacing(side_gap);
+    if let Some(room) = room_card {
+        outputs = outputs.push(room);
+    }
+    if echo_beside && pinned {
+        outputs = outputs.push(echo());
+    }
     let body = column![sources, outputs]
         .spacing(theme::SPACE_LG)
         .width(Length::Fill);
@@ -9677,6 +10205,143 @@ fn mixer_body(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
 }
 
 const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
+
+/// The Mixer's rows of strips, each scrolling on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripRow {
+    Inputs,
+    Playbacks,
+    Outputs,
+}
+
+impl StripRow {
+    /// Its `scrollable`'s id, for `Message::ScrollRow`.
+    fn id(self) -> &'static str {
+        match self {
+            StripRow::Inputs => "inputs-row",
+            StripRow::Playbacks => "playbacks-row",
+            StripRow::Outputs => "outputs-row",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            StripRow::Inputs => "HARDWARE INPUTS",
+            StripRow::Playbacks => "SOFTWARE PLAYBACK",
+            StripRow::Outputs => "HARDWARE OUTPUTS",
+        }
+    }
+
+    fn role(self) -> iced::Color {
+        match self {
+            StripRow::Inputs => theme::ROLE_INPUT,
+            StripRow::Playbacks => theme::ROLE_PLAYBACK,
+            StripRow::Outputs => theme::ROLE_OUTPUT,
+        }
+    }
+}
+
+/// The widths two rows side by side get out of `available`: their own when
+/// both fit, else at least half of it each, and to one what the other
+/// leaves.
+fn share_width(left: f32, right: f32, available: f32) -> (f32, f32) {
+    if left + right <= available {
+        return (left, available - left);
+    }
+    let half = available / 2.0;
+    let left = left.min(available - right.min(half));
+    (left, available - left)
+}
+
+/// The rail's height at scale 1, and the gap between it and its strips.
+const RAIL_H: f32 = 18.0;
+const RAIL_GAP: f32 = theme::SPACE_SM;
+/// The shortest rail, at scale 1: the longest name still fits.
+const RAIL_MIN_W: f32 = 130.0;
+
+/// The rail under a row of strips: the row's name, then its scrollbar.
+fn rail<'a>(
+    name: &'static str,
+    role: iced::Color,
+    bar: Option<Element<'a, Message>>,
+    width: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let mut content = row![
+        container(iced::widget::Space::new().width(3.0 * scale).height(10.0 * scale))
+            .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+        text(name)
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC)
+            .wrapping(iced::advanced::text::Wrapping::None),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .align_y(iced::Alignment::Center)
+    .height(Length::Fill);
+    if let Some(bar) = bar {
+        content = content.push(bar);
+    }
+    container(content)
+        .padding([0.0, theme::SPACE_MD * scale])
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(RAIL_H * scale))
+        .style(theme::row_rail)
+        .into()
+}
+
+/// A row of strips, `width` wide, over its rail. It scrolls when wider than
+/// `available`; the rail is as wide as the strips in view.
+fn row_rail<'a>(
+    state: &'a TuxMix,
+    strip_row: StripRow,
+    strips: Element<'a, Message>,
+    width: f32,
+    available: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let (strips, bar) = if width > available {
+        let strips = scrollable(strips)
+            .id(strip_row.id())
+            .width(Length::Fixed(available))
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))
+            .on_scroll(move |v| Message::RowScrolled(strip_row, v.absolute_offset().x))
+            .into();
+        let bar = crate::widgets::row_scroll::row_scroll(
+            state.row_scroll[strip_row as usize],
+            width,
+            available,
+            scale,
+            move |x| Message::ScrollRow(strip_row, x),
+        );
+        (strips, Some(bar))
+    } else {
+        (strips, None)
+    };
+    let rail_w = width.max(RAIL_MIN_W * scale).min(available);
+    column![
+        strips,
+        rail(strip_row.name(), strip_row.role(), bar, rail_w, scale),
+    ]
+    .spacing(RAIL_GAP)
+    .into()
+}
+
+/// Whether the Mixer shows the effects: on a card that can return them,
+/// unless hidden with the sidebar's FX button.
+fn fx_column_shown(state: &TuxMix) -> bool {
+    state.device.has_host_fx() && state.fx_shown
+}
+
+/// An effect's card is as wide as the Control Room under it: the Main strip
+/// and its buttons.
+fn fx_card_width(scale: f32) -> f32 {
+    (strip::STRIP_W + CONTROL_ROOM_BUTTONS_W) * scale + theme::SPACE_MD
+}
+
+/// The width a card takes from the strips: its own and the gap before it.
+fn fx_card_room(scale: f32) -> f32 {
+    fx_card_width(scale) + theme::SPACE_XXL * scale
+}
 
 /// The buttons beside Main: assign, Dim, Recall, Mono, Mute FX, then Store.
 /// Mute FX turns the Main's FX return off and back, as TotalMix FX 2.10
@@ -10157,6 +10822,8 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::osc::{OscCommand, OscOutbound};
+    use tuxmix_core::channel::{EqBandType, EqParam};
     use super::{
         any_channel_muted, any_channel_soloed, apply_pending_resize, apply_prefs, channel_is_muted,
         channel_is_soloed, is_undoable, mixer_fader_extra, mute_armed, FADER_SHRINK_MIN, new,
@@ -10653,6 +11320,301 @@ mod tests {
         );
     }
 
+    /// What the app tells OSC clients while `act` runs.
+    fn told_osc(state: &mut TuxMix, act: impl FnOnce(&mut TuxMix)) -> Vec<OscOutbound> {
+        let (tx, mut rx) = iced::futures::channel::mpsc::channel(4096);
+        state.osc_tx = Some(tx);
+        super::osc_snapshot(state);
+        while rx.try_recv().is_ok() {}
+        act(state);
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn osc_switches_answer_and_follow_the_gui() {
+        let mut state = new(true, None, None);
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Dim(true)));
+            let _ = update(s, Message::OscCommand(OscCommand::Dim(true)));
+        });
+        assert!(super::dim_engaged(&state), "the second one must not toggle");
+        assert_eq!(told, [OscOutbound::Dim(true), OscOutbound::Dim(true)]);
+
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::DimToggle);
+            let _ = update(s, Message::MonoToggle);
+            let _ = update(s, Message::CueChanged(ChannelId::Output(5), true));
+            super::sync_osc(s);
+            super::sync_osc(s);
+        });
+        assert_eq!(
+            told,
+            [
+                OscOutbound::Dim(false),
+                OscOutbound::MainMono(true),
+                OscOutbound::Cue(Some(4))
+            ]
+        );
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Cue(None)));
+        });
+        assert_eq!(told, [OscOutbound::Cue(None)]);
+    }
+
+    #[test]
+    fn osc_links_a_pair_and_ignores_a_channel_the_unit_has_not() {
+        let mut state = new(true, None, None);
+        let pb = ChannelId::Playback(2);
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Stereo(pb, false)));
+        });
+        assert!(!state.device.playback_linked(1));
+        assert!(told.contains(&OscOutbound::Stereo(pb, false)));
+        let told = told_osc(&mut state, |s| {
+            let far = ChannelId::Input(900);
+            let _ = update(s, Message::OscCommand(OscCommand::Stereo(far, false)));
+        });
+        assert!(told.is_empty());
+    }
+
+    #[test]
+    fn osc_names_a_strip_and_follows_the_gui() {
+        let mut state = new(true, None, None);
+        let (left, right) = (ChannelId::Input(0), ChannelId::Input(1));
+        state.device.set_input_pair_linked(0, true).unwrap();
+        let name = |cid, name: &str| OscOutbound::Name(cid, name.into());
+        let rename =
+            |s: &mut TuxMix, to: &str| update(s, Message::OscCommand(OscCommand::Name(right, to.into())));
+        let own = super::strip_display_name(&state, left);
+
+        // A linked pair is one strip, whichever side is named.
+        let told = told_osc(&mut state, |s| drop(rename(s, "Vocals")));
+        assert_eq!(told, [name(left, "Vocals"), name(right, "Vocals")]);
+        assert_eq!(state.labels.get(&left).map(String::as_str), Some("Vocals"));
+        assert!(state.prefs_dirty);
+        // The same again is answered, to the side that asked.
+        let told = told_osc(&mut state, |s| drop(rename(s, "Vocals")));
+        assert_eq!(told, [name(right, "Vocals")]);
+        // Its own name typed back is no label.
+        let told = told_osc(&mut state, |s| drop(rename(s, &own)));
+        assert_eq!(told, [name(left, &own), name(right, &own)]);
+        assert!(state.labels.is_empty());
+
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::RenameStart(ChannelId::Playback(2)));
+            let _ = update(s, Message::RenameChanged("Click".into()));
+            let _ = update(s, Message::RenameCommit);
+            super::sync_osc(s);
+            let gone = OscCommand::Name(ChannelId::Input(99), "x".into());
+            let _ = update(s, Message::OscCommand(gone));
+        });
+        let pair = [ChannelId::Playback(2), ChannelId::Playback(3)];
+        assert_eq!(told, pair.map(|side| name(side, "Click")));
+        // A name left on the right side from when it was split stays out.
+        state.labels.insert(right, "Guitar".into());
+        assert_eq!(super::strip_display_name(&state, left), own);
+    }
+
+    #[test]
+    fn osc_sets_an_eq_and_follows_the_gui() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        state.device.set_input_pair_linked(0, false).unwrap();
+        state.device.set_eq(cid, EqParam::BandGain(0, 5.0)).unwrap();
+        state.device.set_eq(cid, EqParam::BandType(0, EqBandType::Off)).unwrap();
+        let eq = |state: &TuxMix| state.device.eq(cid).unwrap();
+        let send = |s: &mut TuxMix, param| {
+            let _ = update(s, Message::OscCommand(OscCommand::Eq(cid, param)));
+        };
+        let says = |address, v: f32| OscOutbound::Strip(cid, vec![(address, v)]);
+
+        // A band that is off looks flat, and comes on with its first gain.
+        let told = told_osc(&mut state, |s| send(s, EqParam::BandGain(0, 3.0)));
+        assert_eq!(told, [says("eq/band1gain", 3.0)]);
+        assert_eq!(eq(&state).bands[0].band_type, EqBandType::Bell);
+        // One message each time, clamped values and repeats included.
+        let told = told_osc(&mut state, |s| {
+            send(s, EqParam::BandGain(0, 90.0));
+            send(s, EqParam::BandGain(0, 90.0));
+            let _ = update(s, Message::Eq(cid, EqParam::BandFreq(1, 440)));
+            super::sync_osc(s);
+        });
+        let gain = says("eq/band1gain", 24.0);
+        assert_eq!(told, [gain.clone(), gain, says("eq/band2freq", 440.0)]);
+        // The whole drag is one undo step.
+        let _ = update(&mut state, Message::Undo);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(eq(&state).bands[0].band_type, EqBandType::Off);
+
+        // Playbacks have none.
+        let pb = OscCommand::Eq(ChannelId::Playback(0), EqParam::Enabled(true));
+        assert!(told_osc(&mut state, |s| drop(update(s, Message::OscCommand(pb)))).is_empty());
+    }
+
+    #[test]
+    fn osc_low_cut_keeps_its_frequency_while_off() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        state.device.set_input_pair_linked(0, false).unwrap();
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        send(&mut state, OscCommand::LowCut(cid, false));
+        let undo_steps = state.undo_stack.len();
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::Eq(cid, EqParam::LowCutFreq(200)));
+        });
+        assert_eq!(told, [OscOutbound::Strip(cid, vec![("lowcut/freq", 200.0)])]);
+        assert_eq!(low_cut_hz(&state), 0, "still off");
+        assert_eq!(state.undo_stack.len(), undo_steps, "nothing to undo");
+        let told = told_osc(&mut state, |s| send(s, OscCommand::LowCut(cid, true)));
+        assert_eq!(told, [OscOutbound::Strip(cid, vec![("lowcut/enable", 1.0)])]);
+        assert_eq!(low_cut_hz(&state), 200);
+    }
+
+    #[test]
+    fn osc_loads_and_saves_snapshots_and_follows_the_gui() {
+        use crate::osc::SnapshotState::{Active, Changed, Off};
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(4);
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        // Nothing is active: there is nowhere to store.
+        assert!(told_osc(&mut state, |s| send(s, OscCommand::SnapshotSave)).is_empty());
+        assert_eq!(state.stored_snapshots, [false; 8]);
+
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::SnapshotLoad(3));
+            let _ = update(s, Message::Mute(cid, true));
+            super::sync_osc(s);
+            send(s, OscCommand::SnapshotSave);
+        });
+        let at = |n, at| OscOutbound::Snapshot(n, at);
+        let mute = OscOutbound::Mute(cid, true);
+        assert!(told.starts_with(&[at(3, Active), mute]), "{told:?}");
+        assert!(told.ends_with(&[at(3, Changed), at(3, Active)]), "{told:?}");
+        assert!(state.stored_snapshots[2]);
+
+        // A recall moves the mix, from the sidebar too, so all of it goes.
+        let _ = update(&mut state, Message::Mute(cid, false));
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::SnapshotClicked(3));
+        });
+        assert!(told.contains(&OscOutbound::Mute(cid, true)));
+        assert!(told.contains(&at(3, Active)));
+        // It is one undo step.
+        send(&mut state, OscCommand::Undo);
+        assert!(!state.device.inputs()[4].mute);
+
+        let told = told_osc(&mut state, |s| send(s, OscCommand::SnapshotLoad(5)));
+        assert_eq!(told, [at(3, Off), at(5, Active)]);
+    }
+
+    #[test]
+    fn osc_sets_the_effects_and_follows_the_gui() {
+        use crate::fx_panel::FxEdit;
+        use tuxmix_core::host_fx::ReverbType;
+        let mut state = new(true, None, None);
+        let send = |s: &mut TuxMix, address, edit| {
+            let _ = update(s, Message::OscCommand(OscCommand::Fx(address, edit)));
+        };
+        let undo_steps = state.undo_stack.len();
+        let says = |address, v: f32| OscOutbound::Fx(vec![(address, v)]);
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/enable", Some(FxEdit::ReverbOn(true)));
+            // Clamped, repeated, and not a setting TuxMix has.
+            send(s, "reverb/volume", Some(FxEdit::ReverbVolume(90.0)));
+            send(s, "reverb/volume", Some(FxEdit::ReverbVolume(90.0)));
+            send(s, "reverb/type", None);
+            let _ = update(s, Message::HostFx(FxEdit::Delay(0.25)));
+            super::sync_osc(s);
+            super::sync_osc(s);
+        });
+        assert_eq!(
+            told,
+            [
+                says("reverb/enable", 1.0),
+                says("reverb/volume", 6.0),
+                says("reverb/volume", 6.0),
+                says("reverb/type", 2.0),
+                says("echo/delay", 0.25),
+            ]
+        );
+        assert!(state.host_fx.reverb.enabled && state.fx_dirty.is_some() && state.prefs_dirty);
+        assert_eq!(state.undo_stack.len(), undo_steps, "not part of the mix");
+
+        // The type in place keeps the settings, another one loads its own.
+        let _ = update(&mut state, Message::HostFx(FxEdit::PreDelay(300.0)));
+        let kind = |k| Some(FxEdit::ReverbKind(k));
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/type", kind(ReverbType::LargeRoom));
+        });
+        assert_eq!(told, [says("reverb/type", 2.0)]);
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/type", kind(ReverbType::Gated));
+        });
+        let [OscOutbound::Fx(values)] = &told[..] else {
+            panic!("{told:?}")
+        };
+        assert!(values.contains(&("reverb/type", 13.0)), "{values:?}");
+        assert!(values.contains(&("reverb/predelay", 0.0)), "{values:?}");
+    }
+
+    #[test]
+    fn osc_sets_the_fx_levels_and_mutes_the_return() {
+        let mut state = new(true, None, None);
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        let says = |cid, end, v: f32| OscOutbound::Strip(cid, vec![(end, v)]);
+        let pb = ChannelId::Playback;
+        state.device.set_playback_linked(1, true).unwrap();
+        // A linked pair has the one knob.
+        let told = told_osc(&mut state, |s| send(s, OscCommand::FxSend(pb(3), -12.0)));
+        assert_eq!(told, [says(pb(2), "fxsend", -12.0), says(pb(3), "fxsend", -12.0)]);
+        assert_eq!(state.device.fx_send_of(pb(2)), -12.0);
+
+        let main = super::main_pair(&state).unwrap();
+        let out = ChannelId::Output;
+        let (l, r) = (main * 2, main * 2 + 1);
+        let told = told_osc(&mut state, |s| send(s, OscCommand::FxReturn(r, -300.0)));
+        assert_eq!(told, [says(out(r), "fxreturn", -65.0)]);
+        send(&mut state, OscCommand::FxReturn(l, -6.0));
+        // Muted, the return keeps the level it goes back to.
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::MuteFx(true));
+            send(s, OscCommand::MuteFx(true));
+        });
+        let muted = OscOutbound::Fx(vec![("controlroom/mutefx", 1.0)]);
+        assert_eq!(told, [muted.clone(), muted]);
+        assert_eq!(state.device.fx_return(main), -65.0);
+        send(&mut state, OscCommand::MuteFx(false));
+        assert_eq!(state.device.fx_return(main), -6.0);
+
+        // Channels the unit has not.
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::FxSend(pb(99), -6.0));
+            send(s, OscCommand::FxReturn(99, -6.0));
+        });
+        assert!(told.is_empty());
+    }
+
+    #[test]
+    fn whole_osc_states_fit_in_the_queue() {
+        let mut state = new(true, None, None);
+        let told = told_osc(&mut state, super::osc_snapshot);
+        assert!(told.len() * 4 < crate::osc::QUEUE, "{}", told.len());
+    }
+
+    #[test]
+    fn osc_undo_takes_back_what_osc_did() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::Mute(cid, true));
+        // One fader drag is one step, as in the GUI.
+        for v in [0.1, 0.2, 0.3] {
+            let _ = update(&mut state, Message::OscCommand(OscCommand::Volume(cid, 0, v)));
+        }
+        let _ = update(&mut state, Message::OscCommand(OscCommand::Undo));
+        assert!(state.device.volume(cid, 0).unwrap() < 0.05);
+        assert!(state.device.inputs()[0].mute, "the mute came before");
+    }
+
     #[test]
     fn redo_reapplies_after_undo() {
         let mut state = new(true, None, None);
@@ -10875,7 +11837,7 @@ mod tests {
         state.device.set_protocol_features(false);
         let _ = update(&mut state, Message::TrimChanged(0, -3.0));
         assert_eq!(state.device.inputs()[0].trim, 6.0, "trim must not move");
-        let _ = update(&mut state, Message::EqEnabled(0, true));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
         assert!(
             !state.device.inputs()[0].eq.as_ref().unwrap().enabled,
             "the EQ must not engage behind a hidden button"
@@ -11021,7 +11983,7 @@ mod tests {
     #[test]
     fn eq_plot_drag_updates_frequency_and_gain_together() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqBandPoint(0, 0, 2_500, 6.5));
+        let _ = update(&mut state, Message::EqBandPoint(ChannelId::Input(0), 0, 2_500, 6.5));
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 2_500);
         assert!((eq.bands[0].gain_db - 6.5).abs() < 0.01);
@@ -11030,9 +11992,9 @@ mod tests {
     #[test]
     fn eq_plot_double_click_resets_the_band() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqBandPoint(0, 0, 2_500, 6.5));
-        let _ = update(&mut state, Message::EqBandQ(0, 0, 3.0));
-        let _ = update(&mut state, Message::EqBandReset(0, 0));
+        let _ = update(&mut state, Message::EqBandPoint(ChannelId::Input(0), 0, 2_500, 6.5));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::BandQ(0, 3.0)));
+        let _ = update(&mut state, Message::EqBandReset(ChannelId::Input(0), 0));
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 1_000);
         assert!(eq.bands[0].gain_db.abs() < 0.01);
@@ -11898,24 +12860,24 @@ mod tests {
     #[test]
     fn the_low_cut_switch_turns_it_off_and_brings_its_frequency_back() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 300));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(300)));
         assert!(state.device.inputs()[0].eq.unwrap().low_cut_on());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, false));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), false));
         assert_eq!(low_cut_hz(&state), 0, "off is a frequency of 0");
         assert!(!state.device.inputs()[0].eq.unwrap().low_cut_on());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), 300, "back to where it was");
     }
 
     #[test]
     fn a_low_cut_that_was_never_on_starts_at_a_useful_frequency() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 0));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(0)));
         assert!(state.eq_low_cut_memory.is_empty());
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), LOW_CUT_ON_HZ);
         // Switching it on while it is on changes nothing.
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         assert_eq!(low_cut_hz(&state), LOW_CUT_ON_HZ);
     }
 
@@ -11990,13 +12952,44 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_output_has_one_eq_and_its_panel_opens() {
+        let mut state = new(true, None, None);
+        let out = ChannelId::Output(4);
+        assert!(super::strip_params(&state, out, 0).has_eq);
+        let _ = update(&mut state, Message::ToggleFlyout(out, strip::FlyoutKind::Eq));
+        assert!(state.flyout_open.contains(&(out, strip::FlyoutKind::Eq)));
+        let _ = update(&mut state, Message::Eq(out, EqParam::Enabled(true)));
+        let _ = update(&mut state, Message::EqBandPoint(out, 1, 400, -3.0));
+        let right = state.device.eq(ChannelId::Output(5)).unwrap();
+        assert!(right.enabled && right.bands[1].freq_hz == 400);
+        assert_eq!(state.device.eq(out), Some(right));
+    }
+
+    #[test]
+    fn an_eq_with_no_room_stays_off_and_says_so() {
+        let mut state = new(true, None, None);
+        let on = EqParam::Enabled(true);
+        for i in 0..12 {
+            let _ = update(&mut state, Message::Eq(ChannelId::Input(i), on));
+        }
+        for i in (0..8).step_by(2) {
+            let _ = update(&mut state, Message::Eq(ChannelId::Output(i), on));
+        }
+        assert!(state.notice.is_none());
+        let _ = update(&mut state, Message::Eq(ChannelId::Output(8), on));
+        assert!(!state.device.eq(ChannelId::Output(8)).unwrap().enabled);
+        let (text, _) = state.notice.as_ref().expect("a notice");
+        assert!(text.starts_with("No room for this EQ"), "{text}");
+    }
+
+    #[test]
     fn clear_effects_switches_eq_and_low_cut_off_and_keeps_the_bands_and_width() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqEnabled(0, true));
-        let _ = update(&mut state, Message::EqLowCutFreq(0, 300));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::LowCutFreq(300)));
         let _ = update(
             &mut state,
-            Message::EqBandType(0, 1, tuxmix_core::channel::EqBandType::Bell),
+            Message::Eq(ChannelId::Input(0), EqParam::BandType(1, EqBandType::Bell)),
         );
         let _ = update(&mut state, Message::WidthChanged(0.5));
         reset_mix(&mut state, ResetMix::ClearEffects);
@@ -12038,7 +13031,7 @@ mod tests {
     #[test]
     fn total_reset_does_all_three_and_one_undo_brings_the_mix_back() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqEnabled(0, true));
+        let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
         let _ = update(
             &mut state,
             Message::VolumeChanged(ChannelId::Output(0), 0, 0.4),
@@ -12399,6 +13392,20 @@ mod tests {
         state.fx_dirty = Some(Instant::now() - crate::fx_panel::APPLY_AFTER);
         crate::fx_panel::tick(&mut state);
         assert!(state.fx_dirty.is_none());
+    }
+
+    #[test]
+    fn the_fx_button_hides_the_effects_and_is_remembered() {
+        let mut state = new(true, None, None);
+        assert!(super::fx_column_shown(&state));
+        let _ = update(&mut state, Message::HostFx(crate::fx_panel::FxEdit::ReverbOn(true)));
+        let _ = update(&mut state, Message::ToggleFx);
+        assert!(!super::fx_column_shown(&state));
+        assert!(state.host_fx.reverb.enabled, "a hidden effect still runs");
+        assert!(super::changes_prefs(&Message::ToggleFx));
+        let mut again = new(true, None, None);
+        apply_prefs(&mut again, prefs_of(&state));
+        assert!(!again.fx_shown);
     }
 
     #[test]
@@ -12870,10 +13877,10 @@ mod tests {
     #[test]
     fn an_eq_preset_sets_the_bands_and_the_low_cut() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, false));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), false));
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Factory(10)),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Factory(10)),
         );
         let eq = state.device.inputs()[0].eq.expect("AN1 has an EQ");
         // Live Vocal Mic: bell, bell, then a high shelf at 13.8 kHz.
@@ -12890,18 +13897,18 @@ mod tests {
         assert_eq!(eq.low_cut_slope_db_oct, 24);
         // The low cut was off: it stays off and remembers 80 Hz.
         assert_eq!(eq.low_cut_freq_hz, 0);
-        assert_eq!(state.eq_low_cut_memory.get(&0), Some(&80));
+        assert_eq!(state.eq_low_cut_memory.get(&ChannelId::Input(0)), Some(&80));
         // An engaged low cut takes the preset's frequency instead.
-        let _ = update(&mut state, Message::EqLowCutEnabled(0, true));
+        let _ = update(&mut state, Message::EqLowCutEnabled(ChannelId::Input(0), true));
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Factory(5)),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Factory(5)),
         );
         assert_eq!(state.device.inputs()[0].eq.unwrap().low_cut_freq_hz, 500);
         // Reset puts TotalMix's flat bands back.
         let _ = update(
             &mut state,
-            Message::EqPreset(0, super::EqPresetChoice::Reset),
+            Message::EqPreset(ChannelId::Input(0), super::EqPresetChoice::Reset),
         );
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(
@@ -13341,13 +14348,13 @@ mod tests {
     fn paste_fx_copies_an_inputs_eq() {
         let mut state = new(true, None, None);
         assert!(state.device.protocol_features());
-        assert!(super::eq_of(&state, ChannelId::Input(1)).is_some());
-        state.device.set_eq_enabled(0, true).unwrap();
-        state.device.set_eq_band_gain(0, 1, 6.0).unwrap();
-        state.device.set_eq_low_cut_freq(0, 120).unwrap();
+        assert!(state.device.eq(ChannelId::Input(1)).is_some());
+        state.device.set_eq(ChannelId::Input(0), EqParam::Enabled(true)).unwrap();
+        state.device.set_eq(ChannelId::Input(0), EqParam::BandGain(1, 6.0)).unwrap();
+        state.device.set_eq(ChannelId::Input(0), EqParam::LowCutFreq(120)).unwrap();
         let _ = update(&mut state, Message::CopyMix(ChannelId::Input(0)));
         let _ = update(&mut state, Message::PasteFx(ChannelId::Input(1)));
-        let eq = super::eq_of(&state, ChannelId::Input(1)).unwrap();
+        let eq = state.device.eq(ChannelId::Input(1)).unwrap();
         assert!(eq.enabled);
         assert_eq!(eq.bands[1].gain_db, 6.0);
         assert_eq!(eq.low_cut_freq_hz, 120);
@@ -13430,6 +14437,18 @@ mod tests {
     }
 
     #[test]
+    fn two_rows_side_by_side_share_the_width() {
+        use super::share_width;
+        // Both fit: the second one has the rest.
+        assert_eq!(share_width(300.0, 200.0, 600.0), (300.0, 300.0));
+        // Neither fits: half each.
+        assert_eq!(share_width(900.0, 800.0, 600.0), (300.0, 300.0));
+        // A short one keeps its width, the other has what is left.
+        assert_eq!(share_width(100.0, 800.0, 600.0), (100.0, 500.0));
+        assert_eq!(share_width(900.0, 100.0, 600.0), (500.0, 100.0));
+    }
+
+    #[test]
     fn mixer_scale_follows_the_height() {
         use super::{
             mixer_fit_scale, width_fit_scale, MIXER_SCALE_MIN,
@@ -13468,5 +14487,22 @@ mod tests {
             [0, 2, 3, 4].map(ChannelId::Input).to_vec(),
             "pair 1 is split, so both its channels show"
         );
+    }
+
+    #[cfg(feature = "alsa")]
+    #[test]
+    fn a_replug_only_speaks_up_about_what_did_not_come_back() {
+        use tuxmix_core::replug::ReplugReport;
+        let replug_notice = crate::app::replug_notice;
+        let report = |phantom: &[usize], failed: &[&str]| ReplugReport {
+            restored: 7,
+            failed: failed.iter().map(|s| s.to_string()).collect(),
+            phantom_left_off: phantom.to_vec(),
+        };
+        assert_eq!(replug_notice(&report(&[], &[])), None);
+        let text = replug_notice(&report(&[0, 1], &[])).unwrap();
+        assert!(text.contains("AN1 and AN2"), "{text}");
+        let text = replug_notice(&report(&[], &["Main Out"])).unwrap();
+        assert!(text.contains("Main Out"), "{text}");
     }
 }
