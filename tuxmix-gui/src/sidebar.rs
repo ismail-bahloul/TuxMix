@@ -24,9 +24,8 @@
 //! * Full-strength `ACCENT` is reserved for things that are actually on
 //!   (`theme::toggle_button`: the M/S pair, a group link). "Which side a
 //!   switch points at" and "which slot is selected" use the dim
-//!   graphite thumb instead (`theme::segment_button`, and
-//!   `theme::segment_cell` inside a joined `segmented_row`), so a
-//!   position no longer reads as a state.
+//!   graphite thumb instead (`theme::segment_cell` inside a
+//!   `segment_track`), so a position no longer reads as a state.
 //! * Secondary actions (undo/redo, "store", the collapse toggle) are flat
 //!   text (`theme::ghost_button`) instead of more boxes.
 //! * Rows inside a panel are `SPACE_TIGHT` apart, panels are twice that
@@ -90,7 +89,6 @@ pub enum Panel {
     Snapshots,
     Groups,
     Layout,
-    Fx,
 }
 
 /// Which of a group's three independent links (`GroupLinkToggle`
@@ -127,7 +125,6 @@ pub struct PanelsOpen {
     pub snapshots: bool,
     pub groups: bool,
     pub layout: bool,
-    pub fx: bool,
 }
 
 impl Default for PanelsOpen {
@@ -137,7 +134,6 @@ impl Default for PanelsOpen {
             snapshots: true,
             groups: true,
             layout: true,
-            fx: true,
         }
     }
 }
@@ -149,7 +145,6 @@ impl PanelsOpen {
             Panel::Snapshots => &mut self.snapshots,
             Panel::Groups => &mut self.groups,
             Panel::Layout => &mut self.layout,
-            Panel::Fx => &mut self.fx,
         };
         *slot = !*slot;
     }
@@ -247,8 +242,7 @@ fn edge_line(scale: f32) -> Element<'static, Message> {
 /// the whole point being asked for ("rabattable"), not just a visual
 /// nicety.
 pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
-    // Capped (`app::sidebar_scale`): a column of small controls gains
-    // nothing from the strips' full zoom.
+    // The zoom, kept readable at the low end (`app::sidebar_scale`).
     let scale = crate::app::sidebar_scale(state);
 
     // Collapsed, the rail is exactly the tab plus its own padding — the
@@ -260,17 +254,29 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         let (status_color, _) = device_state(state);
         let rail = column![
             panel_toggle(false, scale),
-            text("●").size(theme::TEXT_XS * scale).color(status_color),
+            text("\u{25CF}").size(theme::TEXT_XS * scale).color(status_color),
             // The device card is folded away with the panel; its settings
-            // stay one click off.
+            // stay one click off, behind the card's own sign.
             hint(
-                button(text("\u{2699}").size(theme::TEXT_SM * scale).center())
+                button(sliders_icon(state.show_device_panel, scale))
+                    .padding(0)
+                    .width(Length::Fixed(TOGGLE_W * scale))
+                    .height(Length::Fixed(TOGGLE_H * scale))
+                    .style(theme::slot_button(state.show_device_panel))
+                    .on_press(Message::ToggleDevicePanel),
+                "Device settings",
+                scale,
+            ),
+            // Reset Mix lives in the Snapshots panel, folded away with
+            // the rest: one click off here too.
+            hint(
+                button(text("\u{21ba}").size(theme::TEXT_SM * scale).center())
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
                     .style(theme::ghost_button)
-                    .on_press(Message::ToggleDevicePanel),
-                "Device settings",
+                    .on_press(Message::ToggleResetMix),
+                "Reset mix",
                 scale,
             ),
         ]
@@ -303,7 +309,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         device_chip(state, scale),
         undo_redo_row(state, scale),
         msf_row(state, scale),
-        fx_panel(state, scale),
+        fx_row(state, scale),
         panel(options_panel(state, scale), scale),
         panel(snapshots_panel(state, scale), scale),
         panel(groups_panel(state, scale), scale),
@@ -339,7 +345,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         container(
             row![
                 resize_strip(scale),
-                column![content, zoom_bar(state, scale)].width(Length::Fill)
+                column![content].width(Length::Fill)
             ]
             .height(Length::Fill),
         )
@@ -348,51 +354,6 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
         .style(theme::top_bar),
     )
     .on_double_click(Message::ToggleSidebar)
-    .into()
-}
-
-/// The zoom control, fixed at the foot of the column: `-  100%  +`.
-/// The zoom was Ctrl+wheel / Ctrl+= only, which nothing on screen
-/// mentioned. The percentage resets to 100 %. (A fit-to-window mode lived
-/// next to it for a day and was removed: see GUI-NOTES.md.)
-fn zoom_bar(state: &TuxMix, scale: f32) -> Element<'_, Message> {
-    let pct = format!("{:.0}%", state.ui_scale * 100.0);
-    let cell = |label: &'static str| {
-        button(text(label).size(theme::TEXT_SM * scale).center())
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-            .width(Length::Fixed(26.0 * scale))
-    };
-    container(
-        row![
-            hint(
-                cell("\u{2212}")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomOut),
-                "Zoom out (Ctrl -)",
-                scale,
-            ),
-            hint(
-                button(text(pct).size(theme::TEXT_XS * scale).center())
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                    .width(Length::Fill)
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomReset),
-                "Reset to 100% (Ctrl 0)",
-                scale,
-            ),
-            hint(
-                cell("+")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomIn),
-                "Zoom in (Ctrl +)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .width(Length::Fill)
     .into()
 }
 
@@ -498,9 +459,11 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
-                    text("\u{2699}")
-                        .size(theme::TEXT_SM * scale)
-                        .color(theme::TEXT_SEC),
+                    // The card's settings: not a gear, which is the top
+                    // bar's sign for the app's own settings.
+                    container(sliders_icon(state.show_device_panel, scale))
+                        .width(Length::Fixed(TOGGLE_W * scale))
+                        .height(Length::Fixed(theme::TEXT_MD * 1.4 * scale)),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center),
@@ -521,7 +484,7 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         // A narrow sidebar clips a long model name instead of letting it
         // run past the card's border.
         .clip(true),
-        "Device settings: clock, sample rate, pitch, global options",
+        "Device settings",
         scale,
     )
 }
@@ -624,9 +587,9 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 ))
                 .on_press(Message::GlobalMuteToggle),
             if mute_held {
-                "Mute master: bring the held mutes back"
+                "Restore mutes"
             } else {
-                "Mute master: switch the active mutes off"
+                "Unmute all"
             },
             scale,
         ),
@@ -639,9 +602,9 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 ))
                 .on_press(Message::GlobalSoloToggle),
             if solo_held {
-                "Solo master: bring the held solos back"
+                "Restore solos"
             } else {
-                "Solo master: switch the active solos off"
+                "Clear all solos"
             },
             scale,
         ),
@@ -649,7 +612,7 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             cell("F")
                 .style(theme::toggle_button(has_group, theme::ACCENT))
                 .on_press_maybe(has_group.then_some(Message::ClearSelection)),
-            "Fader group (Ctrl/Shift-click strips): clear it",
+            "Clear the fader group",
             scale,
         ),
     ]
@@ -657,24 +620,64 @@ fn msf_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     .width(Length::Fill);
     if state.device.protocol_features() {
         r = r.push(hint(
-            cell("DIM")
+            cell("dim")
                 .style(theme::toggle_button(
-                    state.device.settings().dim,
+                    crate::app::dim_engaged(state),
                     theme::ACCENT,
                 ))
                 .on_press(Message::DimToggle),
-            "Dim the phones output (also the front-panel DIM button)",
+            "Dim",
             scale,
         ));
     }
     r.into()
 }
 
+/// TotalMix's FX button: shows or hides the reverb and the echo in the
+/// Mixer (`TuxMix::fx_shown`). Only for a card that can return them, and
+/// pressable only where the Mixer is in view. Graphite rather than white
+/// when on: it says what is shown, not that an effect runs.
+fn fx_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    if !state.device.has_host_fx() {
+        return iced::widget::Space::new().height(0.0).into();
+    }
+    let in_mixer = state.view == crate::app::View::Mixer;
+    hint(
+        button(text("FX").size(theme::TEXT_SM * scale).width(Length::Fill).center())
+            .padding(theme::SPACE_SM * scale)
+            .width(Length::Fill)
+            .style(theme::view_toggle(state.fx_shown))
+            .on_press_maybe(in_mixer.then_some(Message::ToggleFx)),
+        match (in_mixer, state.fx_shown) {
+            (false, _) => "Reverb and echo: in the Mixer",
+            (true, true) => "Hide the reverb and echo",
+            (true, false) => "Show the reverb and echo",
+        },
+        scale,
+    )
+}
+
+/// The device's settings sign (`widgets::sliders_icon`), on the card and
+/// on the folded rail; its knobs move while the device popover is open.
+fn sliders_icon(open: bool, scale: f32) -> Element<'static, Message> {
+    iced::widget::canvas(crate::widgets::sliders_icon::SlidersIcon {
+        // The idle grey of the buttons beside it (the panel toggle, the
+        // top bar's gear), white while its popover is open, as
+        // `theme::slot_button` does for a label.
+        color: if open { theme::TEXT_PRIMARY } else { theme::TEXT_SEC },
+        open,
+        scale,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
 /// A short tooltip under a sidebar control, in the same chip as the panel
 /// toggle's.
 fn hint<'a>(
     content: impl Into<Element<'a, Message>>,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     scale: f32,
 ) -> Element<'a, Message> {
     iced::widget::tooltip(
@@ -688,7 +691,7 @@ fn hint<'a>(
 }
 
 /// One panel's header — the sidebar's only structure. The same
-/// vocabulary as the mixer's `section_header` (accent tick, label, rule
+/// vocabulary as `app.rs::section_header` (accent tick, label, rule
 /// trailing right) at sidebar scale, with a collapse chevron at the end. This replaced a boxed chip: four
 /// identical bordered headers stacked in one column gave the panels
 /// exactly the weight of the controls inside them, so neither read as
@@ -819,12 +822,11 @@ fn segment_track<'a>(
         .into()
 }
 
-/// Numbered slots (Snapshots, Mixer Layouts) as a two-column grid of
-/// equal cells, like the slot buttons on a hardware console, instead of a
+/// Numbered slots (Snapshots, Mixer Layouts) as a two-column grid, not a
 /// list of full-width rows: eight rows of "Mix n" were the tallest thing
-/// in the column for the least information. The selected slot is a switch
-/// position, not an "on" state, so it takes `segment_button`'s graphite
-/// thumb, same as every other position in this column.
+/// in the column for the least information. Each slot is drawn as
+/// TotalMix draws it, an LED then the name with no box (`slot_led`,
+/// `slot_button`).
 fn slot_grid<'a>(
     count: u8,
     prefix: &'a str,
@@ -848,7 +850,7 @@ fn slot_grid<'a>(
                 None
             } else {
                 Some(Color {
-                    a: 0.7,
+                    a: 0.85,
                     ..theme::TEXT_SEC
                 })
             };
@@ -861,7 +863,7 @@ fn slot_grid<'a>(
                         .color_maybe(name_color),
                     text("\u{25CF}")
                         .size(theme::TEXT_MICRO * scale)
-                        .color(theme::YSIM),
+                        .color(theme::ACCENT),
                 ]
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center)
@@ -877,11 +879,22 @@ fn slot_grid<'a>(
             } else {
                 "Empty: select it, then store".to_string()
             };
+            // TotalMix's slot: a small LED before the name, lit for the
+            // slot in use, half-lit for one that holds something, dark when
+            // empty; no box around the name, only a fill under the cursor.
+            let led = container(iced::widget::Space::new())
+                .width(Length::Fixed(theme::SLOT_LED_W * scale))
+                .height(Length::Fixed(theme::SLOT_LED_H * scale))
+                .style(theme::slot_led(is_active, is_stored));
             line = line.push(iced::widget::tooltip(
-                button(container(label).center_x(Length::Fill))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
+                button(
+                    row![led, label]
+                        .spacing(theme::SPACE_SM * scale)
+                        .align_y(iced::Alignment::Center),
+                )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                     .width(Length::Fill)
-                    .style(theme::segment_button(is_active))
+                    .style(theme::slot_button(is_active))
                     .on_press(on_press(n)),
                 container(text(tip).size(theme::TEXT_XS * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
@@ -925,8 +938,9 @@ fn store_row(
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) are real.
 /// The rest of TotalMix's panel was dropped rather than shown as dead
 /// switches: "routing: free" (editing several submixes at once) and
-/// "show: trim" have no counterpart here, "meters: post FX" is moot without an FX
-/// engine and "RMS" needs a numeric level readout the strips do not have.
+/// "show: trim" have no counterpart here. "meters" (TotalMix's "post FX")
+/// shows when the driver can switch the unit's meters, "level" (its
+/// "RMS") when the unit reports RMS levels.
 fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -985,10 +999,43 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         if has_labels {
             names
         } else {
-            hint(names, "Double-click a strip's name to rename it", scale)
+            hint(names, "Double-click a name to rename", scale)
         },
         scale,
     ));
+
+    // TotalMix's meters "post FX": the unit's input meters before or after
+    // the EQ. Only with a driver that can switch it.
+    if state.device.meter_post_fx().is_some() {
+        body = body.push(options_row(
+            Some("meters"),
+            segmented_row(
+                "pre fx",
+                "post fx",
+                !state.meter_post_fx,
+                Some(Message::SetMeterPostFx(false)),
+                Some(Message::SetMeterPostFx(true)),
+                scale,
+            ),
+            scale,
+        ));
+    }
+
+    // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
+    if state.device.rms_levels().is_some() {
+        body = body.push(options_row(
+            Some("level"),
+            segmented_row(
+                "peak",
+                "rms",
+                !state.meter_rms,
+                Some(Message::SetMeterRms(false)),
+                Some(Message::SetMeterRms(true)),
+                scale,
+            ),
+            scale,
+        ));
+    }
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
@@ -1037,6 +1084,22 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         Message::SnapshotStore,
         scale,
     ));
+    // TotalMix's Options > Reset Mix lives beside the stored mixes: both
+    // replace the mix in one click, and both are undone with Ctrl+Z. A
+    // boxed button, like the Groups panel's "edit" and "clear": as flat
+    // grey text beside "select a slot to store" it read as one more hint.
+    body = body.push(
+        button(
+            text("reset mix")
+                .size(theme::TEXT_XS * scale)
+                .width(Length::Fill)
+                .center(),
+        )
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .width(Length::Fill)
+            .style(theme::action_button)
+            .on_press(Message::ToggleResetMix),
+    );
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
@@ -1070,23 +1133,23 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
-    // Column captions at `TEXT_MICRO`, a tier below the `M1`/`S1`/`1`
-    // labels they sit over, so the cells read as the panel's content and
-    // these as their headers.
+    // Column captions in the secondary colour over the `M1`/`S1`/`1`
+    // cells, so the cells read as the panel's content and these as their
+    // headers. (They were a size smaller too, 8 px: too small to read.)
     body = body.push(
         row![
             text("mute")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),
             text("solo")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),
             text("fader")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_XS * scale)
                 .color(theme::TEXT_SEC)
                 .width(Length::Fill)
                 .center(),
@@ -1117,21 +1180,31 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     }
 
     // Edit mode is a switch position, not a lit channel: it says where a
-    // click on the cells above will land, so it gets the dim pill. "clear"
-    // is the pair's destructive half and stays flat — as a `plain_button`
-    // it was the lightest-colored box in the whole column, which read as
-    // the most important thing in the panel.
+    // click on the cells above will land, so it is a one-cell segment (the
+    // graphite thumb when on). "clear" is an action, in the one action
+    // style (`theme::action_button`), the same dark outlined box at rest,
+    // so the pair still reads as one row.
     body = body.push(
         row![
-            button(text("edit").size(theme::TEXT_XS * scale).center())
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .style(theme::segment_button(state.group_editing))
-                .on_press(Message::GroupEditToggle),
+            container(
+                button(
+                    text("edit")
+                        .size(theme::TEXT_XS * scale)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .width(Length::Fill)
+                    .style(theme::segment_cell(state.group_editing))
+                    .on_press(Message::GroupEditToggle),
+            )
+            .padding(theme::SPACE_HAIRLINE)
+            .width(Length::Fill)
+            .style(theme::segment_track),
             button(text("clear").size(theme::TEXT_XS * scale).center())
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::action_button)
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),
@@ -1150,31 +1223,6 @@ const LAYOUT_COUNT: u8 = 6;
 /// persisted to disk per slot (see `layouts.rs`, mirroring `scenes.rs`'s
 /// own file-per-slot pattern). TotalMix's "all/submix" scope row is not
 /// here: a layout is not scoped per submix in this app's model.
-/// TotalMix FX's reverb and echo (see `fx_panel`), for a card that can
-/// return them; nothing otherwise.
-fn fx_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
-    if !state.device.has_host_fx() {
-        return iced::widget::Space::new().height(0.0).into();
-    }
-    let header = panel_header(
-        "fx",
-        state.sidebar_panels_open.fx,
-        Message::ToggleSidebarPanel(Panel::Fx),
-        scale,
-    );
-    let content: Element<'_, Message> = if state.sidebar_panels_open.fx {
-        column![
-            header,
-            container(crate::fx_panel::body(state, scale)).padding(indent(CONTENT_INDENT * scale))
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .into()
-    } else {
-        header
-    };
-    panel(content, scale)
-}
-
 fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "mixer layout",
@@ -1208,6 +1256,27 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         Message::LayoutStore,
         scale,
     ));
+    // TotalMix's Channel Layout: which strips the Mixer shows. Stored in
+    // the slot with the collapsed strips. A boxed button like Snapshots'
+    // "reset mix", so both panels end the same way (slots, hint, action):
+    // as flat grey text under "select a slot to store" it read as one more
+    // hint.
+    let channels = match state.hidden.len() {
+        0 => "channel layout".to_string(),
+        n => format!("channel layout \u{00b7} {n} hidden"),
+    };
+    body = body.push(
+        button(
+            text(channels)
+                .size(theme::TEXT_XS * scale)
+                .width(Length::Fill)
+                .center(),
+        )
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+        .width(Length::Fill)
+        .style(theme::action_button)
+        .on_press(Message::ToggleChannelLayout),
+    );
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)

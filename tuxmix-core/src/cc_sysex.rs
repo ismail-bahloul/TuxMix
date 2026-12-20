@@ -465,11 +465,30 @@ mod alsa_port {
         }
 
         fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            match self.input.io().read(buf) {
-                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(0),
-                r => r,
-            }
+            midi_read(self.input.io().read(buf))
         }
+    }
+
+    fn midi_read(result: std::io::Result<usize>) -> std::io::Result<usize> {
+        match result {
+            // alsa 0.9 passes the negative errno through to std::io.
+            Err(e) if e.raw_os_error().is_some_and(|n| n == libc::EAGAIN || n == -libc::EAGAIN) => {
+                Ok(0)
+            }
+            other => other,
+        }
+    }
+
+    #[test]
+    fn an_idle_midi_port_stays_connected() {
+        use std::io::Error;
+
+        for code in [-libc::EAGAIN, libc::EAGAIN] {
+            assert_eq!(midi_read(Err(Error::from_raw_os_error(code))).unwrap(), 0);
+        }
+        let err = midi_read(Err(Error::from_raw_os_error(-libc::ENODEV))).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(-libc::ENODEV));
+        assert_eq!(midi_read(Ok(7)).unwrap(), 7);
     }
 
     impl CcSysex<AlsaMidi> {

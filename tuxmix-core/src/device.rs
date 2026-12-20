@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Ismaïl Bahloul
 
 use crate::channel::{
-    ChannelId, ChannelType, EqBandType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
+    ChannelEq, ChannelId, ChannelType, EqParam, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
 };
 use crate::error::Error;
 use crate::scene::Scene;
@@ -211,6 +211,13 @@ pub trait RmeDevice {
     /// false "disconnected".
     fn is_connected(&self) -> bool {
         true
+    }
+
+    /// The controls that no longer reach the unit, by name, for the UI to
+    /// report. Empty unless the backend can tell: the ALSA backend lists
+    /// the class-compliant crosspoints a kernel bug has stranded.
+    fn stuck_controls(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Number of physical stereo output pairs on this device.
@@ -428,6 +435,23 @@ pub trait RmeDevice {
         false
     }
 
+    /// The output pair the unit's own Dim, CUE and Mono act on, when it
+    /// can be moved (kernel driver 0.2.7's `Main Out`, TotalMix FX's
+    /// "assign > Main Out"); `None` when they stay on the profile's Main.
+    fn main_out(&self) -> Option<usize> {
+        None
+    }
+
+    /// Moves the unit's Main to output pair `pair`: Dim, CUE and Mono act
+    /// there from now on, and one that is engaged moves with it. Writes
+    /// nothing to the unit when none is engaged, as TotalMix.
+    fn set_main_out(&mut self, pair: usize) -> Result<(), Error> {
+        let _ = pair;
+        Err(Error::InvalidChannel(
+            "Main Out is not supported on this backend".into(),
+        ))
+    }
+
     /// Whether the card can return host effects: kernel driver 0.2.5's
     /// `Host FX Switch` and its 14-channel PCMs (see [`crate::host_fx`]).
     fn has_host_fx(&self) -> bool {
@@ -440,6 +464,21 @@ pub trait RmeDevice {
         let _ = on;
         Err(Error::InvalidChannel(
             "Host effects are not supported on this backend".into(),
+        ))
+    }
+
+    /// Whether the unit's meters show the inputs after their EQ (TotalMix
+    /// FX's "post FX" meter option): `None` when the backend cannot say
+    /// or set it (kernel driver 0.2.8's `Meter Post FX Switch`).
+    fn meter_post_fx(&self) -> Option<bool> {
+        None
+    }
+
+    /// Sets the meters before (`false`) or after (`true`) the inputs' EQ.
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "Post FX meters are not supported on this backend".into(),
         ))
     }
 
@@ -548,8 +587,10 @@ pub trait RmeDevice {
     fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
         let (l, r) = (pair * 2, pair * 2 + 1);
         if self.output_linked(pair) {
-            self.set_volume(ChannelId::Output(l), 0, volume)?;
-            self.set_volume(ChannelId::Output(r), 0, volume)?;
+            // The pair's balance stays where it is.
+            let (gl, gr) = balance_gains(self.output_balance(pair));
+            self.set_volume(ChannelId::Output(l), 0, volume * gl)?;
+            self.set_volume(ChannelId::Output(r), 0, volume * gr)?;
         } else {
             self.set_volume(ChannelId::Output(if which == 0 { l } else { r }), 0, volume)?;
         }
@@ -590,6 +631,52 @@ pub trait RmeDevice {
             card: self.model_name().to_string(),
             missing: "raw crosspoint writes".into(),
         })
+    }
+
+    /// Whether output pair `pair` has a balance: a linked pair with a
+    /// master per side. The USB backend's one-channel-per-pair outputs have
+    /// none.
+    fn has_output_balance(&self, pair: usize) -> bool {
+        self.output_linked(pair)
+            && pair < self.output_pair_count()
+            && self.outputs().len() == self.output_pair_count() * 2
+    }
+
+    /// Output pair `pair`'s level and balance (-100..=100), from its two
+    /// masters (see [`balance_join`]). The unit has no balance register:
+    /// TotalMix FX sets the two masters apart (usbmon, 2026-12-05), and
+    /// so does the front panel's balance wheel.
+    fn output_level_balance(&self, pair: usize) -> (f32, i8) {
+        let side = |c: usize| self.outputs().get(c).map_or(0.0, |o| o.volume);
+        if !self.has_output_balance(pair) {
+            return (side(pair * 2), 0);
+        }
+        balance_join(side(pair * 2), side(pair * 2 + 1))
+    }
+
+    /// Output pair `pair`'s balance, see [`Self::output_level_balance`].
+    fn output_balance(&self, pair: usize) -> i8 {
+        self.output_level_balance(pair).1
+    }
+
+    /// Sets output pair `pair`'s balance: the far side drops, linearly,
+    /// the near one keeps the pair's level (TotalMix FX's output pan knob,
+    /// [`balance_gains`]).
+    fn set_output_balance(&mut self, pair: usize, pan: i8) -> Result<(), Error> {
+        if !self.has_output_balance(pair) {
+            return Err(Error::InvalidChannel(format!(
+                "Output pair {pair} has no balance"
+            )));
+        }
+        let (level, _) = self.output_level_balance(pair);
+        let (gl, gr) = balance_gains(pan);
+        // Only the side that moves is written, as TotalMix does.
+        for (c, v) in [(pair * 2, level * gl), (pair * 2 + 1, level * gr)] {
+            if self.outputs().get(c).map(|o| o.volume) != Some(v) {
+                self.set_volume(ChannelId::Output(c), 0, v)?;
+            }
+        }
+        Ok(())
     }
 
     /// Sets output pair `pair`'s mute, respecting its link state — same
@@ -646,10 +733,25 @@ pub trait RmeDevice {
             .is_none_or(|c| c.channel_type != ChannelType::Mic)
     }
 
+    /// Whether input `idx` is one side of a hardware stereo source (AS1/2
+    /// or an ADAT pair on a Babyface Pro), whose pan is the pair's balance
+    /// (`balance_gains`), shared by both sides and written on both by
+    /// [`Self::set_pan`]. `false`, the default, for a source with a pan of
+    /// its own, which a linked pair puts left and right instead.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        let _ = idx;
+        false
+    }
+
     /// Sets whether input pair `pair` is linked. Linking puts the pair's
     /// two channels left and right in every submix, as TotalMix does
     /// (see [`Self::set_input_pair_pan`]); unlinking leaves them there.
+    /// A hardware stereo pair is already left and right: like a playback
+    /// pair, linking takes its two sides as a level and a balance, and
+    /// unlinking gives each side the level it really sends. Neither
+    /// writes anything.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        let was_linked = self.input_pair_linked(pair);
         let defaults: Vec<bool> = (0..=pair)
             .map(|p| self.input_pair_linked_by_default(p))
             .collect();
@@ -658,6 +760,14 @@ pub trait RmeDevice {
             v.push(defaults[v.len()]);
         }
         v[pair] = linked;
+        if self.input_pan_is_balance(pair * 2) {
+            if was_linked && !linked {
+                split_input_model(self.inputs_mut(), pair * 2);
+            } else if !was_linked && linked {
+                join_input_model(self.inputs_mut(), pair * 2);
+            }
+            return Ok(());
+        }
         if linked {
             for out in 0..self.output_pair_count() {
                 let pan = self.input_pair_pan(pair, out);
@@ -671,8 +781,12 @@ pub trait RmeDevice {
     /// its left channel is hard left and its right channel hard right.
     /// Channels that are not in that shape (both centred, as they were
     /// before a linked pair was panned this way) read as 0.
+    /// A hardware stereo pair's pan is its balance, the same on both sides.
     fn input_pair_pan(&self, pair: usize, output: usize) -> i8 {
         let l = self.pan(ChannelId::Input(pair * 2), output).unwrap_or(0);
+        if self.input_pan_is_balance(pair * 2) {
+            return l;
+        }
         let r = self
             .pan(ChannelId::Input(pair * 2 + 1), output)
             .unwrap_or(0);
@@ -683,11 +797,21 @@ pub trait RmeDevice {
     /// channel goes hard left and the right one hard right; panning moves
     /// both together, so that at +100 both are hard right.  Writing the
     /// same pan to both channels instead made the pair mono (TuxMix#23).
-    /// A source that has no pan of its own (a hardware stereo pair such
-    /// as AS1/2 or ADAT) is already left and right, and is left alone.
+    /// A source that has no pan of its own is already left and right, and
+    /// is left alone.  A hardware stereo pair (see
+    /// [`Self::input_pan_is_balance`]) takes `pan` as its balance: set as
+    /// two channel pans there, each one became the pair's balance in turn,
+    /// so the right one's +100 turned the left side off in every submix
+    /// and the knob went the wrong way.
     fn set_input_pair_pan(&mut self, pair: usize, output: usize, pan: i8) -> Result<(), Error> {
-        let (pl, pr) = linked_pair_pans(pan);
         let (l, r) = (ChannelId::Input(pair * 2), ChannelId::Input(pair * 2 + 1));
+        if self.input_pan_is_balance(pair * 2) {
+            if self.pan(l, output).ok() == Some(pan) {
+                return Ok(());
+            }
+            return self.set_pan(l, output, pan);
+        }
+        let (pl, pr) = linked_pair_pans(pan);
         if self.pan(l, output).ok() == Some(pl) && self.pan(r, output).ok() == Some(pr) {
             return Ok(());
         }
@@ -710,8 +834,10 @@ pub trait RmeDevice {
     ) -> Result<(), Error> {
         let (l, r) = (pair * 2, pair * 2 + 1);
         if self.input_pair_linked(pair) {
-            let pan = self.input_pair_pan(pair, output);
-            self.set_input_pair_pan(pair, output, pan)?;
+            if !self.input_pan_is_balance(l) {
+                let pan = self.input_pair_pan(pair, output);
+                self.set_input_pair_pan(pair, output, pan)?;
+            }
             self.set_volume(ChannelId::Input(l), output, volume)?;
             self.set_volume(ChannelId::Input(r), output, volume)?;
         } else {
@@ -898,67 +1024,40 @@ pub trait RmeDevice {
         ))
     }
 
-    // ── Hardware DSP EQ (3-band + low cut, analog inputs only) ──────
-    // The device DSP does the biquad math — these just carry the plain
-    // freq/Q/gain/type parameters, see `channel::InputEq`.
+    // ── Hardware DSP EQ (3-band + low cut) ──────────────────────────
+    // The device DSP does the biquad math — this just carries the plain
+    // freq/Q/gain/type parameters, see `channel::ChannelEq`.
 
-    /// Enable/bypass an input's EQ strip. Errors if the input has no
-    /// EQ (only the 4 analog inputs do — see [`InputChannel::eq`]).
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let _ = (idx, on);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
+    /// The EQ of an input or output channel, `None` where there is none.
+    fn eq(&self, channel: ChannelId) -> Option<ChannelEq> {
+        match channel {
+            ChannelId::Input(i) => self.inputs().get(i)?.eq,
+            ChannelId::Output(i) => self.outputs().get(i)?.eq,
+            ChannelId::Playback(_) => None,
+        }
     }
 
-    /// Set one band's filter type (`band` is 0-2 for bands 1-3).
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: EqBandType,
-    ) -> Result<(), Error> {
-        let _ = (idx, band, band_type);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
+    /// The channels the EQ of `channel` is written to: both sides of a
+    /// linked pair, the left one first, or the one channel.
+    fn eq_channels(&self, channel: ChannelId) -> Vec<ChannelId> {
+        match channel {
+            ChannelId::Input(i) if self.input_pair_linked(i / 2) => {
+                vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)]
+            }
+            ChannelId::Output(i) if self.output_linked(i / 2) => {
+                vec![ChannelId::Output(i & !1), ChannelId::Output(i | 1)]
+            }
+            _ => vec![channel],
+        }
     }
 
-    /// Set one band's center/corner frequency (20-20000 Hz).
-    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        let _ = (idx, band, freq_hz);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set one band's Q factor (0.05-10.0).
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        let _ = (idx, band, q);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set one band's gain (-24.0..+24.0 dB).
-    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        let _ = (idx, band, gain_db);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set the low-cut filter's corner frequency (20-20000 Hz).
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        let _ = (idx, freq_hz);
-        Err(Error::InvalidChannel(
-            "EQ is not supported on this backend".into(),
-        ))
-    }
-
-    /// Set the low-cut filter's slope (6, 12, 18, or 24 dB/octave).
-    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        let _ = (idx, slope_db_oct);
+    /// Changes one setting of a channel's EQ. A linked pair has one EQ, its
+    /// left side's: both sides get it whole, as TotalMix FX writes them.
+    ///
+    /// The unit runs a limited number of EQs. Switching on one more is
+    /// [`Error::EqNoRoom`], for both sides of a pair or for none.
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
+        let _ = (channel, param);
         Err(Error::InvalidChannel(
             "EQ is not supported on this backend".into(),
         ))
@@ -1034,6 +1133,148 @@ pub trait RmeDevice {
     /// `None` when it does not report them. Does not drain.
     fn output_levels(&self) -> Option<Vec<f32>> {
         None
+    }
+
+    /// The RMS levels the unit measured over the last [`Self::meters`]
+    /// drain, for TotalMix FX's "RMS" meters, or `None` when it does not
+    /// report them. Does not drain.
+    fn rms_levels(&self) -> Option<RmsLevels> {
+        None
+    }
+}
+
+/// RMS levels, as linear amplitudes (1.0 = 0 dBFS; a full-scale sine
+/// reads -3 dB, as in TotalMix FX without its "RMS +3 dB" preference), one
+/// per channel. A bank the backend does not measure is empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RmsLevels {
+    pub inputs: Vec<f32>,
+    pub playbacks: Vec<f32>,
+    pub outputs: Vec<f32>,
+}
+
+/// The share of a stereo strip's level each side keeps at balance `pan`
+/// (-100..=100), as TotalMix FX writes it: only the far side drops, and
+/// linearly. R50 halves the left side and leaves the right one alone
+/// (usbmon on TotalMix FX, 2026-11-26, for a stereo input; the same law
+/// on an output's two masters, 2026-12-05).
+pub fn balance_gains(pan: i8) -> (f32, f32) {
+    let p = f32::from(pan.clamp(-100, 100)) / 100.0;
+    (1.0 - p.max(0.0), 1.0 - (-p).max(0.0))
+}
+
+/// A stereo strip's (level, balance) back from its two sides: the louder
+/// side is the level, the quieter one tells the balance.
+pub fn balance_join(l: f32, r: f32) -> (f32, i8) {
+    let level = l.max(r);
+    if level <= 0.0 {
+        return (0.0, 0);
+    }
+    let pan = if l < r {
+        (1.0 - l / r) * 100.0
+    } else {
+        -(1.0 - r / l) * 100.0
+    };
+    (level, pan.round().clamp(-100.0, 100.0) as i8)
+}
+
+/// A split pair's strip once joined again, from what its two channels
+/// send, each as (level, pan): the louder side is the level and the other
+/// one the balance (see [`balance_join`]). TotalMix FX writes nothing at a
+/// join and keeps the two sides as they were: the next fader move scales
+/// both (usbmon by an Audra user, babyface-pro-linux #78: left 0x3b3,
+/// right 0x34c, then 0x3e9 / 0x37c after the move). Not measured with the
+/// right side the louder one.
+pub fn joined_pair(left: (f32, i8), right: (f32, i8)) -> (f32, i8) {
+    let (gl, _) = balance_gains(left.1);
+    let (_, gr) = balance_gains(right.1);
+    balance_join(left.0 * gl, right.0 * gr)
+}
+
+/// The two sides of a stereo pair in a model, each as its levels and pans
+/// by output pair.
+type Sides<'a> = [(&'a mut [f32], &'a mut [i8]); 2];
+
+/// Joins a stereo pair's two `sides`, as [`joined_pair`] says, in every
+/// output pair. Writes nothing.
+fn join_sides([(lv, lp), (rv, rp)]: Sides) {
+    let outs = lv.len().min(lp.len()).min(rv.len()).min(rp.len());
+    for out in 0..outs {
+        let (volume, pan) = joined_pair((lv[out], lp[out]), (rv[out], rp[out]));
+        (lv[out], lp[out], rv[out], rp[out]) = (volume, pan, volume, pan);
+    }
+}
+
+/// Splits a stereo pair's two `sides`: each takes the level it really
+/// sends, the strip's level times its share of the balance
+/// ([`balance_gains`]), and no balance of its own, in every output pair.
+/// Writes nothing.
+fn split_sides(sides: Sides) {
+    for (side, (v, p)) in sides.into_iter().enumerate() {
+        for (v, p) in v.iter_mut().zip(p.iter_mut()) {
+            let (gl, gr) = balance_gains(*p);
+            *v *= if side == 0 { gl } else { gr };
+            *p = 0;
+        }
+    }
+}
+
+/// Joins playback pair `left`/`left + 1` in a model, as
+/// [`joined_pair`] says, in every output pair. Writes nothing.
+pub fn join_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if let [l, r, ..] = playbacks.get_mut(left..).unwrap_or_default() {
+        join_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// Splits playback pair `left`/`left + 1` in a model (see `split_sides`).
+/// Writes nothing, as TotalMix FX at a split (babyface-pro-linux #78).  A
+/// side kept the old balance before, and its fader still scaled what it
+/// wrote by it: after a join with the right side the louder, the right
+/// fader set to 0.6 wrote 0.3.
+pub fn split_playback_model(playbacks: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if let [l, r, ..] = playbacks.get_mut(left..).unwrap_or_default() {
+        split_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// [`join_playback_model`] for a hardware stereo input pair (AS1/2, ADAT),
+/// whose pan is a balance: see [`RmeDevice::input_pan_is_balance`].
+pub fn join_input_model(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        join_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// [`split_playback_model`] for a hardware stereo input pair.
+pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        split_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// Takes the input and output pairs' stereo links back from `saved`, for a
+/// card that was read when it opened. Writes nothing, where
+/// [`RmeDevice::set_input_pair_linked`] would pan a pair it links: the
+/// levels are already the card's.
+pub(crate) fn restore_links<D: RmeDevice + ?Sized>(dev: &mut D, saved: &DeviceSettings) {
+    let pairs = dev.inputs().len() / 2;
+    let before: Vec<bool> = (0..pairs).map(|p| dev.input_pair_linked(p)).collect();
+    let settings = dev.settings_mut();
+    settings.input_pair_link = saved.input_pair_link.clone();
+    settings.output_link = saved.output_link.clone();
+    for (pair, was_linked) in before.into_iter().enumerate() {
+        let linked = dev.input_pair_linked(pair);
+        // A hardware stereo pair's levels are kept as a level and a balance
+        // while it is linked, and per side once split.
+        if linked == was_linked || !dev.input_pan_is_balance(pair * 2) {
+            continue;
+        }
+        if linked {
+            join_input_model(dev.inputs_mut(), pair * 2);
+        } else {
+            split_input_model(dev.inputs_mut(), pair * 2);
+        }
     }
 }
 

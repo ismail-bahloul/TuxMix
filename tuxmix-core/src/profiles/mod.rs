@@ -149,7 +149,15 @@ mod tests {
         let in3 = p.input_caps(2);
         assert!(!in3.phantom && in3.eq && in3.has_sensitivity_switch());
         assert_eq!(in3.gain.unwrap().max_db, 9);
-        assert_eq!(p.input_caps(4), crate::profile::InputCaps::NONE);
+        // AS1/2 and ADAT have an EQ and nothing else to switch.
+        assert_eq!(
+            p.input_caps(4),
+            crate::profile::InputCaps {
+                eq: true,
+                ..crate::profile::InputCaps::NONE
+            }
+        );
+        assert!(p.input_has_phase(3) && !p.input_has_phase(4));
         assert_eq!(p.input_caps(99), crate::profile::InputCaps::NONE);
     }
 }

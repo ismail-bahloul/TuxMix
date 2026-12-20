@@ -5,3 +5,8 @@
 # `uaccess` grants the logged-in user access through logind, without a
 # group to join. It must run before 73-seat-late.rules, hence 70-.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a39", ATTR{idProduct}=="3fc0", TAG+="uaccess"
+
+# The CPU latency request behind "Keep the CPUs awake while the card
+# plays" (TuxMix settings). Root-only on most systems; the request only
+# lasts while TuxMix holds the file open.
+KERNEL=="cpu_dma_latency", SUBSYSTEM=="misc", TAG+="uaccess"

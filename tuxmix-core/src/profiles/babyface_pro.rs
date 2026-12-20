@@ -32,6 +32,24 @@ const INSTRUMENT: InputCaps = InputCaps {
     ..InputCaps::NONE
 };
 
+/// AS1/2 and ADAT: nothing but the EQ strip every channel has (TotalMix
+/// FX and the kernel driver, 2026-12-16).
+const DIGITAL: InputCaps = InputCaps {
+    eq: true,
+    ..InputCaps::NONE
+};
+
+/// How many mono EQs the unit's DSP runs at a sample rate, inputs and
+/// outputs together: what TotalMix FX allows, and the kernel driver after
+/// it (babyface-pro-linux, PROTOCOL.md "EQ slots and channels").
+pub fn eq_slots(sample_rate: u32) -> usize {
+    match sample_rate {
+        0..=48_000 => 21,
+        48_001..=96_000 => 10,
+        _ => 5,
+    }
+}
+
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: "babyface_pro",
     card_substring: "Babyface Pro",
@@ -41,22 +59,22 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
         InputSpec::new("AN2", ChannelType::Mic, MIC),
         InputSpec::new("IN3", ChannelType::Instrument, INSTRUMENT),
         InputSpec::new("IN4", ChannelType::Instrument, INSTRUMENT),
-        InputSpec::plain("AS1", ChannelType::Line),
-        InputSpec::plain("AS2", ChannelType::Line),
-        InputSpec::plain("ADAT3", ChannelType::ADAT),
-        InputSpec::plain("ADAT4", ChannelType::ADAT),
-        InputSpec::plain("ADAT5", ChannelType::ADAT),
-        InputSpec::plain("ADAT6", ChannelType::ADAT),
-        InputSpec::plain("ADAT7", ChannelType::ADAT),
-        InputSpec::plain("ADAT8", ChannelType::ADAT),
+        InputSpec::new("AS1", ChannelType::Line, DIGITAL),
+        InputSpec::new("AS2", ChannelType::Line, DIGITAL),
+        InputSpec::new("ADAT3", ChannelType::ADAT, DIGITAL),
+        InputSpec::new("ADAT4", ChannelType::ADAT, DIGITAL),
+        InputSpec::new("ADAT5", ChannelType::ADAT, DIGITAL),
+        InputSpec::new("ADAT6", ChannelType::ADAT, DIGITAL),
+        InputSpec::new("ADAT7", ChannelType::ADAT, DIGITAL),
+        InputSpec::new("ADAT8", ChannelType::ADAT, DIGITAL),
     ],
     outputs: &[
-        OutputPairSpec::new("AN1", "AN2", "AN1/2"),
-        OutputPairSpec::new("PH3", "PH4", "PH3/4"),
-        OutputPairSpec::new("AS1", "AS2", "AS1/2"),
-        OutputPairSpec::new("ADAT3", "ADAT4", "ADAT3/4"),
-        OutputPairSpec::new("ADAT5", "ADAT6", "ADAT5/6"),
-        OutputPairSpec::new("ADAT7", "ADAT8", "ADAT7/8"),
+        OutputPairSpec::new("AN1", "AN2", "AN1/2").with_eq(),
+        OutputPairSpec::new("PH3", "PH4", "PH3/4").with_eq(),
+        OutputPairSpec::new("AS1", "AS2", "AS1/2").with_eq(),
+        OutputPairSpec::new("ADAT3", "ADAT4", "ADAT3/4").with_eq(),
+        OutputPairSpec::new("ADAT5", "ADAT6", "ADAT5/6").with_eq(),
+        OutputPairSpec::new("ADAT7", "ADAT8", "ADAT7/8").with_eq(),
     ],
     // PH3/4: what TotalMix FX shows as Main on this unit, and the pair
     // DIM and the Control Room's Recall act on.

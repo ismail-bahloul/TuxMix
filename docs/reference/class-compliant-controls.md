@@ -12,6 +12,41 @@ here rather than re-derived. It is the reference for scoping any
 future real CC-mode support (see `BabyfacePro::open`'s
 `UnsupportedDeviceMode` guard, which currently rejects this mode).
 
+## Levels (checked 2026-11-30, issue #104)
+
+- Crosspoints and `Main-Out` are linear over `0..=65536`, and 65536 is
+  +6 dB (`SND_BBFPRO_MIXER_VAL_MAX` in `sound/usb/mixer_quirks.c`), so
+  **0 dB is 32768**, half the range.
+- **Kernel bug, since commit `e9606148a671` (2024):** the driver stores
+  a control as `index | value << 9` but masks the index with `0x3ff`.
+  An odd value written to a crosspoint moves it to register index + 512
+  for every later write, and it reads back as `value | 1`, until the
+  module is reloaded. `alsactl restore` repeats it at every boot when
+  an odd value was saved. TuxMix writes only even values and warns
+  about the crosspoints that read back odd. To clear them, make their
+  values even in `/var/lib/alsa/asound.state` and replug the unit.
+  Fixed in mainline by commit `d6d13c617d69`, queued on 2026-12-15 for
+  the 7.3, 6.18 and 6.12 stable kernels.
+- The `Main-Out` controls have bit 9 of their index set (992 and up),
+  so they always read back odd and read 1 before anything wrote them.
+  The driver never reads the unit, so until a master is written, its
+  value says nothing about the unit's real level.
+- **Telling a fixed kernel apart:** one even `Main-Out` is enough, since
+  an affected kernel never reads one back even. TuxMix then drops the
+  warning, as an odd level is harmless there. It can still show on a
+  fixed kernel while every `Main-Out` is odd (see the upgrade below),
+  until one is set.
+- **Upgrading to a fixed kernel:** a state saved by `alsactl` on an
+  affected kernel holds 1 for every `Main-Out` nobody wrote. The old
+  driver skipped that restore, because the control already read 1. A
+  driver with the fix (value shifted by 10, checked on a unit with a
+  patched 7.3.6 module, 2026-11-30) sends it, and those outputs come up
+  at 1/65536, about -96 dB. Set the masters again (32768 is 0 dB) and
+  let `alsactl` store the new values.
+- **CUE and the optical output format** are RME-protocol controls with
+  nothing behind them here: TuxMix hides them in this mode, like EQ,
+  trim and the other DSP controls.
+
 314 simple controls. Grammar: `<Type>-<Name>-<Output>` crosspoints
 (`Line-IN3-AN1`), `<Type>-<Name> <Fn>` per-channel (`Mic-AN1 48V`,
 `Mic-AN1 Gain`, `Line-IN3 Sens.`), `Main-Out <Out>` masters.

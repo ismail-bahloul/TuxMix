@@ -1,6 +1,6 @@
 [package]
 name = "tuxmix-gui"
-version = "0.3.10"
+version = "0.3.25"
 edition = "2021"
 description = "GUI for TuxMix — direct control of RME hardware DSP mixers on Linux"
 license = "GPL-3.0-only"
@@ -12,6 +12,7 @@ alsa = ["tuxmix-core/alsa"]
 
 [dependencies]
 tuxmix-core = { path = "../tuxmix-core", default-features = false, features = ["usb"] }
+tuxmix-remote = { path = "../tuxmix-remote" }
 iced = { version = "0.14", features = ["canvas", "tokio", "advanced", "image-without-codecs"] }
 log = "0.4"
 env_logger = "0.11"
@@ -25,7 +26,7 @@ ksni = { version = "0.3.7", features = ["blocking"] }
 # Release packages, built by tools/release/package.sh (see release.yml).
 [package.metadata.deb]
 name = "tuxmix"
-maintainer = "Ismaïl Bahloul <i.bahloul01@gmail.com>"
+maintainer = "Ismaïl Bahloul <ismail@ismailbahloul.com>"
 copyright = "2026, Ismaïl Bahloul"
 license-file = ["../COPYING", "0"]
 extended-description = "Open-source TotalMix replacement for RME audio interfaces on Linux."

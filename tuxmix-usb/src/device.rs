@@ -18,7 +18,7 @@ use std::time::Duration;
 use rusb::UsbContext;
 
 use crate::map::{Output, Source};
-use crate::protocol::{self, FlagCounter, VendorRequest};
+use crate::protocol::{self, VendorRequest};
 
 mod hwmeters;
 mod iso;
@@ -81,6 +81,11 @@ pub const AUDIO_INTERFACE: u8 = 5;
 /// `set_sample_rate` switches alt 1/2/3 via SET_INTERFACE — see
 /// [`protocol::rate_to_alt`].
 pub const AUDIO_ALT_SETTING: u8 = 1;
+/// `wMaxPacketSize` for [`AUDIO_EP_OUT`]/[`AUDIO_EP_IN`] at
+/// [`AUDIO_ALT_SETTING`] is 448 bytes, but the audio URBs must be
+/// **14336 bytes** (256 frames × 56 B, the Windows driver's URB size):
+/// with 448-B URBs the DSP never starts producing audio and 48V never
+/// engages (verified on hardware).
 pub const AUDIO_EP_OUT: u8 = 0x01;
 pub const AUDIO_EP_IN: u8 = 0x82;
 
@@ -89,11 +94,10 @@ pub const AUDIO_EP_IN: u8 = 0x82;
 /// EQ/FX parameter uploads are BULK OUT, not vendor control.
 pub const DSP_INTERFACE: u8 = 1;
 pub const DSP_EP_OUT: u8 = 0x0A;
-/// `wMaxPacketSize` for [`AUDIO_EP_OUT`]/[`AUDIO_EP_IN`] at
-/// [`AUDIO_ALT_SETTING`] is 448 bytes, but the audio URBs must be
-/// **14336 bytes** (256 frames × 56 B, the Windows driver's URB size):
-/// with 448-B URBs the DSP never starts producing audio and 48V never
-/// engages (verified on hardware).
+
+/// Pause between a session's last URB and the next session: without one the
+/// outputs can stay silent (the kernel driver's `BF_SESSION_GAP_MS`).
+const SESSION_GAP: Duration = Duration::from_millis(50);
 
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -119,7 +123,6 @@ pub enum Error {
 /// A connected Babyface Pro FS.
 pub struct BabyfaceUsb {
     handle: rusb::DeviceHandle<rusb::GlobalContext>,
-    flag: FlagCounter,
     streams: Option<(IntrStream, IntrStream)>,
     /// Active sample rate in Hz (the audio alt-setting follows it).
     sample_rate: u32,
@@ -169,7 +172,6 @@ impl BabyfaceUsb {
         }
         Ok(Self {
             handle,
-            flag: FlagCounter::default(),
             streams: None,
             sample_rate: 48_000,
             dsp_claimed: false,
@@ -180,7 +182,15 @@ impl BabyfaceUsb {
     }
 
     /// Send a single vendor-control request (OUT, device recipient).
+    /// Logged at debug as `usbmon` shows it, to line a log up with a
+    /// capture.
     pub fn send(&mut self, req: &VendorRequest) -> Result<(), Error> {
+        log::debug!(
+            "write bRequest {:#04x} wValue {:#06x} wIndex {:#06x}",
+            req.b_request,
+            req.w_value,
+            req.w_index
+        );
         self.handle.write_control(
             0x40,
             req.b_request,
@@ -204,7 +214,7 @@ impl BabyfaceUsb {
 
     /// Set the volume of a source into an output (raw 16-bit scale).
     pub fn set_volume(&mut self, out: Output, src: Source, volume: u16) -> Result<(), Error> {
-        let reqs = protocol::set_crosspoint_volume(out, src, volume, &mut self.flag);
+        let reqs = protocol::set_crosspoint_volume(out, src, volume);
         self.send_all(&reqs)
     }
 
@@ -217,7 +227,7 @@ impl BabyfaceUsb {
         left: u16,
         right: u16,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_crosspoint_pair(out, src, left, right, &mut self.flag);
+        let reqs = protocol::set_crosspoint_pair(out, src, left, right);
         self.send_all(&reqs)
     }
 
@@ -231,19 +241,19 @@ impl BabyfaceUsb {
         right: u16,
         width: i8,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_stereo_crosspoint(out, src, left, right, width, &mut self.flag);
+        let reqs = protocol::set_stereo_crosspoint(out, src, left, right, width);
         self.send_all(&reqs)
     }
 
     /// The AN1/2 low-map mirror of [`Self::set_pair`].
     pub fn set_low_map_pair(&mut self, src: Source, left: u16, right: u16) -> Result<(), Error> {
-        let reqs = protocol::set_low_map_pair(src, left, right, &mut self.flag);
+        let reqs = protocol::set_low_map_pair(src, left, right);
         self.send_all(&reqs)
     }
 
     /// Write the AN1/2 low-map mirror of a crosspoint.
     pub fn set_low_map_volume(&mut self, src: Source, volume: u16) -> Result<(), Error> {
-        let reqs = protocol::set_low_map_volume(src, volume, &mut self.flag);
+        let reqs = protocol::set_low_map_volume(src, volume);
         self.send_all(&reqs)
     }
 
@@ -262,7 +272,6 @@ impl BabyfaceUsb {
             balance,
             fixed_volume,
             fixed_is_left,
-            &mut self.flag,
         );
         self.send_all(&reqs)
     }
@@ -274,7 +283,7 @@ impl BabyfaceUsb {
         volume_16: u16,
         volume_8: u8,
     ) -> Result<(), Error> {
-        let reqs = protocol::set_output_master(out, volume_16, volume_8, &mut self.flag);
+        let reqs = protocol::set_output_master(out, volume_16, volume_8);
         self.send_all(&reqs)
     }
 
@@ -302,7 +311,7 @@ impl BabyfaceUsb {
         volume_8: u8,
     ) -> Result<(), Error> {
         let reqs =
-            protocol::set_output_master_channel(out, side, volume_16, volume_8, &mut self.flag);
+            protocol::set_output_master_channel(out, side, volume_16, volume_8);
         self.send_all(&reqs)
     }
 
@@ -336,49 +345,53 @@ impl BabyfaceUsb {
 
     /// Upload one 64-byte DSP coefficient block (EQ/FX) on bulk OUT
     /// ep 0x0A (interface 1). Claims the interface on first use.
-    /// Blocks are written per-channel (L then R) — see
-    /// [`protocol::set_low_cut`] for the pairing.
+    /// One block per channel, see [`protocol::eq_block`].
     pub fn write_eq_block(&mut self, block: &[u8; protocol::EQ_BLOCK_LEN]) -> Result<(), Error> {
         if !self.dsp_claimed {
             self.handle.claim_interface(DSP_INTERFACE)?;
             self.dsp_claimed = true;
         }
+        log::debug!("write DSP block {:02x?}", &block[..]);
         self.handle.write_bulk(DSP_EP_OUT, block, CONTROL_TIMEOUT)?;
         Ok(())
     }
 
-    /// Set the EQ low cut (device DSP): `freq_hz = None` turns it off.
-    /// `slope_db_per_oct` = 6/12/18/24. Writes the L+R block pair on
-    /// bulk ep 0x0A. Band slots stay as passed (`bands`/`shared`) —
+    /// Set the EQ low cut of AN1 and AN2: `freq_hz = None` turns it off.
+    /// `slope_db_per_oct` = 6/12/18/24, `fs` = sample rate in Hz. Writes
+    /// both blocks on bulk ep 0x0A. Band slots stay as passed (`bands`/`shared`) —
     /// pass the current band coefficients once the biquad is decoded
     /// so a low-cut change doesn't zero the bands.
     pub fn set_low_cut(
         &mut self,
         freq_hz: Option<f32>,
         slope_db_per_oct: u8,
+        fs: f32,
         bands: &[[i32; 4]; 3],
         shared: i32,
     ) -> Result<(), Error> {
-        let blocks = protocol::set_low_cut(freq_hz, slope_db_per_oct, bands, shared);
+        let blocks = protocol::set_low_cut(freq_hz, slope_db_per_oct, fs, bands, shared);
         self.write_eq_block(&blocks[0])?;
         self.write_eq_block(&blocks[1])
     }
 
-    /// Set one EQ band (0 = Low, 1 = Mid, 2 = High) on the device DSP:
+    /// Set one EQ band (0 = Low, 1 = Mid, 2 = High) of AN1 and AN2:
     /// RBJ bell/shelf → the 5 stored words (see
     /// [`protocol::eq_band_storage`]), written on bulk ep 0x0A as the
-    /// L+R block pair. `current` = the other slots' stored words so a
-    /// single-band change preserves them.
+    /// two channels' blocks. `fs` is the sample rate in Hz. `current` = the
+    /// other slots' stored words so a single-band change preserves them.
     pub fn set_eq_band(
         &mut self,
         slot: usize,
-        eq_type: protocol::EqType,
-        freq_hz: f32,
-        q: f32,
-        gain_db: f32,
+        band: protocol::EqBandParams,
         fs: f32,
         current: &[[i32; 4]; 3],
     ) -> Result<(), Error> {
+        let protocol::EqBandParams {
+            eq_type,
+            freq_hz,
+            q,
+            gain_db,
+        } = band;
         let blocks = protocol::set_eq_band(slot, eq_type, freq_hz, q, gain_db, fs, current);
         self.write_eq_block(&blocks[0])?;
         self.write_eq_block(&blocks[1])
@@ -453,32 +466,7 @@ impl BabyfaceUsb {
     /// [`pump`][Self::pump] periodically afterwards to keep transfers
     /// moving, and [`stop_streaming`][Self::stop_streaming] when done.
     pub fn start_streaming(&mut self) -> Result<(), Error> {
-        let ra = protocol::rate_to_alt(self.sample_rate).expect("default 48k is alt 1");
-        let urb = ra.frame_bytes * 256;
-
-        self.handle.claim_interface(AUDIO_INTERFACE)?;
-        self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
-
-        // The init sequence the RME driver sends at session start
-        // (cap_coldplug.pcap) — without it the firmware never validates
-        // the stream (48V stays physically off).
-        let init = protocol::streaming_init(false);
-        self.send_all(&init)?;
-
-        // The stream trigger (cap_audio.pcap frames 5807/5809): the
-        // `0x10 0x0000 0x8000` + `0x1D` pair right before the URBs.
-        let start = protocol::session_start();
-        self.send(&start[0])?;
-        self.send(&start[1])?;
-
-        self.start_streams(urb, ra.frame_bytes, None, None)?;
-
-        // The session-arm write `0x14 0x0000 0xC000` — in the capture it
-        // follows the first URBs (frame 5829, 114 µs after URB #1).
-        // NEVER send the `0x13 0xC000` stop write here: it disarms the
-        // session (clock never activates, 48V never engages).
-        self.send(&start[2])?;
-        Ok(())
+        self.start_streaming_impl(None, None)
     }
 
     /// Like [`start_streaming`][Self::start_streaming] but wires real
@@ -491,29 +479,56 @@ impl BabyfaceUsb {
         playback: Arc<AudioRing>,
         capture: Arc<AudioRing>,
     ) -> Result<(), Error> {
+        self.start_streaming_impl(Some(playback), Some(capture))
+    }
+
+    fn start_streaming_impl(
+        &mut self,
+        playback: Option<Arc<AudioRing>>,
+        capture: Option<Arc<AudioRing>>,
+    ) -> Result<(), Error> {
         let ra = protocol::rate_to_alt(self.sample_rate).expect("default 48k is alt 1");
-        let urb = ra.frame_bytes * 256;
 
         self.handle.claim_interface(AUDIO_INTERFACE)?;
         self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
 
+        // The init sequence the RME driver sends at session start
+        // (cap_coldplug.pcap) — without it the firmware never validates
+        // the stream (48V stays physically off).
         let init = protocol::streaming_init(false);
         self.send_all(&init)?;
+        self.run_session(ra.frame_bytes, playback, capture)
+    }
 
+    /// Start a session on the claimed interface, at the rate of its
+    /// alt-setting: the rate, the stream trigger, the URBs, the arm. The
+    /// unit keeps its mixer and preamps from one session to the next.
+    fn run_session(
+        &mut self,
+        frame_bytes: usize,
+        playback: Option<Arc<AudioRing>>,
+        capture: Option<Arc<AudioRing>>,
+    ) -> Result<(), Error> {
+        // After `streaming_init`, which sets the 48 kHz family.
+        self.send_rate_family()?;
+
+        // The stream trigger (cap_audio.pcap frames 5807/5809): the
+        // `0x10 0x0000 0x8000` + `0x1D` pair right before the URBs.
         let start = protocol::session_start();
         self.send(&start[0])?;
         self.send(&start[1])?;
 
-        self.start_streams(urb, ra.frame_bytes, Some(playback), Some(capture))?;
+        self.start_streams(frame_bytes * 256, frame_bytes, playback, capture)?;
 
-        self.send(&start[2])?;
-        Ok(())
+        // The session-arm write `0x14 0x0000 0xC000` — in the capture it
+        // follows the first URBs (frame 5829, 114 µs after URB #1).
+        // NEVER send the `0x13 0xC000` stop write here: it disarms the
+        // session (clock never activates, 48V never engages).
+        self.send(&start[2])
     }
 
     /// Drop the current streams and recreate them sized for a URB of
-    /// `urb` bytes (the rate's frame layout). Used by
-    /// [`set_sample_rate`][Self::set_sample_rate] — a mid-session rate
-    /// change is SET_INTERFACE only, no re-init (ratetest.c).
+    /// `urb` bytes (the rate's frame layout).
     /// `playback`/`capture` wire real audio rings into the streams
     /// (None = silence OUT / discard IN, the meter-only mode).
     fn start_streams(
@@ -546,9 +561,9 @@ impl BabyfaceUsb {
         Ok(())
     }
 
-    /// Change the sample rate mid-session: `SET_INTERFACE(5, alt)`
-    /// only (validated 2026-08-22 on Linux, ratetest.c) + restart the
-    /// URBs at the new frame layout. No-op if the rate is unchanged.
+    /// Change the sample rate. A running session is stopped and a new one
+    /// started at the new rate, as the kernel driver does; the mixer and
+    /// the preamps are not touched. No-op if the rate is unchanged.
     /// Unsupported rates (e.g. 50 kHz) error out.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
         self.set_sample_rate_impl(rate, None, None)
@@ -581,8 +596,13 @@ impl BabyfaceUsb {
         // claimed, so SET_INTERFACE would fail).
         self.sample_rate = rate;
         if self.streams.is_some() {
+            // The old URBs go first. With the alt-setting changed under
+            // them and no new session, the unit sent the same 256 frames
+            // over and over, at the right pace (48 to 96 kHz, 2026-12-16).
+            self.streams = None;
             self.handle.set_alternate_setting(AUDIO_INTERFACE, ra.alt)?;
-            self.start_streams(ra.frame_bytes * 256, ra.frame_bytes, playback, capture)?;
+            std::thread::sleep(SESSION_GAP);
+            self.run_session(ra.frame_bytes, playback, capture)?;
         }
         Ok(())
     }
@@ -593,9 +613,9 @@ impl BabyfaceUsb {
     }
 
     /// Set the sample clock source: `optical = true` syncs to the
-    /// optical input, `false` = internal. The ~3 s keepalive doubles as
-    /// this settings word (bit 2, PROTOCOL.md — verified cap_clk: the
-    /// `0x17` readback byte 2 goes 0x40 → 0x80 no-lock).
+    /// optical input, `false` = internal. Bit 2 of the settings word
+    /// (PROTOCOL.md — verified cap_clk: the `0x17` readback byte 2 goes
+    /// 0x40 → 0x80 no-lock).
     pub fn set_clock_optical(&mut self, optical: bool) -> Result<(), Error> {
         self.clock_optical = optical;
         self.send_settings_word()
@@ -616,6 +636,24 @@ impl BabyfaceUsb {
     /// `cap_opt.pcap`, hardware-verified.
     pub fn set_optical_out_spdif(&mut self, spdif: bool) -> Result<(), Error> {
         self.spdif_out = spdif;
+        self.send_settings_word()
+    }
+
+    /// Pitch/varispeed in percent, followed by the current settings word so
+    /// the clock source, optical format and EQ for Record stay as set.
+    pub fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        let word = protocol::settings_word(self.clock_optical, self.eq_record, self.spdif_out);
+        let reqs = protocol::set_pitch(pitch_percent, word);
+        self.send_all(&reqs)
+    }
+
+    /// The rate family of `sample_rate`, then the settings word, as RME's
+    /// driver sends them on a rate change. The alt-setting alone does not
+    /// set the clock.
+    fn send_rate_family(&mut self) -> Result<(), Error> {
+        let family =
+            protocol::rate_family(self.sample_rate).ok_or(Error::UnsupportedRate(self.sample_rate))?;
+        self.send(&family)?;
         self.send_settings_word()
     }
 

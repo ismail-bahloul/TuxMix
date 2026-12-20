@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
+use crate::error::Error;
+
 /// Identifies a specific channel on an RME device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
 pub enum ChannelId {
@@ -58,12 +60,12 @@ pub struct InputChannel {
     /// 3 = Boost (see `usb::REF_*`; labeled cap_reflevel2.pcap).
     #[serde(default)]
     pub ref_level: u16,
-    /// Hardware 3-band + low-cut DSP EQ. `Some` only for the 4 analog
-    /// inputs (AN1-AN4 on the Babyface Pro FS — the only channels with
-    /// an EQ strip); `None` for every other input type.
+    /// Hardware 3-band + low-cut DSP EQ. `None` where the connection has
+    /// no EQ for this input (snd-usb-babyface-pro up to 0.2.10 has one on
+    /// AN1-AN4 only).
     /// `#[serde(default)]` so old scene JSON without EQ still loads.
     #[serde(default)]
-    pub eq: Option<InputEq>,
+    pub eq: Option<ChannelEq>,
     pub mute: bool,
     pub solo: bool,
     /// Trim (T), dB on the master curve (-65..+6, see
@@ -96,7 +98,7 @@ pub enum EqBandType {
     HighShelf,
 }
 
-/// One of the 3 parametric bands in an [`InputEq`] strip.
+/// One of the 3 parametric bands of a [`ChannelEq`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EqBand {
     pub band_type: EqBandType,
@@ -119,10 +121,10 @@ impl Default for EqBand {
     }
 }
 
-/// Hardware 3-band parametric EQ + low cut on one analog input strip
-/// (`eq.c`: 3 bands, a shared enable, and a low-cut filter).
+/// Hardware 3-band parametric EQ + low cut of one input or output channel
+/// (3 bands, a shared enable, and a low-cut filter).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct InputEq {
+pub struct ChannelEq {
     pub enabled: bool,
     pub bands: [EqBand; 3],
     /// 20 – 20000 Hz, or 0 for a low cut that is switched off: the
@@ -133,14 +135,57 @@ pub struct InputEq {
     pub low_cut_slope_db_oct: u8,
 }
 
-impl InputEq {
+/// One setting of a [`ChannelEq`], see `RmeDevice::set_eq`. The bands are
+/// numbered from 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EqParam {
+    Enabled(bool),
+    BandType(usize, EqBandType),
+    /// Centre or corner frequency, up to 20000 Hz.
+    BandFreq(usize, u16),
+    /// 0.05 - 10.
+    BandQ(usize, f32),
+    /// -24 - +24 dB.
+    BandGain(usize, f32),
+    /// Up to 20000 Hz, 0 = low cut off.
+    LowCutFreq(u16),
+    /// 6, 12, 18 or 24 dB/octave.
+    LowCutSlope(u8),
+}
+
+impl ChannelEq {
     /// Whether the low cut filters at all.
     pub fn low_cut_on(&self) -> bool {
         self.low_cut_freq_hz > 0
     }
+
+    /// Changes one setting, held to its range.
+    pub fn set(&mut self, param: EqParam) -> Result<(), Error> {
+        let band = match param {
+            EqParam::BandType(b, _)
+            | EqParam::BandFreq(b, _)
+            | EqParam::BandQ(b, _)
+            | EqParam::BandGain(b, _) => b,
+            _ => 0,
+        };
+        let band = self
+            .bands
+            .get_mut(band)
+            .ok_or_else(|| Error::InvalidChannel(format!("EQ band {band}")))?;
+        match param {
+            EqParam::Enabled(on) => self.enabled = on,
+            EqParam::BandType(_, t) => band.band_type = t,
+            EqParam::BandFreq(_, hz) => band.freq_hz = hz.min(20_000),
+            EqParam::BandQ(_, q) => band.q = q.clamp(0.05, 10.0),
+            EqParam::BandGain(_, db) => band.gain_db = db.clamp(-24.0, 24.0),
+            EqParam::LowCutFreq(hz) => self.low_cut_freq_hz = hz.min(20_000),
+            EqParam::LowCutSlope(slope) => self.low_cut_slope_db_oct = slope,
+        }
+        Ok(())
+    }
 }
 
-impl Default for InputEq {
+impl Default for ChannelEq {
     fn default() -> Self {
         Self {
             enabled: false,
@@ -184,6 +229,9 @@ pub struct OutputChannel {
     /// path) — bReq 0x15, one mono channel per side (AN1/2 = ch 0/1).
     #[serde(default)]
     pub loopback: bool,
+    /// Hardware DSP EQ, as [`InputChannel::eq`].
+    #[serde(default)]
+    pub eq: Option<ChannelEq>,
     pub mute: bool,
     pub solo: bool,
     /// CUE engaged — this output's own dedicated playback pair (`PB
@@ -298,6 +346,7 @@ impl OutputChannel {
             name: name.to_string(),
             volume: 1.0,
             loopback: false,
+            eq: None,
             mute: false,
             solo: false,
             cue: false,

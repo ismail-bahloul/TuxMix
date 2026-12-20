@@ -14,9 +14,17 @@
 //! Interaction and colors follow RME's own Matrix documentation
 //! (docs.rme-audio.com, "The Matrix"), see `widgets::crosspoint`: drag a
 //! cell up/down for its gain, Ctrl+click toggles it between off and 0 dB,
-//! double-click resets it, the wheel scrolls the grid. Pointing at a cell
-//! lights its row and column labels ("the outer labels light up ...
-//! according to the mouse position") and the view's caption reads it out.
+//! double-click between off and its last gain, the wheel scrolls the grid.
+//! Pointing at a cell lights its row and column labels ("the outer labels
+//! light up ... according to the mouse position") and the view's caption
+//! reads it out. Clicking an output's column header or its bus label picks
+//! that submix, and a row's channel name turns green while the channel
+//! carries signal (our addition: TotalMix has no meters in its Matrix).
+//!
+//! Size: the grid never shrinks below the interface scale, where its text
+//! is still readable; it scrolls instead, like TotalMix's, whose cells keep
+//! their size whatever the window (checked in TotalMix FX 2026-12-12). It
+//! only grows past that scale to show the whole grid in a larger panel.
 //! The column header, the output masters and the bus labels stay put
 //! while the source rows scroll under them (TotalMix: "the labels are
 //! floating. They won't leave the visible area when scrolling").
@@ -27,12 +35,12 @@
 //! to route there (see `push_channel_rows`'s own doc comment).
 
 use iced::keyboard::Modifiers;
-use iced::widget::{column, container, row, scrollable, text};
+use iced::widget::{column, container, mouse_area, row, scrollable, text};
 use iced::{Color, Element, Length};
 
 use tuxmix_core::{ChannelId, ChannelType, RmeDevice};
 
-use crate::app::{out_label, pair_bus_label, short_label, Message, TuxMix};
+use crate::app::{channel_hidden, out_label, pair_bus_label, short_label, Message, TuxMix};
 use crate::theme;
 use crate::widgets::crosspoint::{cell_text, crosspoint, Crosspoint};
 
@@ -44,10 +52,9 @@ const CELL_H: f32 = 20.0;
 const GROUP_LABEL_W: f32 = 64.0;
 /// Per-row sequential label column ("In 1", "Pb 12", ...).
 const IDX_LABEL_W: f32 = 40.0;
-/// Matches `strip.rs`'s own "recall a sane starting point" reset value
-/// (see `Message::Reset`) — a double-clicked crosspoint goes back to
-/// this, not to full unity (Ctrl+click is the 0 dB toggle).
-const RESET_VOLUME: f32 = 0.75;
+/// What a double-click brings an unrouted crosspoint to when it never had
+/// a gain of its own to go back to: 0 dB, as Ctrl+click.
+const RESTORE_DEFAULT: f32 = 1.0;
 
 /// Extra space after each output pair's two columns (and between source
 /// groups' rows), on top of the grid's hairline: without it twelve equal
@@ -69,6 +76,7 @@ fn cell(
     muted: bool,
     phase: bool,
     scale: f32,
+    cell_w: f32,
 ) -> Element<'static, Message> {
     let modifiers: Modifiers = state.modifiers;
     crosspoint(
@@ -82,18 +90,22 @@ fn cell(
             hovered: state.matrix_hover == Some((cid, col)),
             modifiers,
             scale,
-            reset_value: RESET_VOLUME,
-            on_change: Box::new(move |v| Message::VolumeChanged(cid, pair, v)),
+            restore_value: state
+                .matrix_restore
+                .get(&(cid, pair))
+                .copied()
+                .unwrap_or(RESTORE_DEFAULT),
+            on_change: Box::new(move |v| Message::MatrixVolumeChanged(cid, pair, v)),
             on_release: Message::RangeCleared(cid),
             on_hover: Box::new(move |over| Message::MatrixHover(cid, col, over)),
         },
-        CELL_W * scale,
+        cell_w * scale,
         CELL_H * scale,
     )
 }
 
 fn header_cell(label: String, lit: bool, width: f32, scale: f32) -> Element<'static, Message> {
-    container(text(label).size(theme::TEXT_MICRO * scale).color(if lit {
+    container(text(label).size(theme::TEXT_XS * scale).color(if lit {
         theme::ACCENT
     } else {
         theme::TEXT_SEC
@@ -105,16 +117,62 @@ fn header_cell(label: String, lit: bool, width: f32, scale: f32) -> Element<'sta
     .into()
 }
 
+/// A column header or bus label that picks output pair `pair` as the
+/// submix when clicked, as in TotalMix.
+fn output_header(
+    label: String,
+    lit: bool,
+    width: f32,
+    pair: usize,
+    scale: f32,
+) -> Element<'static, Message> {
+    mouse_area(header_cell(label, lit, width, scale))
+        .on_press(Message::SelectOutput(pair))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into()
+}
+
+/// Whether channel `cid`'s meter shows any signal (the meters' own signal
+/// LED threshold).
+fn has_signal(state: &TuxMix, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => state.input_meters.get(i),
+        ChannelId::Playback(i) => state.playback_meters.get(i),
+        ChannelId::Output(i) => state.output_meters.get(i),
+    }
+    .is_some_and(crate::app::MeterAnim::has_signal)
+}
+
 fn label_cell(label: String, width: f32, color: Color, scale: f32) -> Element<'static, Message> {
     container(
         text(label)
-            .size(theme::TEXT_MICRO * scale)
+            .size(theme::TEXT_XS * scale)
             .color(color)
             .wrapping(iced::advanced::text::Wrapping::None),
     )
     .width(Length::Fixed(width * scale))
     .height(Length::Fixed(CELL_H * scale))
     .align_x(iced::Alignment::Start)
+    .align_y(iced::Alignment::Center)
+    .clip(true)
+    .into()
+}
+
+/// A row group's name, as tall as its `rows` rows and centred on them.
+fn group_label(label: String, color: Color, rows: usize, scale: f32) -> Element<'static, Message> {
+    let h = rows as f32 * CELL_H * scale + rows.saturating_sub(1) as f32 * theme::SPACE_HAIRLINE;
+    container(
+        text(label)
+            .size(theme::TEXT_XS * scale)
+            .color(color)
+            .wrapping(iced::advanced::text::Wrapping::None),
+    )
+    .width(Length::Fixed(GROUP_LABEL_W * scale))
+    .height(Length::Fixed(h))
+    .padding(iced::Padding {
+        left: theme::SPACE_SM * scale,
+        ..iced::Padding::ZERO
+    })
     .align_y(iced::Alignment::Center)
     .clip(true)
     .into()
@@ -250,72 +308,130 @@ fn shown_gain(src: &RowSource, idx: usize, col: usize) -> Option<f32> {
 /// columns show their pan-decoded values and both are interactive,
 /// moving the *same* underlying `volumes[pair]` (this view edits level,
 /// not pan).
+#[allow(clippy::too_many_arguments)]
 fn push_channel_rows<'a>(
     state: &'a TuxMix,
     mut rows: iced::widget::Column<'a, Message>,
     groups: &[RowGroup],
     row_prefix: &'static str,
     cid_of: impl Fn(usize) -> ChannelId,
+    pairs: &[usize],
     scale: f32,
+    cell_w: f32,
 ) -> iced::widget::Column<'a, Message> {
     let hovered_row = state.matrix_hover.map(|(c, _)| c);
-    for (gi, g) in groups.iter().enumerate() {
-        if gi > 0 {
+    let mut first_group = true;
+    let mut n_group = 0;
+    for g in groups {
+        // Hidden channels (Channel Layout) leave the Matrix as they leave
+        // the Mixer, a whole group when none of its rows is left.
+        let shown: Vec<usize> = (0..g.count)
+            .filter(|&local| !channel_hidden(state, cid_of(g.first_idx + local)))
+            .collect();
+        if shown.is_empty() {
+            continue;
+        }
+        if !first_group {
             rows = rows.push(iced::widget::Space::new().height(PAIR_GAP * scale));
         }
-        for local in 0..g.count {
+        first_group = false;
+        let group_lit = shown
+            .iter()
+            .any(|&local| hovered_row == Some(cid_of(g.first_idx + local)));
+        let mut lines = column![].spacing(theme::SPACE_HAIRLINE);
+        for &local in &shown {
             let idx = g.first_idx + local;
             let cid = cid_of(idx);
             let Some(src) = row_source(state, cid) else {
                 continue;
             };
             let lit = hovered_row == Some(cid);
-            let mut r = row![
-                label_cell(
-                    if local == 0 {
-                        g.label.clone()
-                    } else {
-                        String::new()
-                    },
-                    GROUP_LABEL_W,
-                    if lit { theme::ACCENT } else { g.color },
-                    scale
-                ),
-                label_cell(
-                    format!("{row_prefix} {}", idx + 1),
-                    IDX_LABEL_W,
-                    if lit { theme::ACCENT } else { theme::TEXT_SEC },
-                    scale
-                ),
-            ]
+            let mut r = row![label_cell(
+                format!("{row_prefix} {}", idx + 1),
+                IDX_LABEL_W,
+                if lit {
+                    theme::ACCENT
+                } else if has_signal(state, cid) {
+                    theme::MGREEN
+                } else {
+                    theme::TEXT_SEC
+                },
+                scale
+            )]
             .spacing(theme::SPACE_HAIRLINE);
 
-            for col in 0..src.volumes.len() * 2 {
-                let pair = col / 2;
-                let stored = src.volumes[pair];
-                r = r.push(match shown_gain(&src, idx, col) {
-                    Some(shown) => cell(
-                        state, cid, pair, col, stored, shown, true, src.muted, src.phase, scale,
-                    ),
-                    None => cell(state, cid, pair, col, 0.0, 0.0, false, false, false, scale),
-                });
-                if col % 2 == 1 {
-                    r = r.push(pair_gap(scale));
+            for &pair in pairs.iter().filter(|&&p| p < src.volumes.len()) {
+                for col in [pair * 2, pair * 2 + 1] {
+                    let stored = src.volumes[pair];
+                    r = r.push(match shown_gain(&src, idx, col) {
+                        Some(shown) => cell(
+                            state, cid, pair, col, stored, shown, true, src.muted, src.phase, scale,
+                            cell_w,
+                        ),
+                        None => cell(
+                            state, cid, pair, col, 0.0, 0.0, false, false, false, scale, cell_w,
+                        ),
+                    });
                 }
+                r = r.push(pair_gap(scale));
             }
-            rows = rows.push(r);
+            lines = lines.push(r);
         }
+        // The group's name spans its rows, centred, as TotalMix's does;
+        // every other group sits on a faint band so the rows read across.
+        let block = row![
+            group_label(
+                g.label.clone(),
+                if group_lit { theme::ACCENT } else { g.color },
+                shown.len(),
+                scale
+            ),
+            lines,
+        ]
+        .spacing(theme::SPACE_HAIRLINE);
+        let band = n_group % 2 == 1;
+        n_group += 1;
+        rows = rows.push(container(block).style(move |_: &iced::Theme| {
+            if band {
+                container::Style {
+                    background: Some(iced::Background::Color(theme::blend(
+                        theme::SURFACE,
+                        theme::SURFACE_HI,
+                        0.45,
+                    ))),
+                    border: iced::Border {
+                        radius: theme::RADIUS_XS.into(),
+                        ..iced::Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            } else {
+                container::Style::default()
+            }
+        }));
     }
     rows
 }
 
 /// A row naming the source section below it, in the Mixer's own section
 /// vocabulary, so the playback rows don't run straight on from the inputs.
-fn section_caption(label: &str, scale: f32) -> Element<'static, Message> {
+/// A source group's caption, with a tick in the group's role color: the
+/// mixer's section bars (`app::role_section`), in small.
+fn section_caption(label: &str, role: iced::Color, scale: f32) -> Element<'static, Message> {
     container(
-        text(label.to_uppercase())
-            .size(theme::TEXT_MICRO * scale)
-            .color(theme::TEXT_SEC),
+        row![
+            container(
+                iced::widget::Space::new()
+                    .width(2.0 * scale)
+                    .height(theme::TEXT_XS * scale)
+            )
+            .style(move |_: &iced::Theme| theme::tinted_bar(role)),
+            text(label.to_uppercase())
+                .size(theme::TEXT_XS * scale)
+                .color(theme::TEXT_SEC),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
     )
     .height(Length::Fixed(CELL_H * scale))
     .align_y(iced::Alignment::End)
@@ -346,6 +462,19 @@ fn hairline(width: f32) -> Element<'static, Message> {
 /// The hovered cell, spelled out for the view's caption:
 /// "AN1 -> Out 3 (PH3/4 L): -6.0 dB". `None` when nothing is hovered.
 pub fn hover_readout(state: &TuxMix) -> Option<String> {
+    if let Some(col) = state.matrix_fx_hover {
+        let pair = col / 2;
+        let bus = crate::app::user_label(state, ChannelId::Output(pair * 2))
+            .unwrap_or(out_label(state, pair))
+            .to_string();
+        let side = if col % 2 == 0 { "L" } else { "R" };
+        let gain = crate::app::fx_db_to_gain(crate::app::shown_fx_return(state, pair));
+        let level = cell_text(gain).map_or("off".to_string(), |db| format!("{db} dB"));
+        return Some(format!(
+            "FX return {side} \u{2192} Out {} ({bus} {side}): {level}",
+            col + 1
+        ));
+    }
     let (cid, col) = state.matrix_hover?;
     let pair = col / 2;
     let bus = crate::app::user_label(state, ChannelId::Output(pair * 2))
@@ -395,19 +524,29 @@ pub fn view(state: &TuxMix) -> Element<'_, Message> {
 /// The whole grid for a panel of `size` (see the frozen-panes note below
 /// for why the size matters).
 fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
-    let n_outputs = state.device.outputs().len();
-    let n_inputs = state.device.inputs().len();
-    let n_playbacks = state.device.playbacks().len();
-    let group_gaps = input_row_groups(state).len().saturating_sub(1)
-        + playback_row_groups(state).len().saturating_sub(1);
+    let pairs = shown_output_pairs(state);
+    let n_outputs = pairs.len() * 2;
+    let input_groups = input_row_groups(state);
+    let playback_groups = playback_row_groups(state);
+    let (in_rows, in_groups) = shown_rows(state, &input_groups, ChannelId::Input);
+    let (pb_rows, pb_groups) = shown_rows(state, &playback_groups, ChannelId::Playback);
     let dims = GridDims {
         n_outputs,
-        n_rows: n_inputs + n_playbacks,
-        group_gaps,
+        n_rows: in_rows + pb_rows,
+        group_gaps: in_groups.saturating_sub(1) + pb_groups.saturating_sub(1),
+        fx_rows: if state.device.has_fx_levels() { 2 } else { 0 },
     };
     let pad = theme::SPACE_LG;
-    let scale = fit_scale(state.ui_scale, &dims, size, pad);
-    let hovered_col = state.matrix_hover.map(|(_, c)| c);
+    // Sized by the scale once one was picked (`TuxMix::strips_fit`); the
+    // grid then scrolls inside its panel. Fitted, it grows to fill a large
+    // panel but never shrinks below the interface scale: it scrolls there,
+    // as TotalMix's does, rather than shrink to unreadable text.
+    let scale = grid_scale(state, &dims, size, pad);
+    let cell_w = cell_width(&dims, size, pad, scale);
+    let hovered_col = state
+        .matrix_hover
+        .map(|(_, c)| c)
+        .or(state.matrix_fx_hover);
 
     // ── Column header: individual output channels ("Out 1".."Out 12"),
     // lit for the selected submix's pair and for the hovered column.
@@ -416,72 +555,121 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for out in 0..n_outputs {
-        header = header.push(header_cell(
-            format!("Out {}", out + 1),
-            out / 2 == state.sel_out || hovered_col == Some(out),
-            CELL_W,
-            scale,
-        ));
-        if out % 2 == 1 {
-            header = header.push(pair_gap(scale));
+    for &pair in &pairs {
+        for out in [pair * 2, pair * 2 + 1] {
+            header = header.push(output_header(
+                format!("Out {}", out + 1),
+                out / 2 == state.sel_out || hovered_col == Some(out),
+                cell_w,
+                pair,
+                scale,
+            ));
         }
+        header = header.push(pair_gap(scale));
     }
 
     let mut sources =
-        column![section_caption("Hardware inputs", scale)].spacing(theme::SPACE_HAIRLINE);
+        column![section_caption("Hardware inputs", theme::ROLE_INPUT, scale)].spacing(theme::SPACE_HAIRLINE);
     sources = push_channel_rows(
         state,
         sources,
-        &input_row_groups(state),
+        &input_groups,
         "In",
         ChannelId::Input,
+        &pairs,
         scale,
+        cell_w,
     );
     sources = sources.push(iced::widget::Space::new().height(PAIR_GAP * scale));
-    sources = sources.push(section_caption("Software playback", scale));
+    sources = sources.push(section_caption("Software playback", theme::ROLE_PLAYBACK, scale));
     sources = push_channel_rows(
         state,
         sources,
-        &playback_row_groups(state),
+        &playback_groups,
         "Pb",
         ChannelId::Playback,
+        &pairs,
         scale,
+        cell_w,
     );
+
+    // ── FX return rows (TotalMix's "FX Return", "FX L" / "FX R"): each
+    // output pair's return of the reverb and echo, the Mixer's "return FX"
+    // knob; the left channel feeds the left output, the right the right.
+    let mut fx_rows = column![].spacing(theme::SPACE_HAIRLINE);
+    if dims.fx_rows > 0 {
+        let fx_lit = state.matrix_fx_hover.is_some();
+        let mut lines = column![].spacing(theme::SPACE_HAIRLINE);
+        for (side, name) in ["FX L", "FX R"].into_iter().enumerate() {
+            let side_lit = state.matrix_fx_hover.is_some_and(|c| c % 2 == side);
+            let mut r = row![label_cell(
+                name.into(),
+                IDX_LABEL_W,
+                if side_lit { theme::ACCENT } else { theme::TEXT_SEC },
+                scale
+            )]
+            .spacing(theme::SPACE_HAIRLINE);
+            for &pair in &pairs {
+                let gain = crate::app::fx_db_to_gain(crate::app::shown_fx_return(state, pair));
+                for col in [pair * 2, pair * 2 + 1] {
+                    r = r.push(fx_cell(state, pair, col, gain, col % 2 == side, scale, cell_w));
+                }
+                r = r.push(pair_gap(scale));
+            }
+            lines = lines.push(r);
+        }
+        fx_rows = fx_rows.push(
+            row![
+                group_label(
+                    "FX Return".into(),
+                    if fx_lit { theme::ACCENT } else { theme::TEXT_PRIMARY },
+                    2,
+                    scale
+                ),
+                lines
+            ]
+            .spacing(theme::SPACE_HAIRLINE),
+        );
+    }
 
     // ── Master "Outputs" row: each output channel's own master volume,
     // distinct from (and separated by a divider from) the crosspoints.
     let out_lit = matches!(state.matrix_hover, Some((ChannelId::Output(_), _)));
     let mut out_row = row![
-        label_cell(
+        group_label(
             "Outputs".into(),
-            GROUP_LABEL_W,
             if out_lit {
                 theme::ACCENT
             } else {
                 theme::TEXT_PRIMARY
             },
+            1,
             scale
         ),
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for (idx, out) in state.device.outputs()[..n_outputs].iter().enumerate() {
-        out_row = out_row.push(cell(
-            state,
-            ChannelId::Output(idx),
-            0,
-            idx,
-            out.volume,
-            out.volume,
-            true,
-            out.mute,
-            false,
-            scale,
-        ));
-        if idx % 2 == 1 {
-            out_row = out_row.push(pair_gap(scale));
+    let outputs = state.device.outputs();
+    for &pair in &pairs {
+        for idx in [pair * 2, pair * 2 + 1] {
+            let Some(out) = outputs.get(idx) else {
+                continue;
+            };
+            out_row = out_row.push(cell(
+                state,
+                ChannelId::Output(idx),
+                0,
+                idx,
+                out.volume,
+                out.volume,
+                true,
+                out.mute,
+                false,
+                scale,
+                cell_w,
+            ));
         }
+        out_row = out_row.push(pair_gap(scale));
     }
 
     // ── Column-group footer: each output pair's bus label, one label
@@ -491,14 +679,15 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         label_cell(String::new(), IDX_LABEL_W, theme::TEXT_SEC, scale),
     ]
     .spacing(theme::SPACE_HAIRLINE);
-    for pair in 0..(n_outputs / 2) {
+    for &pair in &pairs {
         let label = crate::app::user_label(state, ChannelId::Output(pair * 2))
             .unwrap_or(out_label(state, pair))
             .to_string();
-        footer = footer.push(header_cell(
+        footer = footer.push(output_header(
             label,
             pair == state.sel_out || hovered_col.is_some_and(|c| c / 2 == pair),
-            2.0 * CELL_W + theme::SPACE_HAIRLINE / scale,
+            2.0 * cell_w + theme::SPACE_HAIRLINE / scale,
+            pair,
             scale,
         ));
         footer = footer.push(pair_gap(scale));
@@ -513,7 +702,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     // placed, and pushes it off the panel.
     let sources_h = dims.sources_h(scale);
     let fixed_h = dims.fixed_h(scale);
-    let grid_w = dims.width(scale);
+    let grid_w = dims.width_with(scale, cell_w);
 
     let sideways_bar = if grid_w > size.width - 2.0 * pad {
         10.0
@@ -527,16 +716,19 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         Length::Fixed(room.max(3.0 * CELL_H * scale))
     };
     let body = scrollable(sources)
-        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .direction(scrollable::Direction::Vertical(
+            theme::thin_scrollbar().spacing(SCROLLBAR_LANE - 4.0),
+        ))
         .height(body_h)
         .style(theme::scrollable);
     let grid = column![
-        header,
+        container(header).style(band),
         body,
         iced::widget::Space::new().height(PAIR_GAP * scale),
         hairline(grid_w),
+        fx_rows,
         out_row,
-        footer,
+        container(footer).style(band),
     ]
     .spacing(theme::SPACE_HAIRLINE);
     // Sized to the grid, so the panel hugs it instead of running to the
@@ -552,6 +744,86 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         .into()
 }
 
+/// The header and bus-label rows' band, as TotalMix sets its labels on a
+/// strip of their own.
+fn band(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(iced::Background::Color(theme::SURFACE_HI)),
+        border: iced::Border {
+            radius: theme::RADIUS_XS.into(),
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// One FX return cell: output pair `pair`'s return, editable on the side
+/// `active` says this row feeds.
+fn fx_cell(
+    state: &TuxMix,
+    pair: usize,
+    col: usize,
+    gain: f32,
+    active: bool,
+    scale: f32,
+    cell_w: f32,
+) -> Element<'static, Message> {
+    crosspoint(
+        Crosspoint {
+            value: if active { gain } else { 0.0 },
+            shown: if active { gain } else { 0.0 },
+            interactive: active,
+            muted: false,
+            phase: false,
+            in_sel: col / 2 == state.sel_out,
+            hovered: state.matrix_fx_hover == Some(col),
+            modifiers: state.modifiers,
+            scale,
+            restore_value: state
+                .matrix_fx_restore
+                .get(&pair)
+                .copied()
+                .unwrap_or(RESTORE_DEFAULT),
+            on_change: Box::new(move |v| Message::MatrixFxReturn(pair, v)),
+            on_release: Message::RangeCleared(ChannelId::Output(pair * 2)),
+            on_hover: Box::new(move |over| Message::MatrixFxHover(col, over)),
+        },
+        cell_w * scale,
+        CELL_H * scale,
+    )
+}
+
+/// The output pairs the Matrix shows: all but those whose two channels
+/// are hidden (Channel Layout). A split pair with one hidden channel keeps
+/// both columns, so the grid stays in pairs.
+fn shown_output_pairs(state: &TuxMix) -> Vec<usize> {
+    (0..state.device.outputs().len() / 2)
+        .filter(|&p| {
+            !(channel_hidden(state, ChannelId::Output(p * 2))
+                && channel_hidden(state, ChannelId::Output(p * 2 + 1)))
+        })
+        .collect()
+}
+
+/// How many rows and row-groups of `groups` are left once hidden channels
+/// are taken out.
+fn shown_rows(
+    state: &TuxMix,
+    groups: &[RowGroup],
+    cid_of: impl Fn(usize) -> ChannelId,
+) -> (usize, usize) {
+    let mut rows = 0;
+    let mut shown_groups = 0;
+    for g in groups {
+        let n = (0..g.count)
+            .filter(|&l| !channel_hidden(state, cid_of(g.first_idx + l)))
+            .count();
+        rows += n;
+        shown_groups += usize::from(n > 0);
+    }
+    (rows, shown_groups)
+}
+
 /// What the grid's size depends on, besides the scale.
 struct GridDims {
     n_outputs: usize,
@@ -559,6 +831,8 @@ struct GridDims {
     n_rows: usize,
     /// Gaps between source row-groups, both sections together.
     group_gaps: usize,
+    /// FX return rows (2 where the card has FX levels, else 0).
+    fx_rows: usize,
 }
 
 impl GridDims {
@@ -572,45 +846,228 @@ impl GridDims {
 
     /// The frozen rows: header, output row and bus labels.
     fn fixed_h(&self, scale: f32) -> f32 {
-        3.0 * CELL_H * scale + PAIR_GAP * scale + 1.0 + 5.0 * theme::SPACE_HAIRLINE
+        let fx = self.fx_rows as f32;
+        (3.0 + fx) * CELL_H * scale
+            + PAIR_GAP * scale
+            + 1.0
+            + (6.0 + fx.max(1.0) - 1.0) * theme::SPACE_HAIRLINE
     }
 
     fn width(&self, scale: f32) -> f32 {
+        self.width_with(scale, CELL_W)
+    }
+
+    /// The width with cells `cell_w` wide (unscaled, `cell_width`).
+    fn width_with(&self, scale: f32, cell_w: f32) -> f32 {
         // A row is two label columns, the cells, and a gap after each
         // pair, with a hairline between every two of those items.
         let items = 2 + self.n_outputs + self.n_outputs / 2;
         (GROUP_LABEL_W + IDX_LABEL_W) * scale
-            + self.n_outputs as f32 * CELL_W * scale
+            + self.n_outputs as f32 * cell_w * scale
             + (self.n_outputs / 2) as f32 * PAIR_GAP * scale
             + (items - 1) as f32 * theme::SPACE_HAIRLINE
     }
 }
 
-/// The scale the grid is drawn at: the largest that fits the panel whole,
-/// with no scrolling, capped at `SCALE_MAX`, and never below the manual
-/// zoom. At 1.0 the grid filled a third of a 1080p window; the Mixer keeps
-/// its fixed geometry, but a grid has no reason to stay small. Zooming in
-/// past the fit still works, and scrolls as before.
-fn fit_scale(zoom: f32, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
+/// The scale the grid is drawn at: the picked scale, or while
+/// `TuxMix::strips_fit` is on the fitted one (`fit_scale`), floored at the
+/// interface scale so the text stays readable and the grid scrolls instead.
+fn grid_scale(state: &TuxMix, dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
+    if state.strips_fit {
+        fit_scale(dims, size, pad).max(state.ui_scale)
+    } else {
+        state.ui_scale
+    }
+}
+
+/// The largest scale at which the whole grid fits the panel, with no
+/// scrolling, with no floor (`grid_scale` floors it) and capped at the
+/// largest interface scale.
+fn fit_scale(dims: &GridDims, size: iced::Size, pad: f32) -> f32 {
     // Every size above is `a * scale + b`: solve for the scale that fills
     // the room. The 4 px are the panel's border and a margin for layout
-    // rounding, without which an exact fit could still scroll by a pixel.
-    let room_w = size.width - 2.0 * pad - 4.0;
+    // rounding, without which an exact fit could still scroll by a pixel;
+    // the vertical scrollbar's lane is kept free too.
+    let room_w = size.width - 2.0 * pad - 4.0 - SCROLLBAR_LANE;
     let room_h = size.height - 2.0 * pad - 4.0;
     let (bw, aw) = (dims.width(0.0), dims.width(1.0) - dims.width(0.0));
     let h = |s: f32| dims.sources_h(s) + dims.fixed_h(s);
     let (bh, ah) = (h(0.0), h(1.0) - h(0.0));
     let fit = ((room_w - bw) / aw).min((room_h - bh) / ah);
     if fit.is_finite() {
-        zoom.max(fit.min(theme::SCALE_MAX))
+        fit.clamp(FIT_SCALE_MIN, theme::SCALE_MAX)
     } else {
-        zoom
+        theme::SCALE_DEFAULT
     }
 }
 
+/// How wide a cell is drawn (unscaled, like `CELL_W`): the columns widen to
+/// fill the panel's width once the grid is scaled to fit it whole, so a
+/// wide window is not left half empty, up to `CELL_W_MAX`; the rows keep
+/// their height. TotalMix's cells are wider than tall too.
+fn cell_width(dims: &GridDims, size: iced::Size, pad: f32, scale: f32) -> f32 {
+    if dims.n_outputs == 0 || scale <= 0.0 {
+        return CELL_W;
+    }
+    let room_w = size.width - 2.0 * pad - 4.0 - SCROLLBAR_LANE;
+    let rest = dims.width(scale) - dims.n_outputs as f32 * CELL_W * scale;
+    let w = (room_w - rest) / (dims.n_outputs as f32 * scale);
+    if w.is_finite() {
+        w.clamp(CELL_W, CELL_W_MAX)
+    } else {
+        CELL_W
+    }
+}
+
+/// The widest a cell gets, at scale 1: past it a cell reads as a bar.
+const CELL_W_MAX: f32 = 72.0;
+
+/// Room kept right of the grid for the rows' scrollbar.
+const SCROLLBAR_LANE: f32 = 12.0;
+
+/// Only keeps the grid's scale positive in a panel too small to hold it.
+const FIT_SCALE_MIN: f32 = 0.05;
+
 #[cfg(test)]
 mod tests {
-    use super::{mono_sides, shown_gain, RowSource};
+    use super::{
+        cell_width, grid_scale, input_row_groups, mono_sides, playback_row_groups, shown_gain,
+        shown_output_pairs, shown_rows, GridDims, RowSource,
+    };
+    use crate::app::{new, update, Message};
+    use tuxmix_core::{ChannelId, RmeDevice};
+
+    /// A hidden strip takes its channels out of the Matrix: both rows of a
+    /// linked pair, and an output pair's two columns; the Main stays.
+    #[test]
+    fn hidden_channels_leave_the_matrix() {
+        let mut state = new(true, None, None);
+        let pairs = state.device.outputs().len() / 2;
+        let (rows, groups) = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(shown_output_pairs(&state).len(), pairs);
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Playback(0), true),
+        );
+        let after = shown_rows(&state, &playback_row_groups(&state), ChannelId::Playback);
+        assert_eq!(
+            after,
+            (rows - 2, groups - 1),
+            "a linked pair hides both rows"
+        );
+
+        let _ = update(
+            &mut state,
+            Message::SetStripHidden(ChannelId::Output(0), true),
+        );
+        assert!(!shown_output_pairs(&state).contains(&0));
+        assert_eq!(shown_output_pairs(&state).len(), pairs - 1);
+
+        // The Main pair never hides, even when it is in the set.
+        let main = state.device.profile().main_pair.expect("a Main pair");
+        state.hidden.insert(ChannelId::Output(main * 2));
+        assert!(shown_output_pairs(&state).contains(&main));
+
+        let (in_rows, _) = shown_rows(&state, &input_row_groups(&state), ChannelId::Input);
+        assert_eq!(in_rows, state.device.inputs().len(), "inputs untouched");
+    }
+
+    /// Fitted, the grid fills a wide panel but never drops below the
+    /// interface scale in a narrow one: it scrolls there instead.
+    #[test]
+    fn the_fitted_grid_never_shrinks_below_the_interface_scale() {
+        let mut state = new(true, None, None);
+        state.strips_fit = true;
+        state.ui_scale = 1.0;
+        let dims = GridDims {
+            n_outputs: 12,
+            n_rows: 24,
+            group_gaps: 10,
+            fx_rows: 2,
+        };
+        let small = grid_scale(&state, &dims, iced::Size::new(600.0, 400.0), 16.0);
+        assert_eq!(small, 1.0);
+        let large = grid_scale(&state, &dims, iced::Size::new(3000.0, 2000.0), 16.0);
+        assert!(large > 1.0, "grows to fill: {large}");
+        state.strips_fit = false;
+        state.ui_scale = 1.25;
+        let picked = grid_scale(&state, &dims, iced::Size::new(3000.0, 2000.0), 16.0);
+        assert_eq!(picked, 1.25);
+    }
+
+    /// The columns widen to fill a wide panel, up to a cap, and never get
+    /// narrower than a cell.
+    #[test]
+    fn the_columns_widen_to_fill_the_panel() {
+        let dims = GridDims {
+            n_outputs: 12,
+            n_rows: 24,
+            group_gaps: 10,
+            fx_rows: 2,
+        };
+        let narrow = cell_width(&dims, iced::Size::new(600.0, 400.0), 16.0, 1.0);
+        assert_eq!(narrow, super::CELL_W);
+        let wide = cell_width(&dims, iced::Size::new(3000.0, 900.0), 16.0, 1.0);
+        assert_eq!(wide, super::CELL_W_MAX);
+        let between = cell_width(&dims, iced::Size::new(900.0, 900.0), 16.0, 1.0);
+        assert!(between > super::CELL_W && between < super::CELL_W_MAX, "{between}");
+    }
+
+    /// Double-click brings back the gain a crosspoint had before it went
+    /// off, whatever turned it off; 0 dB if it never had one.
+    #[test]
+    fn a_crosspoint_turned_off_remembers_its_gain() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Playback(4);
+        let _ = update(&mut state, Message::MatrixVolumeChanged(cid, 3, 0.5));
+        assert!(!state.matrix_restore.contains_key(&(cid, 3)));
+        let _ = update(&mut state, Message::MatrixVolumeChanged(cid, 3, 0.0));
+        assert_eq!(state.matrix_restore.get(&(cid, 3)), Some(&0.5));
+        assert_eq!(crate::app::channel_volume(&state, cid, 3), 0.0);
+        // Playbacks come linked: the other channel of the pair went off
+        // with it, and remembers too.
+        assert!(state.device.playback_linked(2));
+        assert_eq!(
+            state.matrix_restore.get(&(ChannelId::Playback(5), 3)),
+            Some(&0.5)
+        );
+        // Going off again from off keeps the remembered gain.
+        let _ = update(&mut state, Message::MatrixVolumeChanged(cid, 3, 0.0));
+        assert_eq!(state.matrix_restore.get(&(cid, 3)), Some(&0.5));
+    }
+
+    /// A Matrix edit moves the channel's fader group, as TotalMix's
+    /// Matrix does, but not the Mixer's selection; a Mixer fader moves both.
+    #[test]
+    fn a_matrix_edit_moves_the_fader_group_but_not_the_selection() {
+        let mut state = new(true, None, None);
+        let (a, grouped, picked) = (ChannelId::Input(0), ChannelId::Input(1), ChannelId::Input(2));
+        let vol = |s: &crate::app::TuxMix, c| crate::app::channel_volume(s, c, 0);
+        for c in [a, grouped, picked] {
+            let _ = update(&mut state, Message::VolumeChanged(c, 0, 0.5));
+        }
+        state.selected.clear();
+        state.groups[0] = crate::sidebar::Group {
+            members: vec![a, grouped],
+            mute_linked: false,
+            solo_linked: false,
+            fader_linked: true,
+        };
+        state.selected.extend([a, picked]);
+
+        let _ = update(&mut state, Message::MatrixVolumeChanged(a, 0, 1.0));
+        assert!((vol(&state, grouped) - 1.0).abs() < 1e-3, "the group follows");
+        assert!((vol(&state, picked) - 0.5).abs() < 1e-6, "the selection does not");
+
+        let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
+        assert!((vol(&state, picked) - 0.25).abs() < 1e-3, "a fader moves the selection");
+
+        // Turned off through the group, the member remembers its gain too.
+        let _ = update(&mut state, Message::MatrixVolumeChanged(a, 0, 0.0));
+        assert_eq!(vol(&state, grouped), 0.0);
+        assert!(state.matrix_restore.contains_key(&(grouped, 0)));
+    }
 
     #[test]
     fn a_stereo_source_reaches_only_its_own_side() {
