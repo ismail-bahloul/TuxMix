@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Kernel driver: a replug no longer loses the mix. The card came back with
+  the levels of the last shutdown, and what was changed since (faders, EQ,
+  routing) was lost. While TuxMix runs, in the window or in the tray, it
+  now puts every setting back as it was. 48 V is the exception: it is never
+  switched on by itself, TuxMix says so when it was on.
+
 ## 0.3.23 (2026-12-20)
 
 ### Added

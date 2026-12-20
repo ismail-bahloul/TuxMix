@@ -105,13 +105,42 @@ impl AlsaMixer {
     /// from the card a mixer handle was opened on. `None` when the card is
     /// gone, is not USB, or its sysfs entry cannot be read.
     pub(crate) fn card_devnum(card_name: &str) -> Option<String> {
+        Self::usb_attribute(card_name, "devnum")
+    }
+
+    /// Which unit is behind an ALSA card, and in which personality: the USB
+    /// product id and serial number. The same after a replug, unlike
+    /// [`card_devnum`](Self::card_devnum).
+    pub(crate) fn card_unit(card_name: &str) -> Option<String> {
+        let product = Self::usb_attribute(card_name, "idProduct")?;
+        let serial = Self::usb_attribute(card_name, "serial")?;
+        Some(format!("{product}:{serial}"))
+    }
+
+    /// Reads `attribute` of the USB device behind an ALSA card.
+    fn usb_attribute(card_name: &str, attribute: &str) -> Option<String> {
         let idx = card_name.strip_prefix("hw:")?;
         let device = std::fs::canonicalize(format!("/sys/class/sound/card{idx}/device")).ok()?;
         // `.../usb1/1-2/1-2:1.0` — the USB device is the interface's
-        // parent, and `devnum` lives there.
-        let usb_device = device.parent()?;
-        let devnum = std::fs::read_to_string(usb_device.join("devnum")).ok()?;
-        Some(devnum.trim().to_string())
+        // parent, and its attributes live there.
+        let value = std::fs::read_to_string(device.parent()?.join(attribute)).ok()?;
+        Some(value.trim().to_string())
+    }
+
+    /// Whether udev is done with the card's control device. Its rules run
+    /// `alsactl restore`, and its entry for the device says "initialized"
+    /// (an `I:` line) only once they have all been applied.
+    pub(crate) fn udev_done(card_name: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Some(idx) = card_name.strip_prefix("hw:") else {
+            return false;
+        };
+        let Ok(node) = std::fs::metadata(format!("/dev/snd/controlC{idx}")) else {
+            return false;
+        };
+        let (major, minor) = (libc::major(node.rdev()), libc::minor(node.rdev()));
+        std::fs::read_to_string(format!("/run/udev/data/c{major}:{minor}"))
+            .is_ok_and(|entry| entry.lines().any(|l| l.starts_with("I:")))
     }
 
     /// Find a mixer element by name.
