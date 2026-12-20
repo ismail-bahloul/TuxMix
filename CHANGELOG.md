@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Kernel driver: an input or output pair split into two mono strips stays
+  split when TuxMix restarts or the card is replugged. It came back as a
+  stereo pair (AN 3/4 for example).
+- Kernel driver: undo, redo and snapshots put back a playback pair's
+  stereo or mono state. It flipped back right after.
+
 ## 0.3.24 (2026-12-20)
 
 ### Changed

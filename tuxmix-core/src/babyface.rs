@@ -3138,6 +3138,14 @@ impl RmeDevice for BabyfacePro {
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
+        // The driver holds the playback splits: left alone, they come back
+        // at the next poll. Best effort, not every driver has the switch.
+        for left in (0..self.playbacks.len()).step_by(2) {
+            let split = scene.playbacks.get(left).map(|p| p.split);
+            if let Some(split) = split.filter(|&s| s != self.playbacks[left].split) {
+                let _ = self.set_stereo_split(left, split);
+            }
+        }
         for (i, saved) in scene.inputs.iter().enumerate() {
             for (out, &v) in saved.volumes.iter().enumerate() {
                 self.set_volume(ChannelId::Input(i), out, v)?;
@@ -3230,9 +3238,9 @@ impl RmeDevice for BabyfacePro {
     fn restore_auto_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
         // The hardware already told us every level when it opened, so only
-        // the names, which live in the app, are restored from the saved
-        // snapshot. Re-applying the levels would move the unit back to a
-        // stale state.
+        // what lives in the app, the names and the stereo links, is
+        // restored from the saved snapshot. Re-applying the levels would
+        // move the unit back to a stale state.
         for (mine, saved) in self.inputs.iter_mut().zip(&scene.inputs) {
             mine.name = saved.name.clone();
         }
@@ -3242,6 +3250,9 @@ impl RmeDevice for BabyfacePro {
         for (mine, saved) in self.outputs.iter_mut().zip(&scene.outputs) {
             mine.name = saved.name.clone();
         }
+        // The links too: the card holds no such state for an input or an
+        // output pair (a playback pair's is the driver's Stereo Split).
+        crate::device::restore_links(self, &scene.settings);
         Ok(())
     }
 
