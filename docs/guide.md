@@ -34,11 +34,12 @@ a simulated device, no hardware needed.
 With a system tray (KDE Plasma, or GNOME with the AppIndicator extension),
 closing the window keeps TuxMix running, as TotalMix does on Windows: the
 front-panel DIM button and the restore of your mix after a replug are
-TuxMix's job while it runs. The tray icon toggles the window; its menu has
-Dim, Recall mix 1-8, Settings and Quit. `tuxmix --minimized` starts hidden,
-and Settings (Ctrl+,) can start TuxMix with your session. Without a tray,
-closing the window quits. One TuxMix runs per session: a second launch shows
-the first.
+TuxMix's job while it runs. 48 V is not switched on again after a replug:
+TuxMix tells you when it was on. The tray icon toggles the window; its menu
+has Dim, Recall mix 1-8, Settings and Quit. `tuxmix --minimized` starts
+hidden, and Settings (Ctrl+,) can start TuxMix with your session. Without a
+tray, closing the window quits. One TuxMix runs per session: a second launch
+shows the first.
 
 ## The Linux audio stack
 
