@@ -21,6 +21,9 @@
 //! TotalMix clients and oscmix UIs can drive a Babyface through TuxMix.
 //! Indices are 0-based there, volumes are dB, pan is -1.0..+1.0, and a
 //! crosspoint is `/mix/{in|pb}/<source>/<submix>/{fader,faderlin,balpan,solo}`.
+//! `/{input|playback|output}/<n>/stereo` links a pair, and while an output
+//! pair is split its right submix is sent too. `/controlroom/{dim,mainmono,
+//! cuechan}`, `/undo` and `/redo` act as the buttons of the same name.
 //! Meter peaks go out on `/level/{in|pb|out}/<n>` at the meter tick, and
 //! `/set/level/{peak,rms,fx}` selects what each message carries.
 
@@ -84,8 +87,37 @@ pub enum OscCommand {
     InputPhase(usize, bool),
     /// Loopback is a per-pair control; the index is the output pair.
     Loopback(usize, bool),
+    /// Links or splits the pair the channel is in.
+    Stereo(ChannelId, bool),
+    Dim(bool),
+    MainMono(bool),
+    /// The output channel to CUE, `None` for no CUE.
+    Cue(Option<usize>),
+    Undo,
+    Redo,
+    /// Re-send one channel. A client asks for both sides of a pair it just
+    /// linked or split, twice: whole states would overflow the queue.
+    RefreshChannel(ChannelId),
     /// oscmix `/refresh` — re-send the whole state.
     Refresh,
+}
+
+impl OscCommand {
+    /// Whether the command edits the mix itself, as one undo step. The
+    /// others do nothing to it or go through a message that does.
+    pub fn edits_mix(&self) -> bool {
+        !matches!(
+            self,
+            OscCommand::Stereo(..)
+                | OscCommand::Dim(_)
+                | OscCommand::MainMono(_)
+                | OscCommand::Cue(_)
+                | OscCommand::Undo
+                | OscCommand::Redo
+                | OscCommand::RefreshChannel(_)
+                | OscCommand::Refresh
+        )
+    }
 }
 
 /// A state change to echo out to any connected OSC client — sent both for
@@ -103,6 +135,10 @@ pub enum OscOutbound {
     Pad(usize, bool),
     InputPhase(usize, bool),
     Loopback(usize, bool),
+    Stereo(ChannelId, bool),
+    Dim(bool),
+    MainMono(bool),
+    Cue(Option<usize>),
     /// Device identity, sent on connect/refresh. Only the oscmix dialect has
     /// an address for it.
     DeviceInfo {
@@ -292,7 +328,37 @@ impl OscCommand {
             ["refresh"] | ["sendall"] | ["sendsettings"] | ["sendmix"] | ["sendstate"] => {
                 vec![OscCommand::Refresh]
             }
-            ["sendchan", _, _] | ["sendsubmix", _] => vec![OscCommand::Refresh],
+            // RME names the buses in/pb/out here, oscmix's UI in full.
+            ["sendchan", bus, ch] => mix_source(bus, ch)
+                .or_else(|| bus_channel(if *bus == "out" { "output" } else { bus }, ch))
+                .map(OscCommand::RefreshChannel)
+                .into_iter()
+                .collect(),
+            ["sendsubmix", _] => vec![OscCommand::Refresh],
+            // Buttons: a value is optional, and one under 0.5 is ignored.
+            ["undo"] if first.and_then(arg_bool) != Some(false) => vec![OscCommand::Undo],
+            ["redo"] if first.and_then(arg_bool) != Some(false) => vec![OscCommand::Redo],
+            ["controlroom", "dim"] => first
+                .and_then(arg_bool)
+                .map(OscCommand::Dim)
+                .into_iter()
+                .collect(),
+            ["controlroom", "mainmono"] => first
+                .and_then(arg_bool)
+                .map(OscCommand::MainMono)
+                .into_iter()
+                .collect(),
+            ["controlroom", "cuechan"] => first
+                .and_then(arg_f32)
+                .map(|ch| OscCommand::Cue((ch >= 0.0).then_some(ch as usize)))
+                .into_iter()
+                .collect(),
+            [kind, channel, "stereo"] => {
+                match (bus_channel(kind, channel), first.and_then(arg_bool)) {
+                    (Some(cid), Some(on)) => vec![OscCommand::Stereo(cid, on)],
+                    _ => vec![],
+                }
+            }
             ["mix", bus, src, out, param] => {
                 let (Some(cid), Some(out)) = (mix_source(bus, src), out.parse::<usize>().ok())
                 else {
@@ -376,57 +442,83 @@ impl OscCommand {
     }
 }
 
+/// The output pairs as the client was told: whether each one is split. A
+/// split pair is two submixes to the client, and TuxMix has one per pair,
+/// so both are sent the same.
+struct Submixes {
+    split: Vec<bool>,
+}
+
+impl Submixes {
+    fn linked(mono_outputs: usize) -> Self {
+        Self {
+            split: vec![false; mono_outputs / 2],
+        }
+    }
+
+    /// The client's submix numbers for output pair `pair`.
+    fn of(&self, pair: usize) -> std::ops::RangeInclusive<usize> {
+        let split = self.split.get(pair).copied().unwrap_or(false);
+        pair * 2..=pair * 2 + usize::from(split)
+    }
+
+    /// Follows what is about to be sent.
+    fn note(&mut self, sent: &OscOutbound) {
+        match sent {
+            OscOutbound::DeviceInfo { outputs, .. } => *self = Self::linked(*outputs),
+            OscOutbound::Stereo(ChannelId::Output(i), on) => {
+                if let Some(split) = self.split.get_mut(i / 2) {
+                    *split = !on;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl OscOutbound {
-    /// Encodes this change for the RME dialect. `mono_outputs` is how many
-    /// mono output channels the device reports; a TuxMix solo is per source
-    /// across every submix, so it fans out to that many `/mix` nodes.
-    fn into_rme_packets(self, mono_outputs: usize) -> Vec<OscPacket> {
+    /// Encodes this change for the RME dialect. A TuxMix solo is per source
+    /// across every submix, so it fans out to all of `submixes`.
+    fn into_rme_packets(self, submixes: &Submixes) -> Vec<OscPacket> {
         let msg = |addr: String, args: Vec<OscType>| OscPacket::Message(OscMessage { addr, args });
-        let mix = |id: ChannelId, out: usize, param: &str, value: OscType| -> Option<OscPacket> {
+        let flag = |on: bool| vec![OscType::Float(if on { 1.0 } else { 0.0 })];
+        let mix = |id: ChannelId, pair: usize, param: &str, value: f32| -> Vec<OscPacket> {
             let (bus, i) = match id {
                 ChannelId::Input(i) => ("in", i),
                 ChannelId::Playback(i) => ("pb", i),
-                ChannelId::Output(_) => return None,
+                ChannelId::Output(_) => return Vec::new(),
             };
-            Some(msg(
-                format!("/mix/{bus}/{i}/{}/{param}", out * 2),
-                vec![value],
-            ))
+            submixes
+                .of(pair)
+                .map(|out| {
+                    msg(
+                        format!("/mix/{bus}/{i}/{out}/{param}"),
+                        vec![OscType::Float(value)],
+                    )
+                })
+                .collect()
         };
         match self {
-            OscOutbound::Volume(id, out, v) => {
-                mix(id, out, "fader", OscType::Float(linear_to_db(v)))
-                    .into_iter()
-                    .collect()
-            }
-            OscOutbound::Pan(id, out, p) => {
-                mix(id, out, "balpan", OscType::Float(f32::from(p) / 100.0))
-                    .into_iter()
-                    .collect()
-            }
+            OscOutbound::Volume(id, out, v) => mix(id, out, "fader", linear_to_db(v)),
+            OscOutbound::Pan(id, out, p) => mix(id, out, "balpan", f32::from(p) / 100.0),
             OscOutbound::Mute(id, m) => {
                 let (kind, i) = channel_prefix(id);
                 let value = OscType::Float(if m { 1.0 } else { 0.0 });
                 vec![msg(format!("/{kind}/{i}/mute"), vec![value])]
             }
-            OscOutbound::Solo(id, s) => {
-                let (bus, i) = match id {
-                    ChannelId::Input(i) => ("in", i),
-                    ChannelId::Playback(i) => ("pb", i),
-                    ChannelId::Output(_) => return Vec::new(),
-                };
-                let value = OscType::Float(if s { 1.0 } else { 0.0 });
-                // One node per stereo pair: RME addresses the even channel of
-                // a pair, the same way fader and balpan do.
-                (0..mono_outputs / 2)
-                    .map(|pair| {
-                        msg(
-                            format!("/mix/{bus}/{i}/{}/solo", pair * 2),
-                            vec![value.clone()],
-                        )
-                    })
-                    .collect()
+            OscOutbound::Solo(id, s) => (0..submixes.split.len())
+                .flat_map(|pair| mix(id, pair, "solo", if s { 1.0 } else { 0.0 }))
+                .collect(),
+            OscOutbound::Stereo(id, on) => {
+                let (kind, i) = channel_prefix(id);
+                vec![msg(format!("/{kind}/{i}/stereo"), flag(on))]
             }
+            OscOutbound::Dim(on) => vec![msg("/controlroom/dim".into(), flag(on))],
+            OscOutbound::MainMono(on) => vec![msg("/controlroom/mainmono".into(), flag(on))],
+            OscOutbound::Cue(ch) => vec![msg(
+                "/controlroom/cuechan".into(),
+                vec![OscType::Float(ch.map_or(-1.0, |c| c as f32))],
+            )],
             OscOutbound::OutputVolume(id, v) => vec![msg(
                 format!("/output/{id}/volume"),
                 vec![OscType::Float(linear_to_db(v))],
@@ -584,7 +676,11 @@ impl OscOutbound {
             | OscOutbound::Phantom(..)
             | OscOutbound::Pad(..)
             | OscOutbound::InputPhase(..)
-            | OscOutbound::Loopback(..) => return None,
+            | OscOutbound::Loopback(..)
+            | OscOutbound::Stereo(..)
+            | OscOutbound::Dim(_)
+            | OscOutbound::MainMono(_)
+            | OscOutbound::Cue(_) => return None,
             OscOutbound::DeviceInfo { .. } => return None,
             OscOutbound::Levels { .. } => return None,
         };
@@ -646,9 +742,8 @@ pub fn worker(config: &OscConfig) -> impl Stream<Item = Message> {
 
         log::info!("OSC: listening on {recv_addr}, feedback to {send_addr}");
         let mut buf = [0u8; rosc::decoder::MTU];
-        // Filled from DeviceInfo on connect. Only used to fan a per-channel
-        // solo out over every submix node; 12 is the Babyface Pro FS.
-        let mut mono_outputs = 12usize;
+        // Filled from DeviceInfo on connect; 12 is the Babyface Pro FS.
+        let mut submixes = Submixes::linked(12);
         let mut level_cfg = LevelConfig::default();
         let mut last_levels = std::collections::HashMap::new();
         loop {
@@ -718,10 +813,8 @@ pub fn worker(config: &OscConfig) -> impl Stream<Item = Message> {
                                 &mut last_levels,
                             ),
                             other => {
-                                if let OscOutbound::DeviceInfo { outputs, .. } = &other {
-                                    mono_outputs = *outputs;
-                                }
-                                other.into_rme_packets(mono_outputs)
+                                submixes.note(&other);
+                                other.into_rme_packets(&submixes)
                             }
                         },
                     };
@@ -933,7 +1026,7 @@ mod tests {
 
     #[test]
     fn rme_outbound_preamp_and_loopback() {
-        let packets = OscOutbound::Gain(1, 35).into_rme_packets(6);
+        let packets = OscOutbound::Gain(1, 35).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
@@ -941,13 +1034,13 @@ mod tests {
         assert_eq!(m.args, vec![OscType::Float(35.0)]);
         assert!(matches!(OscOutbound::Gain(1, 35).into_packet(), None));
 
-        let packets = OscOutbound::InputPhase(2, true).into_rme_packets(6);
+        let packets = OscOutbound::InputPhase(2, true).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
         assert_eq!(m.addr, "/input/2/phase");
 
-        let packets = OscOutbound::Loopback(1, true).into_rme_packets(6);
+        let packets = OscOutbound::Loopback(1, true).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
@@ -978,7 +1071,6 @@ mod tests {
             "/sendsettings",
             "/sendmix",
             "/sendstate",
-            "/sendchan/in/2",
             "/sendsubmix/0",
         ] {
             assert_eq!(
@@ -998,14 +1090,14 @@ mod tests {
 
     #[test]
     fn rme_outbound_uses_separate_fader_and_balpan() {
-        let packets = OscOutbound::Volume(ChannelId::Input(0), 0, 1.0).into_rme_packets(6);
+        let packets = OscOutbound::Volume(ChannelId::Input(0), 0, 1.0).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
         assert_eq!(m.addr, "/mix/in/0/0/fader");
         assert!(float_arg(&packets[0]).abs() < 1e-4);
 
-        let packets = OscOutbound::Pan(ChannelId::Input(0), 1, 25).into_rme_packets(6);
+        let packets = OscOutbound::Pan(ChannelId::Input(0), 1, 25).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
@@ -1015,7 +1107,7 @@ mod tests {
 
     #[test]
     fn rme_outbound_fans_solo_over_every_submix() {
-        let packets = OscOutbound::Solo(ChannelId::Playback(1), true).into_rme_packets(6);
+        let packets = OscOutbound::Solo(ChannelId::Playback(1), true).into_rme_packets(&Submixes::linked(6));
         assert_eq!(packets.len(), 3);
         let OscPacket::Message(m) = &packets[1] else {
             panic!("expected a message")
@@ -1026,13 +1118,13 @@ mod tests {
 
     #[test]
     fn rme_outbound_mute_and_output_volume_use_mono_indices() {
-        let packets = OscOutbound::Mute(ChannelId::Output(1), true).into_rme_packets(6);
+        let packets = OscOutbound::Mute(ChannelId::Output(1), true).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
         assert_eq!(m.addr, "/output/1/mute");
 
-        let packets = OscOutbound::OutputVolume(1, 0.5).into_rme_packets(6);
+        let packets = OscOutbound::OutputVolume(1, 0.5).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };
@@ -1081,7 +1173,7 @@ mod tests {
             inputs: 12,
             outputs: 6,
         }
-        .into_rme_packets(6);
+        .into_rme_packets(&Submixes::linked(6));
         let addrs: Vec<&str> = packets
             .iter()
             .filter_map(|p| match p {
@@ -1092,5 +1184,54 @@ mod tests {
         assert!(addrs.contains(&"/status/device"));
         assert!(addrs.contains(&"/status/connection"));
         assert!(addrs.contains(&"/device/inputs"));
+    }
+    #[test]
+    fn rme_stereo_and_control_room_parse() {
+        let one = |addr: &str, v: f32| OscCommand::parse_rme(addr, &[OscType::Float(v)]);
+        assert_eq!(
+            one("/input/2/stereo", 0.0),
+            [OscCommand::Stereo(ChannelId::Input(2), false)]
+        );
+        assert_eq!(one("/controlroom/dim", 1.0), [OscCommand::Dim(true)]);
+        assert_eq!(
+            one("/controlroom/mainmono", 0.0),
+            [OscCommand::MainMono(false)]
+        );
+        assert_eq!(one("/controlroom/cuechan", 2.0), [OscCommand::Cue(Some(2))]);
+        assert_eq!(one("/controlroom/cuechan", -1.0), [OscCommand::Cue(None)]);
+        assert_eq!(OscCommand::parse_rme("/undo", &[]), [OscCommand::Undo]);
+        assert_eq!(one("/redo", 1.0), [OscCommand::Redo]);
+        assert!(one("/undo", 0.0).is_empty());
+        for (addr, cid) in [
+            ("/sendchan/in/2", ChannelId::Input(2)),
+            ("/sendchan/pb/3", ChannelId::Playback(3)),
+            ("/sendchan/playback/3", ChannelId::Playback(3)),
+            ("/sendchan/out/4", ChannelId::Output(4)),
+        ] {
+            let asked = OscCommand::parse_rme(addr, &[]);
+            assert_eq!(asked, [OscCommand::RefreshChannel(cid)], "{addr}");
+        }
+    }
+
+    #[test]
+    fn a_split_output_pair_sends_both_its_submixes() {
+        let mut submixes = Submixes::linked(6);
+        submixes.note(&OscOutbound::Stereo(ChannelId::Output(2), false));
+        let addrs = |o: OscOutbound| -> Vec<String> {
+            let packets = o.into_rme_packets(&submixes).into_iter();
+            packets
+                .map(|p| match p {
+                    OscPacket::Message(m) => m.addr,
+                    OscPacket::Bundle(_) => panic!("expected messages"),
+                })
+                .collect()
+        };
+        let pb = ChannelId::Playback(0);
+        assert_eq!(addrs(OscOutbound::Volume(pb, 0, 1.0)), ["/mix/pb/0/0/fader"]);
+        assert_eq!(
+            addrs(OscOutbound::Volume(pb, 1, 1.0)),
+            ["/mix/pb/0/2/fader", "/mix/pb/0/3/fader"]
+        );
+        assert_eq!(addrs(OscOutbound::Solo(pb, true)).len(), 4);
     }
 }

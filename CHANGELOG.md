@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
+  ways. A change made over OSC can now be undone, in the app too.
+
+### Fixed
+- OSC, RME dialect: a linked input pair sent the pan of its left channel
+  instead of the pair's, and the right submix of a split output pair was
+  never sent.
+
 ## 0.3.24 (2026-12-20)
 
 ### Changed
