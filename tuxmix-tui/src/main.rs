@@ -33,14 +33,14 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Widget},
+    widgets::{Block, Borders, Paragraph, Widget, Wrap},
     Frame, Terminal,
 };
 use std::io::{self, Stdout};
 use std::time::{Duration, Instant};
 #[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
-use tuxmix_core::channel::{ChannelType, EqBandType};
+use tuxmix_core::channel::{ChannelType, EqBandType, EqParam};
 use tuxmix_core::pw_meter::Tap;
 use tuxmix_core::{BabyfaceProUsb, ChannelId, MockBabyfacePro, RmeDevice};
 
@@ -75,6 +75,9 @@ impl RmeDevice for DeviceHandle {
     }
     fn is_connected(&self) -> bool {
         delegate!(self, is_connected)
+    }
+    fn stuck_controls(&self) -> Vec<String> {
+        delegate!(self, stuck_controls)
     }
     fn output_pair_count(&self) -> usize {
         delegate!(self, output_pair_count)
@@ -182,6 +185,12 @@ impl RmeDevice for DeviceHandle {
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_eq_for_record(on))
     }
+    fn meter_post_fx(&self) -> Option<bool> {
+        delegate!(self, meter_post_fx())
+    }
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_meter_post_fx(on))
+    }
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
     }
@@ -218,45 +227,8 @@ impl RmeDevice for DeviceHandle {
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_ref_level(idx, raw))
     }
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_enabled(idx, on))
-    }
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: tuxmix_core::channel::EqBandType,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_type(idx, band, band_type))
-    }
-    fn set_eq_band_freq(
-        &mut self,
-        idx: usize,
-        band: usize,
-        freq_hz: u16,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_freq(idx, band, freq_hz))
-    }
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_q(idx, band, q))
-    }
-    fn set_eq_band_gain(
-        &mut self,
-        idx: usize,
-        band: usize,
-        gain_db: f32,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_band_gain(idx, band, gain_db))
-    }
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_freq(idx, freq_hz))
-    }
-    fn set_eq_low_cut_slope(
-        &mut self,
-        idx: usize,
-        slope_db_oct: u8,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_low_cut_slope(idx, slope_db_oct))
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_eq(channel, param))
     }
     fn capture_scene(&self) -> tuxmix_core::Scene {
         delegate!(self, capture_scene)
@@ -740,6 +712,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let res = run(&mut terminal, &mut device, loaded_json);
     disable_raw_mode()?;
     terminal.backend_mut().execute(LeaveAlternateScreen)?;
+    // Said once the screen is back, where it stays readable: the TUI has
+    // no notice line (see `RmeDevice::stuck_controls`).
+    let stuck = device.stuck_controls();
+    if !stuck.is_empty() {
+        eprintln!(
+            "{} routing levels no longer reach the unit (kernel bug: an odd level \
+             was written): {}.\nMake their values even in /var/lib/alsa/asound.state, \
+             then replug the unit.",
+            stuck.len(),
+            stuck.join(", ")
+        );
+    }
     terminal.show_cursor()?;
     if let Err(e) = res {
         eprintln!("Error: {}", e);
@@ -767,9 +751,9 @@ fn run(
     // actual visible column count is known, so an increment here can't
     // scroll arbitrarily far past the real end.
     let mut matrix_col: usize = 0;
-    // `e` on one of the 4 analog inputs opens the EQ editor for it —
-    // `(input_idx, selected_row)`, see `render_eq`/`adjust_eq_field`.
-    let mut eq_view: Option<(usize, usize)> = None;
+    // `e` on an input or output opens the EQ editor for it, see
+    // `render_eq`/`adjust_eq_field`.
+    let mut eq_view: Option<EqView> = None;
     // Shared-state persistence (same `auto.json` as the GUI): debounced
     // auto-save in the loop + a final save on quit.
     let mut last_auto_save = Instant::now();
@@ -832,25 +816,21 @@ fn run(
                 channel,
                 sel_out,
                 matrix_col,
-                eq_view,
+                eq_view.as_ref(),
             )
         })?;
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
-                    if let Some((eq_idx, row_val)) = eq_view {
+                    if let Some(view) = eq_view.as_mut() {
                         match k.code {
                             KeyCode::Esc => eq_view = None,
-                            KeyCode::Up => {
-                                eq_view = Some((eq_idx, row_val.saturating_sub(1)));
-                            }
-                            KeyCode::Down => {
-                                eq_view = Some((eq_idx, (row_val + 1).min(EQ_ROW_COUNT - 1)));
-                            }
-                            KeyCode::Left => adjust_eq_field(dev, eq_idx, row_val, -1, false),
-                            KeyCode::Right => adjust_eq_field(dev, eq_idx, row_val, 1, false),
-                            KeyCode::PageDown => adjust_eq_field(dev, eq_idx, row_val, -1, true),
-                            KeyCode::PageUp => adjust_eq_field(dev, eq_idx, row_val, 1, true),
+                            KeyCode::Up => view.row = view.row.saturating_sub(1),
+                            KeyCode::Down => view.row = (view.row + 1).min(EQ_ROW_COUNT - 1),
+                            KeyCode::Left => view.adjust(dev, -1, false),
+                            KeyCode::Right => view.adjust(dev, 1, false),
+                            KeyCode::PageDown => view.adjust(dev, -1, true),
+                            KeyCode::PageUp => view.adjust(dev, 1, true),
                             _ => {}
                         }
                         continue;
@@ -1155,17 +1135,20 @@ fn run(
                         }
                         KeyCode::Char('w') => {
                             let on = dev.settings().optical_out_spdif;
-                            let _ = dev.set_optical_out_format(!on);
+                            if dev.protocol_features() {
+                                let _ = dev.set_optical_out_format(!on);
+                            }
                         }
-                        // EQ editor — analog inputs (AN1-4) only, mirrors
-                        // tuxmix-gui's EQ flyout. See `render_eq`/
-                        // `adjust_eq_field`.
+                        // EQ editor — mirrors tuxmix-gui's EQ flyout. See
+                        // `render_eq`/`adjust_eq_field`.
                         KeyCode::Char('e') => {
-                            if section == 0 && dev.protocol_features() {
-                                let idx = selected_input_idx(dev, channel);
-                                if idx < 4 {
-                                    eq_view = Some((idx, 0));
-                                }
+                            let cid = selected_channel_id(dev, section, channel);
+                            if dev.eq(cid).is_some() && dev.protocol_features() {
+                                eq_view = Some(EqView {
+                                    cid,
+                                    row: 0,
+                                    error: None,
+                                });
                             }
                         }
                         // Loopback — Output section only, mirrors
@@ -1187,7 +1170,7 @@ fn run(
                             }
                         }
                         // CUE — Output section only, mirrors tuxmix-gui's
-                        // per-output-strip "C" button (exclusively monitor
+                        // per-output-strip "CUE" button (exclusively monitor
                         // this output's own playback feed through AN1/2).
                         KeyCode::Char('c') => {
                             if section == 2 {
@@ -1198,7 +1181,9 @@ fn run(
                                     };
                                     if let Some(oc) = dev.outputs().get(ch) {
                                         let new_state = !oc.cue;
-                                        let _ = dev.set_cue(pair, new_state);
+                                        if dev.protocol_features() {
+                                            let _ = dev.set_cue(pair, new_state);
+                                        }
                                     }
                                 }
                             }
@@ -1322,10 +1307,9 @@ fn ui(
     sel_chan: usize,
     sel_out: usize,
     matrix_col: usize,
-    // `Some((input_idx, selected_row))` when the EQ editor is open (`e` on
-    // one of the 4 analog inputs) — takes over the whole content area,
-    // same as the Matrix view does.
-    eq_view: Option<(usize, usize)>,
+    // The EQ editor when it is open (`e` on an input or output) — takes
+    // over the whole content area, same as the Matrix view does.
+    eq_view: Option<&EqView>,
 ) {
     let area = f.area();
     let top = Layout::default()
@@ -1397,8 +1381,8 @@ fn ui(
         top[1],
     );
 
-    if let Some((idx, eq_row)) = eq_view {
-        render_eq(f, content, dev, idx, eq_row);
+    if let Some(view) = eq_view {
+        render_eq(f, content, dev, view);
     } else if show_matrix {
         render_matrix(f, "Matrix Mixer", matrix_area, dev, matrix_col);
     } else {
@@ -1592,9 +1576,9 @@ fn ui(
             _ => (
                 "Output",
                 if proto {
-                    "m:mute l:loop c:cue t:stereo"
+                    "m:mute l:loop c:cue e:eq t:stereo"
                 } else {
-                    "m:mute c:cue t:stereo"
+                    "m:mute t:stereo"
                 },
             ),
         };
@@ -1656,6 +1640,11 @@ fn fit(text: &str, width: usize) -> String {
     out.push('\u{2026}');
     out
 }
+
+/// Level (linear) above which a meter's foot shows a signal sliver even
+/// when no cell fills: -90 dBFS, the GUI's signal LED threshold
+/// (`tuxmix-gui`'s `widgets::fader::SIGNAL_LEVEL`).
+const SIGNAL_LEVEL: f32 = 3.162e-5;
 
 fn render_strips(
     f: &mut Frame,
@@ -1760,6 +1749,10 @@ fn render_strips(
             };
             if k < meter_fill {
                 buf.set_string(meter_x, y, "\u{2588}", base.fg(color));
+            } else if k == 0 && v.meter > SIGNAL_LEVEL {
+                // The GUI's signal LED: a source too quiet to fill a cell
+                // still shows it is there, as a green sliver at the foot.
+                buf.set_string(meter_x, y, "\u{2581}", base.fg(Color::Green));
             } else {
                 buf.set_string(meter_x, y, "\u{2591}", base.fg(Color::Rgb(0x30, 0x31, 0x36)));
             }
@@ -1997,29 +1990,45 @@ fn eq_band_type_label(t: EqBandType) -> &'static str {
     }
 }
 
-/// The EQ editor for one of the 4 analog inputs (AN1-4) — takes over the
-/// whole content area, same as the Matrix view. Mirrors `tuxmix-gui`'s
+/// The open EQ editor: whose EQ, the selected row (see `EQ_ROW_COUNT`) and
+/// why the last change was refused.
+struct EqView {
+    cid: ChannelId,
+    row: usize,
+    error: Option<String>,
+}
+
+impl EqView {
+    fn adjust(&mut self, dev: &mut DeviceHandle, dir: i32, coarse: bool) {
+        self.error = adjust_eq_field(dev, self.cid, self.row, dir, coarse)
+            .err()
+            .map(|e| e.to_string());
+    }
+}
+
+/// The EQ editor for one channel, or for both sides of a linked pair —
+/// takes over the whole content area, same as the Matrix view. Mirrors `tuxmix-gui`'s
 /// `eq_popover`: enable toggle, 3 parametric bands, low-cut filter. A
 /// flat, single-column list of 15 rows (see `EQ_ROW_COUNT`) rather than a
 /// 2D grid — simpler to navigate with just Up/Down than inventing a
 /// row×field cursor model for a first implementation.
-fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, idx: usize, eq_row: usize) {
-    let name = dev
-        .inputs()
-        .get(idx)
-        .map(|c| c.name.as_str())
-        .unwrap_or("?");
+fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, view: &EqView) {
+    let names: Vec<&str> = dev
+        .eq_channels(view.cid)
+        .into_iter()
+        .filter_map(|c| match c {
+            ChannelId::Input(i) => dev.inputs().get(i).map(|c| c.name.as_str()),
+            ChannelId::Output(i) => dev.outputs().get(i).map(|c| c.name.as_str()),
+            ChannelId::Playback(_) => None,
+        })
+        .collect();
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!("EQ — {name}"));
+        .title(format!("EQ — {}", names.join(" + ")));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let eq = dev
-        .inputs()
-        .get(idx)
-        .and_then(|c| c.eq)
-        .unwrap_or_default();
+    let eq = dev.eq(view.cid).unwrap_or_default();
 
     let mut rows = vec![format!(
         "Enabled          : {}",
@@ -2045,11 +2054,11 @@ fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, idx: usize, eq_row: 
         eq.low_cut_slope_db_oct
     ));
 
-    let lines: Vec<Line> = rows
+    let mut lines: Vec<Line> = rows
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            if i == eq_row {
+            if i == view.row {
                 Line::from(Span::styled(
                     format!("> {r}"),
                     Style::default()
@@ -2061,7 +2070,13 @@ fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, idx: usize, eq_row: 
             }
         })
         .collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    if let Some(error) = &view.error {
+        lines.push(Line::from(Span::styled(
+            error.as_str(),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 /// Applies one Left/Right (`dir` = -1/+1, `coarse` = false) or
@@ -2087,18 +2102,16 @@ fn step_freq_hz(current: u16, dir: i32, coarse: bool) -> u16 {
     new.round().clamp(20.0, 20_000.0) as u16
 }
 
-fn adjust_eq_field(dev: &mut DeviceHandle, idx: usize, row: usize, dir: i32, coarse: bool) {
-    let eq = dev
-        .inputs()
-        .get(idx)
-        .and_then(|c| c.eq)
-        .unwrap_or_default();
-    match row {
-        0 => {
-            if dev.protocol_features() {
-                let _ = dev.set_eq_enabled(idx, !eq.enabled);
-            }
-        }
+fn adjust_eq_field(
+    dev: &mut DeviceHandle,
+    cid: ChannelId,
+    row: usize,
+    dir: i32,
+    coarse: bool,
+) -> Result<(), tuxmix_core::Error> {
+    let eq = dev.eq(cid).unwrap_or_default();
+    let param = match row {
+        0 => EqParam::Enabled(!eq.enabled),
         1 | 5 | 9 => {
             let band = (row - 1) / 4;
             const ORDER: [EqBandType; 4] = [
@@ -2112,28 +2125,28 @@ fn adjust_eq_field(dev: &mut DeviceHandle, idx: usize, row: usize, dir: i32, coa
                 .position(|t| *t == eq.bands[band].band_type)
                 .unwrap_or(0) as i32;
             let next = (cur + dir).rem_euclid(ORDER.len() as i32) as usize;
-            let _ = dev.set_eq_band_type(idx, band, ORDER[next]);
+            EqParam::BandType(band, ORDER[next])
         }
         2 | 6 | 10 => {
             let band = (row - 2) / 4;
             let new = step_freq_hz(eq.bands[band].freq_hz, dir, coarse);
-            let _ = dev.set_eq_band_freq(idx, band, new);
+            EqParam::BandFreq(band, new)
         }
         3 | 7 | 11 => {
             let band = (row - 3) / 4;
             let step = if coarse { 0.5 } else { 0.05 };
             let new = (eq.bands[band].q + dir as f32 * step).clamp(0.05, 10.0);
-            let _ = dev.set_eq_band_q(idx, band, new);
+            EqParam::BandQ(band, new)
         }
         4 | 8 | 12 => {
             let band = (row - 4) / 4;
             let step = if coarse { 3.0 } else { 0.5 };
             let new = (eq.bands[band].gain_db + dir as f32 * step).clamp(-24.0, 24.0);
-            let _ = dev.set_eq_band_gain(idx, band, new);
+            EqParam::BandGain(band, new)
         }
         13 => {
             let new = step_freq_hz(eq.low_cut_freq_hz, dir, coarse);
-            let _ = dev.set_eq_low_cut_freq(idx, new);
+            EqParam::LowCutFreq(new)
         }
         14 => {
             const ORDER: [u8; 4] = [6, 12, 18, 24];
@@ -2142,10 +2155,11 @@ fn adjust_eq_field(dev: &mut DeviceHandle, idx: usize, row: usize, dir: i32, coa
                 .position(|s| *s == eq.low_cut_slope_db_oct)
                 .unwrap_or(0) as i32;
             let next = (cur + dir).rem_euclid(ORDER.len() as i32) as usize;
-            let _ = dev.set_eq_low_cut_slope(idx, ORDER[next]);
+            EqParam::LowCutSlope(ORDER[next])
         }
-        _ => {}
-    }
+        _ => return Ok(()),
+    };
+    dev.set_eq(cid, param)
 }
 
 #[cfg(test)]

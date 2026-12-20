@@ -9,7 +9,9 @@
 //!   `DRAG_TRAVEL` pixels, not the cell's own 20. Shift drags finely.
 //! * Ctrl+click toggles the crosspoint between unrouted and 0 dB ("Two
 //!   green 0.0 dB field pop in, another click removes them").
-//! * Double-click recalls the caller's reset value.
+//! * Double-click toggles the crosspoint between off and the gain it had
+//!   before it was last turned off, as TotalMix does (checked in TotalMix
+//!   FX 2026-12-12): the caller says what that gain is (`restore_value`).
 //! * The mouse wheel is left alone, so it scrolls the grid. These cells
 //!   used to be hidden faders, which took every wheel event (a wheel
 //!   scroll over the grid rewrote crosspoints instead of scrolling) and
@@ -56,7 +58,8 @@ pub struct Crosspoint<Message> {
     pub hovered: bool,
     pub modifiers: Modifiers,
     pub scale: f32,
-    pub reset_value: f32,
+    /// The gain a double-click on an unrouted cell brings back.
+    pub restore_value: f32,
     pub on_change: Box<dyn Fn(f32) -> Message>,
     /// End of a press/drag gesture (closes its undo step).
     pub on_release: Message,
@@ -94,6 +97,16 @@ pub fn toggled(value: f32) -> f32 {
         0.0
     } else {
         1.0
+    }
+}
+
+/// The double-click toggle: a routed crosspoint goes off, an unrouted one
+/// back to `restore` (its gain before it was turned off).
+pub fn restored(value: f32, restore: f32) -> f32 {
+    if value > f32::EPSILON {
+        0.0
+    } else {
+        restore
     }
 }
 
@@ -149,7 +162,7 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 state.last_y = Some(pos.y);
                 state.drag_t = vol_to_t(self.value);
                 let value = if double {
-                    self.reset_value
+                    restored(self.value, self.restore_value)
                 } else if self.modifiers.control() {
                     toggled(self.value)
                 } else {
@@ -288,6 +301,12 @@ mod tests {
     fn ctrl_click_toggles_between_off_and_unity() {
         assert_eq!(toggled(0.0), 1.0);
         assert_eq!(toggled(0.4), 0.0);
+    }
+
+    #[test]
+    fn double_click_toggles_between_off_and_the_gain_it_had() {
+        assert_eq!(restored(0.4, 0.4), 0.0);
+        assert_eq!(restored(0.0, 0.4), 0.4);
     }
 
     #[test]

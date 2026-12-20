@@ -140,11 +140,23 @@ pub(crate) const FINE_SENSITIVITY: f32 = 0.15;
 /// Magnetic snap zone around the unity/default reference mark, in pixels
 /// at `scale == 1.0` — landing within this many pixels of it while
 /// dragging snaps the cap exactly onto it, like a detent on a real
-/// console fader. Small movements inside the zone re-snap back to
-/// center (since the accumulator is re-seeded at the snapped value each
-/// time), so leaving it takes a deliberate move past the edge rather
-/// than the value drifting off by a pixel.
+/// console fader. See [`detent`].
 const SNAP_PX: f32 = 2.0;
+
+/// The position a drag shows for the cursor's tapered position `t`: the
+/// reference mark `mark_t` while `t` is within `snap_t` of it, `t`
+/// otherwise.  Only what is shown snaps; the drag keeps accumulating the
+/// raw `t`, so the cap holds on the mark for `snap_t` of real travel and
+/// then follows the cursor again.  Accumulating the snapped value instead
+/// pulled every move smaller than the zone back onto the mark, so a slow
+/// drag (one pixel per event) could never leave 0 dB (issue #113).
+fn detent(t: f32, mark_t: f32, snap_t: f32) -> f32 {
+    if (t - mark_t).abs() < snap_t {
+        mark_t
+    } else {
+        t
+    }
+}
 
 /// Fader travel is dB-tapered (like real hardware / TotalMix), not linear
 /// amplitude — a power curve (t = 1 - x^K, x = db/FLOOR_DB) gives generous
@@ -423,15 +435,12 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     1.0
                 };
                 let base_t = state.drag_t.unwrap_or_else(|| vol_to_t(self.value));
-                let mut t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
+                let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
                 let snap_t = (SNAP_PX * self.scale) / bounds.height.max(1.0);
-                let default_t = vol_to_t(self.default_value);
-                if (t - default_t).abs() < snap_t {
-                    t = default_t;
-                }
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
-                Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
+                let shown = detent(t, vol_to_t(self.default_value), snap_t);
+                Some(canvas::Action::publish((self.on_drag)(t_to_vol(shown))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if !state.dragging {
@@ -661,8 +670,14 @@ fn meter_column(x: f32, height: f32, scale: f32) -> (Rectangle, Rectangle) {
     (meter, ruler)
 }
 
-const METER_RADIUS: f32 = 2.0;
+const METER_RADIUS: f32 = 3.0;
 const CLIP_H: f32 = 6.0;
+/// The signal LED at the meter's foot, at scale 1.
+const SIGNAL_H: f32 = 3.0;
+/// Level (linear) above which the signal LED lights: -90 dBFS, well under
+/// the meter's -60 dB floor, so a quiet source that moves no segment still
+/// shows it is there. Our choice, not a measured TotalMix threshold.
+pub(crate) const SIGNAL_LEVEL: f32 = 3.162e-5;
 
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout
@@ -754,7 +769,9 @@ fn draw_meter_bar(
 ) {
     let l = level.clamp(0.0, 1.0);
     let fill_w = r.width;
-    let radius = METER_RADIUS * scale;
+    // Never more than half the bar's width: a linked pair's bars are
+    // half as wide, and a larger radius would bulge past their sides.
+    let radius = (METER_RADIUS * scale).min(fill_w / 2.0);
     let clip_h = CLIP_H * scale;
 
     // Background/fill are measured against the *full* `r`, exactly like
@@ -770,7 +787,7 @@ fn draw_meter_bar(
     // reach.
     frame.fill(
         &Path::new(|b| b.rounded_rectangle(r.position(), r.size(), radius.into())),
-        Color::from_rgb8(0x08, 0x08, 0x0a),
+        theme::METER_WELL,
     );
 
     if !available {
@@ -791,7 +808,7 @@ fn draw_meter_bar(
                         (dash_h / 2.0).into(),
                     )
                 }),
-                Color::from_rgb8(0x3a, 0x3a, 0x3e),
+                theme::METER_NA,
             );
         }
         return;
@@ -814,7 +831,10 @@ fn draw_meter_bar(
         let top = r.y + r.height - r.height * vol_to_t(l);
         let mut lower_db = FLOOR_DB;
         for (upper_db, color) in METER_ZONES {
-            let zone_bottom = r.y + r.height - r.height * db_to_t(lower_db);
+            // Stops at the signal LED's hairline, so the fill's square
+            // corners never show around the LED's rounded ones.
+            let zone_bottom = (r.y + r.height - r.height * db_to_t(lower_db))
+                .min(r.y + r.height - (SIGNAL_H + 1.0) * scale);
             let zone_top = (r.y + r.height - r.height * db_to_t(upper_db)).max(top);
             if zone_top < zone_bottom {
                 frame.fill(
@@ -832,6 +852,40 @@ fn draw_meter_bar(
         }
     }
 
+    // Signal LED: the meter's foot, as TotalMix has it, green while any
+    // signal at all arrives (`SIGNAL_LEVEL`), so a source too quiet for
+    // the -60 dB scale still shows it is there.
+    let signal_h = SIGNAL_H * scale;
+    let foot = r.y + r.height - signal_h;
+    frame.fill(
+        &Path::rectangle(Point::new(r.x, foot - 1.0 * scale), Size::new(fill_w, 1.0 * scale)),
+        theme::METER_WELL,
+    );
+    frame.fill(
+        &Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new(r.x, foot),
+                Size::new(fill_w, signal_h),
+                // Square on top, the well's own corners at the bottom,
+                // so the meter keeps its rounded foot.
+                iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: radius.min(signal_h),
+                    bottom_left: radius.min(signal_h),
+                },
+            )
+        }),
+        if level > SIGNAL_LEVEL {
+            Color {
+                a: FILL_ALPHA,
+                ..theme::MGREEN
+            }
+        } else {
+            theme::SIGNAL_OFF
+        },
+    );
+
     // Clip LED: the meter's top segment, as wide as the bar and with the
     // bar's own corners, split from the fill by a hairline of the well's
     // dark. It used to be a fully rounded pill on a square-cornered bar,
@@ -841,7 +895,7 @@ fn draw_meter_bar(
             Point::new(r.x, r.y + clip_h),
             Size::new(fill_w, 1.0 * scale),
         ),
-        Color::from_rgb8(0x08, 0x08, 0x0a),
+        theme::METER_WELL,
     );
     // Lit while the channel's clip is held (`clipping`), not while the
     // smoothed level shown here is high: a clip lasts a few milliseconds
@@ -853,7 +907,7 @@ fn draw_meter_bar(
             ..theme::MRED
         }
     } else {
-        Color::from_rgb8(0x3a, 0x16, 0x16)
+        theme::CLIP_OFF
     };
     if clipping {
         let glow = Rectangle::new(
@@ -878,7 +932,9 @@ fn draw_meter_bar(
     );
 }
 
-const RAIL_W: f32 = 3.5;
+/// Rail width, shared with the FX fader (`fx_slider`) so every linear
+/// control has the same groove.
+pub(crate) const RAIL_W: f32 = 3.5;
 const CAP_W: f32 = 20.0;
 const CAP_H: f32 = 15.0;
 const CAP_RADIUS: f32 = 3.0;
@@ -919,16 +975,18 @@ fn draw_track(
     let cap_y = safe_clamp(raw_y, r.y + half_cap, r.y + r.height - half_cap);
 
     // Groove — a dark slot with a faint lit edge, as TotalMix draws its rail.
-    let groove = Path::rectangle(
-        Point::new(cx - rail_w / 2.0, r.y),
-        Size::new(rail_w, r.height),
-    );
+    let groove = Path::new(|b| {
+        b.rounded_rectangle(
+            Point::new(cx - rail_w / 2.0, r.y),
+            Size::new(rail_w, r.height),
+            (rail_w / 2.0).into(),
+        )
+    });
     frame.fill(&groove, theme::BG_DEEP);
     frame.stroke(
         &groove,
         Stroke::default().with_color(theme::BORDER).with_width(1.0),
     );
-
     // Unity/default reference — a tick crossing the rail, like the 0 dB
     // mark on a real console strip (a dot read as a blob at this scale;
     // a line reads immediately as "mark on a ruler").
@@ -944,38 +1002,46 @@ fn draw_track(
             .with_width(1.5),
     );
 
-    // Cap — flat + ridged, like a real fader cap grip, no heavy bevel.
-    let cap_left = cx - cap_w / 2.0;
-    let cap_top = cap_y - half_cap;
+    draw_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, dragging, scale);
+}
 
+/// A fader cap centred on (`cx`, `cy`): flat and ridged like a real
+/// console cap, no heavy bevel. Shared by the strip fader and the FX
+/// fader (`fx_slider`), so every linear control has the same handle.
+pub(crate) fn draw_cap(
+    frame: &mut Frame,
+    cx: f32,
+    cy: f32,
+    size: Size,
+    radius: f32,
+    dragging: bool,
+    scale: f32,
+) {
+    let left = cx - size.width / 2.0;
+    let top = cy - size.height / 2.0;
     let body = Path::new(|b| {
-        b.rounded_rectangle(
-            Point::new(cap_left, cap_top),
-            Size::new(cap_w, cap_h),
-            cap_radius.into(),
-        )
+        b.rounded_rectangle(Point::new(left, top), size, radius.into())
     });
-    let body_color = if dragging {
-        Color::from_rgb8(0xf0, 0xf1, 0xf4)
-    } else {
-        theme::FADER
-    };
-    frame.fill(&body, body_color);
+    frame.fill(
+        &body,
+        if dragging { theme::FADER_DRAG } else { theme::FADER },
+    );
 
     // Ridge lines — grip texture. The middle one doubles as a precise
     // position marker (thin bright line, like the reference line on some
     // analog console fader caps) rather than a fourth separate line drawn
     // on top of it at the same y.
+    let inset = (3.0 * scale).min(size.width / 4.0);
     for i in 1..=3 {
-        let y = cap_top + (cap_h / 4.0) * i as f32;
+        let y = top + (size.height / 4.0) * i as f32;
         let ridge = Path::rectangle(
-            Point::new(cap_left + 3.0 * scale, y - 0.5),
-            Size::new(cap_w - 6.0 * scale, 1.0),
+            Point::new(left + inset, y - 0.5),
+            Size::new(size.width - 2.0 * inset, 1.0),
         );
         let color = if i == 2 {
-            Color::from_rgba8(0xff, 0xff, 0xff, 0.65)
+            theme::CAP_RIDGE_HI
         } else {
-            Color::from_rgba8(0x00, 0x00, 0x00, 0.25)
+            theme::CAP_RIDGE_LO
         };
         frame.fill(&ridge, color);
     }
@@ -1230,6 +1296,57 @@ mod tests {
             (mid - 0.5).abs() < 0.01,
             "expected ~0.5 at the midpoint, got {mid}"
         );
+    }
+
+    /// Issue #113: a slow drag from 0 dB, one pixel per event, must get
+    /// past the detent instead of being pulled back onto it every move.
+    #[test]
+    fn a_slow_drag_leaves_the_detent() {
+        use canvas::Program;
+        let height = 300.0;
+        let fader = Fader {
+            value: 1.0,
+            range: (0.0, 2.0),
+            default_value: 1.0,
+            meter: MeterFrame::still(0.0),
+            meter_available: false,
+            meter2: None,
+            meter2_available: false,
+            clip: false,
+            clip2: false,
+            on_clip_reset: None,
+            height,
+            show_meter: false,
+            reserved_right: 0.0,
+            modifiers: Modifiers::default(),
+            scale: 1.0,
+            show_track: true,
+            label: None,
+            label_color: Color::WHITE,
+            compact_width: 40.0,
+            on_press: Box::new(|v, _| v),
+            on_drag: Box::new(|v| v),
+            on_release: Box::new(|| -1.0),
+            on_reset: Box::new(|| -1.0),
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(40.0, height));
+        let mut state = State::default();
+        let mut y = height * (1.0 - vol_to_t(1.0));
+        let at = |y: f32| mouse::Cursor::Available(Point::new(20.0, y));
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let _ = fader.update(&mut state, &press, bounds, at(y));
+        let mut published = Vec::new();
+        for _ in 0..20 {
+            y -= 1.0;
+            let moved = canvas::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(20.0, y),
+            });
+            let action = fader.update(&mut state, &moved, bounds, at(y)).unwrap();
+            published.push(action.into_inner().0.unwrap());
+        }
+        // The first pixel stays on the mark, then the cap leaves it.
+        assert_eq!(published[0], 1.0);
+        assert!(*published.last().unwrap() > 1.0, "still stuck at 0 dB");
     }
 
     #[test]

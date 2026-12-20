@@ -10,7 +10,7 @@
 
 <br>
 
-<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback and hardware outputs">
+<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback, hardware outputs, reverb, echo and Control Room">
 
 </div>
 
@@ -38,9 +38,12 @@ paru -S tuxmix        # Arch, CachyOS: built from source
 ```
 
 Debian, Ubuntu, Fedora: the `.deb` and `.rpm` attached to each
-[release](https://github.com/ismail-bahloul/TuxMix/releases). Elsewhere:
-`cargo build --release`, see the [guide](docs/guide.md#building-from-source).
-Try it without hardware: `tuxmix --mock`.
+[release](https://github.com/ismail-bahloul/TuxMix/releases). NixOS:
+[babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix), a community
+package of TuxMix and the kernel driver, maintained outside this repository.
+Elsewhere: `cargo build --release`, see the
+[guide](docs/guide.md#building-from-source). Try it without hardware:
+`tuxmix --mock`.
 
 ## Learn more
 

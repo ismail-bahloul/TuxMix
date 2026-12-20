@@ -17,7 +17,7 @@ use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 use crate::profile::DeviceProfile;
-use crate::profiles::babyface_pro::PROFILE;
+use crate::profiles::babyface_pro::{self, PROFILE};
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -60,6 +60,15 @@ pub struct MockBabyfacePro {
     /// `TUXMIX_MOCK_DISCONNECT` so the disconnected chip can be looked at
     /// without unplugging anything, and flippable at runtime for tests.
     connected: bool,
+    /// Whether inputs 4 and up answer as a Babyface's hardware stereo
+    /// sources, whose pan is the pair's balance (see
+    /// `RmeDevice::input_pan_is_balance`). Off by default; tests turn it
+    /// on.
+    stereo_input_balance: bool,
+    /// A driver's `Main Out` (see `RmeDevice::main_out`): `None` for the
+    /// older drivers, which is what the mock is unless a test says so.
+    main_out: Option<usize>,
+    meter_post_fx: bool,
     /// Crosspoints written with `write_crosspoint_raw`: the hardware side,
     /// keyed by (source channel, output pair). A model write (`set_volume`,
     /// `set_pan`) rewrites the real crosspoint, so it drops the cell here;
@@ -85,6 +94,13 @@ impl MockBabyfacePro {
             }
             ChannelId::Output(_) => None,
         }
+    }
+
+    /// Makes the hardware stereo inputs (AS1/2, ADAT) pan as one balance,
+    /// as on the card (see [`RmeDevice::input_pan_is_balance`]).  Off by
+    /// default, so the rest of the simulation keeps two mono pans.
+    pub fn set_stereo_input_balance(&mut self, on: bool) {
+        self.stereo_input_balance = on;
     }
 
     /// The simulation with `profile`'s topology and capabilities, as
@@ -121,7 +137,7 @@ impl MockBabyfacePro {
             widths: Default::default(),
             inputs,
             playbacks,
-            outputs: profile.build_outputs(),
+            outputs: profile.build_simulated_outputs(),
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
                 // Mocked from the real Babyface Pro FS's own enum items
@@ -159,6 +175,9 @@ impl MockBabyfacePro {
             // disconnected chip is screenshotted without unplugging
             // anything.
             connected: std::env::var_os("TUXMIX_MOCK_DISCONNECT").is_none(),
+            stereo_input_balance: false,
+            main_out: None,
+            meter_post_fx: false,
         })
     }
 
@@ -208,6 +227,12 @@ impl MockBabyfacePro {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// Give this mock a driver whose Main can move (see
+    /// `RmeDevice::main_out`), on the profile's Main, or take it away.
+    pub fn set_driver_main_out(&mut self, on: bool) {
+        self.main_out = on.then_some(self.profile().main_pair).flatten();
     }
 
     fn update_meters(&mut self) {
@@ -438,6 +463,16 @@ impl RmeDevice for MockBabyfacePro {
                     return Err(Error::InvalidChannel(format!("Output {}", output)));
                 }
                 ch.pans[output] = pan;
+                // A stereo source's balance belongs to both of its sides.
+                if self.input_pan_is_balance(idx) {
+                    if let Some(p) = self
+                        .inputs
+                        .get_mut(idx ^ 1)
+                        .and_then(|c| c.pans.get_mut(output))
+                    {
+                        *p = pan;
+                    }
+                }
             }
             ChannelId::Playback(idx) => {
                 let ch = self
@@ -452,6 +487,10 @@ impl RmeDevice for MockBabyfacePro {
             ChannelId::Output(_) => return Err(Error::InvalidChannel("Output has no pan".into())),
         }
         Ok(())
+    }
+
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        self.stereo_input_balance && (4..self.inputs.len()).contains(&idx)
     }
 
     fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> {
@@ -626,6 +665,21 @@ impl RmeDevice for MockBabyfacePro {
         true
     }
 
+    fn main_out(&self) -> Option<usize> {
+        self.main_out
+    }
+
+    fn set_main_out(&mut self, pair: usize) -> Result<(), Error> {
+        if self.main_out.is_none() {
+            return Err(Error::InvalidChannel("No Main Out".into()));
+        }
+        if pair >= self.output_pair_count() {
+            return Err(Error::InvalidChannel(format!("Output {pair}")));
+        }
+        self.main_out = Some(pair);
+        Ok(())
+    }
+
     fn set_main_mono(&mut self, on: bool) -> Result<(), Error> {
         self.settings.main_mono = on;
         Ok(())
@@ -641,6 +695,30 @@ impl RmeDevice for MockBabyfacePro {
 
     fn set_host_fx(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
+        Ok(())
+    }
+
+    /// A sine's RMS under the simulated peaks; the outputs are left to
+    /// the caller, as their peaks are.
+    fn rms_levels(&self) -> Option<crate::device::RmsLevels> {
+        let rms = |v: &[f32]| {
+            v.iter()
+                .map(|p| p * std::f32::consts::FRAC_1_SQRT_2)
+                .collect()
+        };
+        Some(crate::device::RmsLevels {
+            inputs: rms(&self.input_meters),
+            playbacks: rms(&self.playback_meters),
+            outputs: Vec::new(),
+        })
+    }
+
+    fn meter_post_fx(&self) -> Option<bool> {
+        Some(self.meter_post_fx)
+    }
+
+    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.meter_post_fx = on;
         Ok(())
     }
 
@@ -730,8 +808,14 @@ impl RmeDevice for MockBabyfacePro {
         if pb >= self.playbacks.len() {
             return Err(Error::InvalidChannel(format!("Playback {pb}")));
         }
+        let was_split = self.playbacks[pb].split;
         self.playbacks[pb].split = split;
         self.playbacks[pb ^ 1].split = split;
+        if was_split && !split {
+            crate::device::join_playback_model(&mut self.playbacks, pb & !1);
+        } else if !was_split && split {
+            crate::device::split_playback_model(&mut self.playbacks, pb & !1);
+        }
         Ok(())
     }
 
@@ -771,113 +855,32 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
-    // ── Hardware DSP EQ (mocked: only the 4 analog inputs, same gate
-    // as `babyface.rs`'s `eq_strip_name`) ────────────────────────────
+    // ── Hardware DSP EQ ─────────────────────────────────────────────
 
-    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
+        let channels = self.eq_channels(channel);
+        let mut eq = self
+            .eq(channels[0])
+            .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
+        let was_on = eq.enabled;
+        eq.set(param)?;
+        if eq.enabled && !was_on && self.profile.id == "babyface_pro" {
+            let others = (0..self.inputs.len())
+                .map(ChannelId::Input)
+                .chain((0..self.outputs.len()).map(ChannelId::Output))
+                .filter(|c| !channels.contains(c) && self.eq(*c).is_some_and(|e| e.enabled))
+                .count();
+            if others + channels.len() > babyface_pro::eq_slots(self.settings.sample_rate) {
+                return Err(Error::EqNoRoom);
+            }
         }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).enabled = on;
-        Ok(())
-    }
-
-    fn set_eq_band_type(
-        &mut self,
-        idx: usize,
-        band: usize,
-        band_type: EqBandType,
-    ) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
+        for c in channels {
+            match c {
+                ChannelId::Input(i) => self.inputs[i].eq = Some(eq),
+                ChannelId::Output(i) => self.outputs[i].eq = Some(eq),
+                ChannelId::Playback(_) => {}
+            }
         }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].band_type = band_type;
-        Ok(())
-    }
-
-    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = q.clamp(0.05, 10.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
-        Ok(())
-    }
-
-    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        if band >= 3 {
-            return Err(Error::InvalidChannel(format!("EQ band {band}")));
-        }
-        let clamped = gain_db.clamp(-24.0, 24.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
-        Ok(())
-    }
-
-    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq
-            .get_or_insert_with(InputEq::default)
-            .low_cut_slope_db_oct = slope_db_oct;
         Ok(())
     }
 
@@ -923,6 +926,79 @@ impl RmeDevice for MockBabyfacePro {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A split pair joined again keeps its two sides as a level and a
+    /// balance, as TotalMix FX: the next fader move scales both instead of
+    /// putting the quieter side back up (babyface-pro-linux #78).
+    #[test]
+    fn a_joined_pair_keeps_its_sides_as_a_balance() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        let (pair, out) = (5, 1);
+        dev.set_playback_volume(pair, 0, out, 1.0).unwrap();
+        dev.set_playback_linked(pair, false).unwrap();
+        dev.set_playback_volume(pair, 1, out, 0.89).unwrap();
+        dev.set_playback_linked(pair, true).unwrap();
+        let (l, r) = (&dev.playbacks()[pair * 2], &dev.playbacks()[pair * 2 + 1]);
+        assert_eq!((l.volumes[out], l.pans[out]), (1.0, -11));
+        assert_eq!((r.volumes[out], r.pans[out]), (1.0, -11));
+        dev.set_playback_volume(pair, 0, out, 0.9).unwrap();
+        let (gl, gr) = crate::device::balance_gains(dev.playbacks()[pair * 2 + 1].pans[out]);
+        let v = dev.playbacks()[pair * 2 + 1].volumes[out];
+        assert!((v * gl - 0.9).abs() < 1e-6);
+        assert!((v * gr - 0.9 * 0.89).abs() < 0.01);
+        // Joining a pair that was never split changes nothing.
+        let before = (
+            dev.playbacks()[0].volumes.clone(),
+            dev.playbacks()[0].pans.clone(),
+        );
+        dev.set_playback_linked(0, true).unwrap();
+        let after = (
+            dev.playbacks()[0].volumes.clone(),
+            dev.playbacks()[0].pans.clone(),
+        );
+        assert_eq!(after, before);
+    }
+
+    /// A split takes the balance into each side's own level: a balance
+    /// left over from a join no longer scales a split side's fader (seen
+    /// on the card: the right side set to 0.6 wrote 0.3 under L50).
+    #[test]
+    fn a_split_pair_drops_its_balance_into_its_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        let (pair, out) = (5, 0);
+        dev.set_playback_volume(pair, 0, out, 0.4).unwrap();
+        // A linked strip's balance, on both sides as the card backends keep it.
+        for c in [pair * 2, pair * 2 + 1] {
+            dev.set_pan(ChannelId::Playback(c), out, -50).unwrap();
+        }
+        dev.set_playback_linked(pair, false).unwrap();
+        let side = |d: &MockBabyfacePro, i: usize| {
+            let c = &d.playbacks()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!(side(&dev, 0), (0.4, 0));
+        assert_eq!(side(&dev, 1), (0.2, 0));
+        dev.set_playback_volume(pair, 0, out, 0.2).unwrap();
+        dev.set_playback_volume(pair, 1, out, 0.6).unwrap();
+        dev.set_playback_linked(pair, true).unwrap();
+        assert_eq!(side(&dev, 0), (0.6, 67));
+        assert_eq!(side(&dev, 1), (0.6, 67));
+    }
+
+    #[test]
+    fn a_joined_pair_reads_its_louder_side_as_the_level() {
+        use crate::device::{balance_gains, joined_pair};
+        // Babyface-pro-linux #78's capture: left 0x3b3, right 0x34c.
+        let (v, p) = joined_pair((947.0 / 1001.0, 0), (844.0 / 1001.0, 0));
+        assert!((v - 947.0 / 1001.0).abs() < 1e-6);
+        assert_eq!(p, -11);
+        // Both sides back from the joined strip: the same two levels.
+        let (gl, gr) = balance_gains(p);
+        assert!((v * gl - 947.0 / 1001.0).abs() < 1e-6);
+        assert!((v * gr - 844.0 / 1001.0).abs() < 0.005);
+        // A side kept quieter by its own pan before the split counts so.
+        assert_eq!(joined_pair((1.0, 0), (1.0, -50)), (1.0, -50));
+    }
 
     /// Every profile opens, and the switches answer only where the
     /// profile declares them.
@@ -1187,6 +1263,41 @@ mod tests {
         assert!(dev.input_pair_linked(1));
     }
 
+    /// A hardware stereo input pair (ADAT7/8 here) pans as one balance, and
+    /// unlinking and linking it again keep each side's real level, as a
+    /// playback pair.  On the card, the pan knob set both channel pans in
+    /// turn, each the whole pair's balance: a fader move turned the left
+    /// side off in every submix and L50 came out as R50.
+    #[test]
+    fn a_stereo_input_pair_pans_as_a_balance() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        dev.stereo_input_balance = true;
+        let (pair, out) = (5, 0);
+        let side = |d: &MockBabyfacePro, i: usize| {
+            let c = &d.inputs()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        let other = dev.inputs()[pair * 2].pans.clone();
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        assert_eq!(side(&dev, 0), (0.5, 0));
+        assert_eq!(side(&dev, 1), (0.5, 0));
+        dev.set_input_pair_pan(pair, out, -50).unwrap();
+        assert_eq!(dev.input_pair_pan(pair, out), -50);
+        assert_eq!(side(&dev, 1), (0.5, -50));
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        assert_eq!(dev.input_pair_pan(pair, out), -50);
+
+        dev.set_input_pair_linked(pair, false).unwrap();
+        assert_eq!(side(&dev, 0), (0.5, 0));
+        assert_eq!(side(&dev, 1), (0.25, 0));
+        dev.set_input_volume(pair, 1, out, 0.6).unwrap();
+        dev.set_input_pair_linked(pair, true).unwrap();
+        assert_eq!(side(&dev, 0), (0.6, 17));
+        assert_eq!(side(&dev, 1), (0.6, 17));
+        // The other submixes kept their pans through all of it.
+        assert_eq!(dev.inputs()[pair * 2].pans[1..], other[1..]);
+    }
+
     #[test]
     fn test_linked_input_pair_goes_left_and_right() {
         // TuxMix#23: a linked IN3/4 wrote its fader with each channel's
@@ -1227,6 +1338,57 @@ mod tests {
         dev.set_input_pair_linked(1, true).unwrap();
         assert_eq!(dev.pan(ChannelId::Input(2), 0).unwrap(), -100);
         assert_eq!(dev.pan(ChannelId::Input(3), 0).unwrap(), 100);
+    }
+
+    #[test]
+    fn test_restored_links_survive_a_restart_and_move_no_level() {
+        let mut before = MockBabyfacePro::open().unwrap();
+        before.set_input_pair_linked(1, false).unwrap();
+        before.set_output_linked(2, false).unwrap();
+        // Through the file, as the two runs do.
+        let json = before.capture_scene().to_json().unwrap();
+        let saved = Scene::from_json(&json).unwrap();
+
+        let mut dev = MockBabyfacePro::open().unwrap();
+        for i in [2, 3] {
+            dev.set_pan(ChannelId::Input(i), 0, 0).unwrap();
+        }
+        let levels = |d: &MockBabyfacePro| -> Vec<_> {
+            let ins = d.inputs().iter();
+            ins.map(|c| (c.volumes.clone(), c.pans.clone())).collect()
+        };
+        let card = levels(&dev);
+        crate::device::restore_links(&mut dev, &saved.settings);
+        assert!(!dev.input_pair_linked(0), "microphones stay split");
+        assert!(!dev.input_pair_linked(1));
+        assert!(dev.input_pair_linked(2));
+        assert!(!dev.output_linked(2));
+        assert!(dev.output_linked(0));
+        assert_eq!(levels(&dev), card);
+
+        // A linked pair comes back linked, and is not panned either.
+        let mut saved = saved.settings;
+        saved.input_pair_link = vec![true, true];
+        crate::device::restore_links(&mut dev, &saved);
+        assert!(dev.input_pair_linked(0) && dev.input_pair_linked(1));
+        assert_eq!(levels(&dev), card);
+    }
+
+    #[test]
+    fn test_a_restored_split_gives_a_stereo_input_its_two_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        dev.set_stereo_input_balance(true);
+        let (pair, out) = (5, 0);
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        dev.set_input_pair_pan(pair, out, -50).unwrap();
+        let mut saved = dev.settings().clone();
+        saved.input_pair_link = vec![true, true, true, true, true, false];
+        crate::device::restore_links(&mut dev, &saved);
+        let side = |i: usize| {
+            let c = &dev.inputs()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!((side(0), side(1)), ((0.5, 0), (0.25, 0)));
     }
 
     #[test]
@@ -1382,30 +1544,72 @@ mod tests {
     }
 
     #[test]
-    fn test_eq_only_on_first_four_inputs() {
+    fn every_input_and_output_has_an_eq_and_a_linked_pair_shares_it() {
+        use ChannelId::{Input, Output, Playback};
         let mut dev = MockBabyfacePro::open().unwrap();
-        dev.set_eq_enabled(3, true).unwrap();
-        assert!(dev.inputs()[3].eq.unwrap().enabled);
-
-        let err = dev.set_eq_enabled(4, true).unwrap_err();
+        dev.set_eq(Input(3), EqParam::Enabled(true)).unwrap();
+        assert!(dev.eq(Input(3)).unwrap().enabled);
+        // AS1/2 and the outputs are stereo strips until they are unlinked.
+        dev.set_eq(Input(4), EqParam::BandGain(0, 3.0)).unwrap();
+        assert_eq!(dev.eq(Input(4)), dev.eq(Input(5)));
+        assert_eq!(dev.eq(Input(5)).unwrap().bands[0].gain_db, 3.0);
+        dev.set_output_linked(1, false).unwrap();
+        dev.set_eq(Output(3), EqParam::LowCutFreq(80)).unwrap();
+        assert_eq!(dev.eq(Output(3)).unwrap().low_cut_freq_hz, 80);
+        assert_ne!(dev.eq(Output(2)), dev.eq(Output(3)));
+        let err = dev.set_eq(Playback(0), EqParam::Enabled(true)).unwrap_err();
         assert!(matches!(err, Error::InvalidChannel(_)));
+    }
+
+    /// What TotalMix FX does at 48 kHz: 21 mono EQs, a stereo pair gets two
+    /// or none.
+    #[test]
+    fn one_eq_too_many_is_refused_and_stays_off() {
+        use ChannelId::{Input, Output};
+        let mut dev = MockBabyfacePro::open().unwrap();
+        for i in 0..12 {
+            dev.set_eq(Input(i), EqParam::Enabled(true)).unwrap();
+        }
+        for i in (0..8).step_by(2) {
+            dev.set_eq(Output(i), EqParam::Enabled(true)).unwrap();
+        }
+        let on = EqParam::Enabled(true);
+        let err = dev.set_eq(Output(8), on).unwrap_err();
+        assert!(matches!(err, Error::EqNoRoom));
+        assert_eq!(
+            err.to_string(),
+            "No room for this EQ: the unit runs 21 mono EQs up to 48 kHz, 10 up to 96 kHz, \
+             5 above, and a stereo channel takes two. Switch another one off first."
+        );
+        assert!(!dev.eq(Output(8)).unwrap().enabled);
+        // Its curve can still be set, and one mono EQ still fits.
+        dev.set_eq(Output(8), EqParam::BandGain(1, 2.0)).unwrap();
+        dev.set_output_linked(4, false).unwrap();
+        dev.set_eq(Output(8), on).unwrap();
+        assert!(dev.set_eq(Output(9), on).is_err());
+        dev.set_eq(Input(0), EqParam::Enabled(false)).unwrap();
+        dev.set_eq(Output(9), on).unwrap();
     }
 
     #[test]
     fn test_eq_band_params_clamp_and_persist() {
         let mut dev = MockBabyfacePro::open().unwrap();
-        dev.set_eq_band_type(0, 1, EqBandType::Bell).unwrap();
-        dev.set_eq_band_freq(0, 1, 30_000).unwrap(); // clamps to 20_000
-        dev.set_eq_band_q(0, 1, 50.0).unwrap(); // clamps to 10.0
-        dev.set_eq_band_gain(0, 1, 100.0).unwrap(); // clamps to 24.0
-
-        let band = dev.inputs()[0].eq.unwrap().bands[1];
+        let ch = ChannelId::Input(0);
+        for p in [
+            EqParam::BandType(1, EqBandType::Bell),
+            EqParam::BandFreq(1, 30_000),
+            EqParam::BandQ(1, 50.0),
+            EqParam::BandGain(1, 100.0),
+        ] {
+            dev.set_eq(ch, p).unwrap();
+        }
+        let band = dev.eq(ch).unwrap().bands[1];
         assert_eq!(band.band_type, EqBandType::Bell);
         assert_eq!(band.freq_hz, 20_000);
         assert!((band.q - 10.0).abs() < 1e-6);
         assert!((band.gain_db - 24.0).abs() < 1e-6);
 
-        assert!(dev.set_eq_band_type(0, 3, EqBandType::Bell).is_err());
+        assert!(dev.set_eq(ch, EqParam::BandType(3, EqBandType::Bell)).is_err());
     }
 
     #[test]

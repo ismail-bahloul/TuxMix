@@ -3,9 +3,10 @@
 
 //! The Babyface Pro FS's hardware meters: bulk IN `0x85` on interface 1.
 //!
-//! The unit streams a 480-byte packet about every millisecond, unasked,
-//! while it is in proprietary mode: forty `u64` RMS powers, then forty
-//! `u32` peaks. The interface carries nothing the audio driver uses, so a
+//! The unit answers each read with a 480-byte packet, in proprietary mode:
+//! forty `u64` RMS powers, then forty `u32` peaks. The peaks hold the
+//! loudest sample since the previous read, so the reader need not read
+//! back to back (see `tuxmix_usb::HwMeters`). The interface carries nothing the audio driver uses, so a
 //! libusb client can claim it while `snd-usb-babyface-pro` runs.
 //!
 //! The scales are the ones the Fireface UCX uses (see
@@ -48,6 +49,12 @@ pub const INPUTS: std::ops::Range<usize> = 0..12;
 pub const PLAYBACK: std::ops::Range<usize> = 12..26;
 pub const OUTPUTS: std::ops::Range<usize> = 26..38;
 pub const FX: std::ops::Range<usize> = 38..40;
+
+/// A raw RMS power word as a linear amplitude (1.0 = 0 dBFS): the power
+/// is `10·log10(v / 2^55)` dBFS, so the amplitude is its square root.
+pub fn rms_amplitude(power: u64) -> f32 {
+    (power as f64 / (1u64 << 55) as f64).sqrt() as f32
+}
 
 /// One decoded packet. `None` is "below the meter's range".
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +106,17 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_rms_power_reads_as_its_amplitude() {
+        assert_eq!(rms_amplitude(0), 0.0);
+        assert!((rms_amplitude(1 << 55) - 1.0).abs() < 1e-6);
+        // A quarter of the power is half the amplitude, -6 dB, the same
+        // reading as `rms_db`.
+        assert!((rms_amplitude(1 << 53) - 0.5).abs() < 1e-6);
+        let db = rms_db(1 << 53).unwrap();
+        assert!((20.0 * rms_amplitude(1 << 53).log10() - db).abs() < 1e-4);
+    }
 
     /// A real packet, read from a Babyface Pro FS while a -50 dBFS 1 kHz
     /// tone played on PB1 through a sink at volume 0.8.

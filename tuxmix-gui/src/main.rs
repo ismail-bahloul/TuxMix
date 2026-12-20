@@ -20,7 +20,9 @@ mod layouts;
 mod matrix;
 mod osc;
 mod prefs;
+mod remote;
 mod scenes;
+mod settings;
 mod sidebar;
 mod theme;
 mod tray;
@@ -159,13 +161,24 @@ fn main() -> iced::Result {
     }
     // The tray icon (not for the simulation, which would put a second icon
     // beside the real one). `--minimized` starts hidden in it, and only when
-    // there is one: a hidden window with no icon has no way back.
-    let tray_active = !mock
-        && tray::start(tray::Status {
-            window_visible: true,
-            dim: false,
-        });
-    let start_hidden = tray_active && args.iter().any(|a| a == "--minimized");
+    // there is one or one may still come up (a tray extension that loads
+    // after TuxMix at login): `tray::start` then sends `Available(false)` if
+    // none did in time, and the window shows. A hidden window with no icon
+    // has no way back.
+    let minimized = args.iter().any(|a| a == "--minimized");
+    let tray = if mock {
+        tray::Start::Off
+    } else {
+        tray::start(
+            tray::Status {
+                window_visible: true,
+                dim: false,
+            },
+            minimized,
+        )
+    };
+    let tray_active = tray == tray::Start::Shown;
+    let start_hidden = minimized && tray != tray::Start::Off;
 
     // A daemon, not a plain application: the window is opened and closed by
     // the app. Hiding it in the tray means closing it while the process
@@ -181,6 +194,7 @@ fn main() -> iced::Result {
                 state.prefs_path = Some(path);
             }
             app::restore_engine(&mut state);
+            app::restore_remote(&mut state);
             if let Some(view) = start_view {
                 state.view = view;
             }
@@ -220,18 +234,14 @@ pub fn window_settings(size: Size, fullscreen: bool) -> window::Settings {
         // hide in the tray, or save and quit.
         exit_on_close_request: false,
         size,
-        // See `app::MIN_WINDOW`.
-        min_size: Some(Size::new(app::MIN_WINDOW.0, app::MIN_WINDOW.1)),
+        // No minimum, as TotalMix FX: see `app::MIN_WINDOW`.
+        min_size: None,
         fullscreen,
         icon: window_icon(),
         platform_specific: window::settings::PlatformSpecific {
             application_id: APP_ID.to_owned(),
             ..Default::default()
         },
-        // No enforced minimum — the adaptive scale (down to `SCALE_MIN`)
-        // plus per-row horizontal scroll and the page's vertical scroll
-        // handle small windows fine now, so a fixed 960×600 floor is just
-        // an outdated restriction on shrinking.
         ..window::Settings::default()
     }
 }

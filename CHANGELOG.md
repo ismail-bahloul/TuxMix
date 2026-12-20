@@ -3,15 +3,497 @@
 ## Unreleased
 
 ### Added
-- `tuxmix_core::cc_sysex`: the DSP of the Fireface UCX, UCX II, 802, UFX,
-  UFX II, UFX III and UFX+ in class-compliant mode, over their MIDI port
-  (the protocol oscmix uses): register writes guarded like the vendor
-  protocol's, register and level messages decoded, and the unit's DSP port
-  found from its USB ID. Only the UCX II's register dump request is known.
-  `cargo run -p tuxmix-core --example cc-probe` lists what such a unit
-  sends; it only listens unless given `--request`.
-  No mixer backend uses it yet, and it has not been run against any of
-  these units.
+- Core: MIDI SysEx support for class-compliant Fireface interfaces.
+  The cc-probe example listens by default. Use --request to ask for levels
+  and, on a UCX II, a register dump.
+
+## 0.3.25 (2026-12-20)
+
+### Added
+- OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
+  ways. A change made over OSC can now be undone, in the app too.
+- OSC, RME dialect: strip names, EQ and low cut, both ways. Band types are
+  bell and shelf, as in TotalMix FX; a band that is off shows as a flat bell.
+- OSC, RME dialect: recall a snapshot, store into the active one, and see
+  which one is active and whether the mix has changed since.
+  `/device/uid` is no longer sent: the oscmix web mixer took TuxMix for
+  oscmix because of it, and kept snapshots of its own.
+- OSC, RME dialect: reverb and echo, FX sends and returns, and Mute FX, both
+  ways. TotalMix FX has reverb types and settings that TuxMix does not:
+  those do nothing.
+
+### Changed
+- GUI: at a scale you picked, the Mixer's vertical scrollbar looks like the
+  ones under the rows and stops above the fit button, as in TotalMix FX.
+  The button no longer covers the strips.
+
+### Fixed
+- GUI: a reverb or echo knob no longer adds empty undo steps. Turning one
+  pushed the mix changes made before out of the undo history.
+- Kernel driver: an input or output pair split into two mono strips stays
+  split when TuxMix restarts or the card is replugged. It came back as a
+  stereo pair (AN 3/4 for example).
+- Kernel driver: undo, redo and snapshots put back a playback pair's
+  stereo or mono state. It flipped back right after.
+- OSC, RME dialect: a linked input pair sent the pan of its left channel
+  instead of the pair's, and the right submix of a split output pair was
+  never sent.
+- OSC: a snapshot recalled in the app, or a reset mix, is sent to the
+  clients. They kept showing the levels from before.
+- GUI: a stereo strip you renamed shows that name as it is in the Channel
+  Layout, the menus and the messages. It had the right channel's number
+  added ("Vocals/2").
+
+## 0.3.24 (2026-12-20)
+
+### Changed
+- GUI: the reverb and the echo are in the Mixer, as in TotalMix FX: one
+  column at the right of the strips, by the Control Room. An FX button in
+  the sidebar, under M / S / F / dim, shows or hides it; a hidden effect
+  keeps running.
+- GUI: each row of the Mixer has a rail under it, as in TotalMix FX, with
+  the row's name and its scrollbar. Every row scrolls on its own, the
+  inputs and the playbacks too when they share a row, while the effects
+  and the Control Room stay in place at the right.
+
+### Fixed
+- Kernel driver: a replug no longer loses the mix. The card came back with
+  the levels of the last shutdown, and what was changed since (faders, EQ,
+  routing) was lost. While TuxMix runs, in the window or in the tray, it
+  now puts every setting back as it was. 48 V is the exception: it is never
+  switched on by itself, TuxMix says so when it was on (that part is not
+  tried on a card yet).
+
+## 0.3.23 (2026-12-20)
+
+### Added
+- EQ and low cut on every channel of the Babyface Pro: AS 1/2, the ADAT
+  inputs and all the outputs, on top of AN 1-4. A linked pair shares one
+  EQ. Needs kernel driver 0.2.11; with an older one, AN 1-4 stay the only
+  channels with an EQ. The sound of the AS 1/2 and ADAT input EQs is not
+  checked yet: that takes an optical source.
+- The unit runs 21 mono EQs at 44.1/48 kHz, 10 at 88.2/96 kHz and 5 at
+  176.4/192 kHz, a stereo channel taking two. When there is no room left,
+  the EQ stays off and TuxMix says why.
+
+### Fixed
+- `tuxmix-usb`: the low cut's frequency was wrong above 48 kHz.
+- Direct USB backend: changing the sample rate froze the capture and the
+  meters that come from it, the unit sent the same 256 frames again and
+  again. A new audio session now starts at the new rate.
+- ALSA plugin: setting the sample rate could block for many seconds.
+
+## 0.3.22 (2026-12-16)
+
+### Added
+- TotalMix Remote: the client's snapshot buttons work. Storing saves the
+  mix in that Mix slot, recalling loads it, and the client lights the
+  active slot.
+
+### Fixed
+- In Class Compliant mode, TuxMix no longer says that routing levels
+  "no longer reach the unit" on a kernel where that bug is fixed: an odd
+  level, as `alsamixer` can write, is harmless there. The kernel fix is
+  in mainline and queued for the 7.3, 6.18 and 6.12 stable kernels. Not
+  checked on a unit.
+
+### Changed
+- In Class Compliant mode, the first boot on a kernel with that fix can
+  bring outputs up nearly silent (about -96 dB): `alsactl` restores the 1
+  that the old kernel reported for every output master nobody had set.
+  Set those masters again once; the new levels are then saved.
+
+## 0.3.21 (2026-12-13)
+
+### Changed
+- Matrix closer to TotalMix's: clicking an output's header or its bus
+  label picks that submix; double-click turns a crosspoint off and back to
+  the gain it had (it used to reset it); the grid no longer shrinks to
+  unreadable text in a small window, it scrolls instead.
+- Matrix: a row's channel name turns green while the channel has signal.
+- Matrix: an FX Return row, as in TotalMix, sets each output's return of
+  the reverb and echo (the Mixer's "return FX" knob).
+- Matrix redrawn: the columns widen to fill the window's width, larger
+  text, each group's name spans its rows, every other group sits on a
+  faint band, and the output labels on a strip.
+- Slimmer top bar (34 px instead of 48): the logo without the name, which
+  is in the window's title, and smaller tabs. The Matrix lost its title
+  line, so the grid gets the room.
+- M opens the Mixer and X the Matrix, as in TotalMix.
+- Matrix edits no longer move the faders selected in the Mixer, which the
+  Matrix does not show. Fader groups still follow, as in TotalMix.
+
+## 0.3.20 (2026-12-12)
+
+### Changed
+- Far less CPU. The unit's hardware meters were read back to back, some
+  24,000 USB reads a second, about a quarter of a core all the time: the
+  unit keeps each peak until it is read, so they are now read 100 times a
+  second, with the same readings (measured on a Babyface Pro FS). The
+  playback stream is no longer captured for meters the unit already gives.
+  Hidden in the tray, TuxMix stops reading and animating the meters
+  altogether and only keeps the front panel, the connection and the
+  auto-save going (a TotalMix Remote or OSC client still gets meters).
+  With the card and the window open: about 31 % of a core before, 1 %
+  after.
+
+## 0.3.19 (2026-12-11)
+
+### Changed
+- GUI: the strips follow the window, as in TotalMix FX. In the Mixer the
+  rows always fit the window's height and resizing scales them smoothly; a
+  row wider than the window still scrolls sideways, and Auto picks 2 or 3
+  rows, whichever gives the larger strips. The Matrix and Quick views fill
+  their window too.
+- GUI: the zoom is now a scale, as TotalMix FX's "Set Scale to", from 50
+  to 250 %: quick picks in Settings (100, 125, 150, 175 %), Ctrl+wheel in
+  5 % steps, Ctrl + and Ctrl - in 10 % steps. It sizes the sidebar, the top
+  bar and the panels, and picking one makes the strips take it too instead
+  of following the window. A button at the corner of the page, or "Fit
+  the strips to the window" in Settings, makes them follow the window
+  again. The zoom bar at the foot of the sidebar is gone.
+- GUI: the window has no minimum size any more, as in TotalMix FX. The
+  top bar fits a narrow window (it drops the wordmark and the "SUBMIX"
+  label, pulls its spacing in, and at the very least scrolls sideways),
+  and the sidebar no longer folds itself: it stays as you left it.
+- GUI: the page's scrollbar takes its own lane while the page scrolls,
+  instead of running over the Control Room's buttons.
+- GUI: smaller things: the Mixer no longer shows "Submix: ... · Tab for
+  Matrix" under Hardware Inputs (it repeated the top bar); the Mixer
+  Layout panel's "channels" is a "channel layout" button, and buttons
+  lose their "..."; the device settings sign rests in the same grey as
+  the buttons beside it.
+
+### Fixed
+- GUI: a window hidden in the tray no longer opens by itself when the
+  screen blanks or locks on GNOME (#158). GNOME goes into its lock screen
+  mode on every blank, even with automatic lock off, and that mode turns
+  its tray extension off and back on; TuxMix took that for a tray gone for
+  good. A tray that never appears still shows the window at the start.
+
+## 0.3.18 (2026-12-10)
+
+### Added
+- GUI: the Mixer comes back as it was left. The Mixer Layout last picked
+  stays lit across launches, and folded strips stay folded (hidden
+  strips already did).
+- GUI: a gear in the top bar opens the TuxMix settings, which were only
+  reachable from the tray menu or Ctrl+, (#151).
+- GUI: the OSC control surface can be turned on in Settings (it needed
+  `--osc`), and Settings has a Troubleshooting section with "Copy debug
+  info" (versions, card, backend, desktop, ready to paste in a bug
+  report) and "Open config folder".
+
+### Changed
+- GUI: Settings is a window of its own instead of a popover, with three
+  pages: General (window, zoom, startup, CPU, troubleshooting), Remote
+  control (TotalMix Remote and OSC) and Shortcuts. Each setting is a
+  switch with a line on what it does.
+- GUI: About is shorter: buttons for the source code, reporting a problem
+  and the shortcuts, which moved to Settings.
+- GUI: Reset Mix left the top bar for the Snapshots panel of the sidebar
+  ("reset mix..."). It opens a dialog that groups the entries and says
+  what each one does; the notice after each one has an Undo button. The
+  folded sidebar has a button for it too.
+- GUI: one set of rules across the app (written down in
+  `docs/ui-rules.md`): one style for every action button, no readable text
+  under 10 px, the same header for every window and popover (a title and
+  a close cross whose tooltip names Esc), and OSC LOG no longer styled
+  like the view tabs.
+- GUI: the device card and the folded sidebar show a sliders sign for the
+  device's settings (its knobs move while the panel is open), so it is
+  not mistaken for the gear of the app's settings. The Global switches of
+  the device popover (MS Proc, AN 1>2, Input Link, EQ for Record, optical
+  out) are slide switches, like the other settings.
+- GUI: shorter tooltips, and slightly larger, brighter small text in the
+  sidebar (empty snapshot slots, group captions).
+
+### Fixed
+- A tray that comes up after TuxMix at login (a GNOME extension that loads
+  late) now gets the icon: TuxMix waits for it instead of deciding there is
+  none. Started with `--minimized`, it stays hidden for up to 20 s while
+  waiting, and shows the window if no tray appears; closing hides it once
+  the tray is there (#151).
+
+## 0.3.17 (2026-12-09)
+
+### Changed
+- Debug logs (`RUST_LOG=debug`) now show every value written to the
+  card: on the kernel driver or in class-compliant mode, the control,
+  its channel, the old and new raw value and, for a level, the dB; on
+  the USB backend, each request as usbmon shows it. A write that changes
+  nothing shows at trace only, so a fader drag stays readable.
+
+### Fixed
+- The AS1/2 and ADAT input pairs with the kernel driver or the USB
+  backend: a fader move on a linked pair turned its left side off in
+  that submix, linking a pair turned it off in every submix, and the pan
+  knob went the wrong way (L50 came out as R50). The knob is the pair's
+  balance again, as for a playback pair.
+- GUI: Ext. Input on an AS1/2 or ADAT pair no longer turns its left side
+  off in the Main. The pair plays both sides, centred.
+- Unlinking an AS1/2 or ADAT pair gives each side the level it really
+  sends, its balance included, and linking it again keeps both sides as
+  a level and a balance. Nothing is written to the unit either way.
+
+## 0.3.16 (2026-12-09)
+
+### Fixed
+- GUI: a slow drag gets a fader past 0 dB again. The detent at the
+  reference mark pulled back every move smaller than itself, so a fader
+  only left 0 dB when the mouse was already moving fast (#113).
+- Joining a playback pair that was split keeps the level of each side,
+  as in TotalMix: the louder side becomes the level and the other one
+  the balance. Before, the next fader move set both sides to the same
+  level. Nothing is written to the unit on the join.
+- Splitting a playback pair gives each side the level it really sends,
+  its balance included. Before, a split side's fader was still scaled
+  by the pair's old balance: after a balance of L50, the right fader set
+  to -4.4 dB sent -10.5 dB. Nothing is written to the unit on the split.
+
+## 0.3.15 (2026-12-05)
+
+### Added
+- GUI: Talkback reaches the Phones, as in TotalMix. With a Phones pair
+  assigned, the talkback input plays there at 0 dB, centred, and the
+  Phones' own sources are cut by the talkback dim like the Main. Off puts
+  both mixes back.
+- GUI: the pan knob of a hardware output is its balance, as in TotalMix.
+  The unit has no balance register: like TotalMix FX (usbmon), TuxMix
+  lowers the far side's master, linearly (R50 halves the left side), and
+  the fader moves both sides and keeps the balance. A split output pair
+  has none, and keeps the knob dimmed.
+- GUI: meters "pre fx / post fx" in the Options panel, as TotalMix's
+  "post FX": the unit's input meters show the level after the EQ. Needs
+  kernel driver 0.2.8 (its new "Meter Post FX Switch"); the row only
+  shows with it. Kept across launches.
+- GUI: meters "level: peak / rms" in the Options panel, as TotalMix's
+  "RMS": the meter bars and the numbers over them show the RMS levels the
+  unit measures (a sine reads 3 dB under its peak), and OVR still lights on
+  the peaks. Shown when the unit's own meters are read. Kept across
+  launches.
+
+### Changed
+- GUI: Talkback needs a talkback input (device panel, Control Room), as in
+  TotalMix: without one the button is greyed out.
+
+### Fixed
+- Core: with the kernel driver, the mono inputs (AN1 to AN4) sat 3 dB too
+  low in every mix, at any pan: a centred input at 0 dB went out at 0x1000
+  per side where TotalMix FX writes 0x16a0. They now get TotalMix's levels,
+  and a mix made with an older TuxMix reads back 3 dB lower than it showed.
+
+## 0.3.14 (2026-12-05)
+
+### Added
+- GUI: the Control Room picks which output the Main is, as TotalMix's
+  "assign > Main Out" (a list over Dim). On another output than PH3/4,
+  TuxMix does Dim, Recall and CUE itself with the writes TotalMix FX makes
+  there: Dim and Recall set that output's level, CUE copies the cued
+  submix onto the Main and puts the Main's own back. Mono stays on PH3/4
+  only (greyed elsewhere). Picking the Main writes nothing to the unit, as
+  in TotalMix; it is kept across launches, and TotalMix Remote clients see
+  the new Main.
+- GUI: Mute FX in the Control Room, as in TotalMix: the Main's FX return
+  goes off and comes back to its level. The return knob, moved meanwhile,
+  sets the level it comes back to.
+- GUI: Ext. Input and Talkback in the Control Room, as in TotalMix. Ext.
+  Input puts an input pair (picked in the device panel, Control Room) on
+  the Main at its own gain and cuts everything else; Talkback dims every
+  source into the Main (-20 dB by default) and mutes its FX return. Off,
+  or a CUE, puts the Main's mix back as it was.
+- GUI: with kernel driver 0.2.7 (its new "Main Out" control), the unit's
+  own Dim, Mono and CUE follow the Main to any output: TuxMix points the
+  driver at the Main picked in the Control Room, and Mono is no longer
+  greyed out there. Older drivers keep TuxMix doing Dim and CUE itself.
+- GUI: Main Out B, Speaker B, Phones and "Cue to" in the Control Room, as
+  in TotalMix. Main Out B (device panel) carries the Main's mix and FX
+  return and stays muted; the new "speaker B" button mutes the Main and
+  plays B at the Main's level, Dim included, then gives B its own level
+  back. With "Cue to" set to Phones, a CUE plays on the Phones pair and
+  leaves the Main alone.
+
+### Changed
+- GUI: the Channel Layout lists the Control Room's Main with the outputs,
+  as TotalMix does, so it can take a colour too. Its hide box stays off:
+  the Main always shows.
+
+## 0.3.13 (2026-12-04)
+
+### Added
+- GUI: "Keep the CPUs awake while the card plays" (TuxMix settings,
+  off by default). While the card streams, TuxMix holds a CPU latency
+  request (`/dev/cpu_dma_latency`, 10 µs), which keeps the cores out of
+  deep idle and cuts dropouts at small buffers, at the cost of power. The
+  udev rule now grants the seated user that device.
+- The WirePlumber rules advertise the nine rates the card runs instead of
+  a 32-192 kHz range, so applications only offer real rates.
+- TotalMix Remote: RME's TotalMix Remote app can drive TuxMix over the
+  network (TuxMix settings, off by default; port 7009, TCP and UDP). The
+  client sees the unit as TotalMix FX shows it ("Babyface Pro (1)"), with
+  its faders, pans, mutes, solos, stereo links, preamp switches, output
+  faders, Dim, Mono and meters; what it changes goes through the same path
+  as a click in TuxMix. Checked with TotalMix Remote 1.43 for Windows
+  against a Babyface Pro FS: the layout, the Main output, the rate, the
+  meters, a playback fader, and from the client mute, solo, stereo link,
+  phase, PAD, 48V, Dim, Mono and preamp gain, each reaching the card; a
+  gain changed on the card by another mixer shows up in the client. EQ,
+  dynamics, snapshots and channel names are not served yet. A firewall must let the client reach port 7009, and a
+  client that cannot resolve the computer's name may never connect: give
+  it the address in its hosts file.
+- GUI: strips can be hidden from the Mixer, like TotalMix's Channel
+  Layout. "channels" in the Mixer Layout panel, or a right-click on a
+  strip, opens a list of every strip with a shown/hidden switch and a
+  "show all". As TotalMix's "Hide Channel in Mixer/Matrix", a hidden
+  channel leaves the Mixer and the Matrix; the Quick view keeps every
+  channel, and the Control Room's Main cannot be hidden. Hidden strips
+  are kept across launches and stored in the Mixer Layout slots with the
+  collapsed ones; a slot stored by an older version still loads.
+- GUI: right-click on a strip opens its menu where you clicked, as in
+  TotalMix. Inputs and playback: clear the strip's mix (out of every
+  submix), copy it, paste it on another input or playback strip, and paste
+  an input's EQ and low cut on another input. Outputs: clear the submix,
+  copy it, paste it on another output, or mirror it there (the output
+  then follows that submix until "Remove mirror"; kept across launches).
+- GUI: strips can carry a colour, picked in the same Channel Layout
+  dialog. As in TotalMix it tints the whole strip and its name (a collapsed
+  strip shows a dot over its top). The dialog is a table like TotalMix's:
+  channel, hide box, colour.
+  Five tags (violet, magenta, rose, sand, slate) that stay clear of every
+  hue the mixer already gives a meaning; kept across launches.
+
+### Fixed
+- A linked stereo pair moved by another mixer (alsamixer, QasMixer, the
+  front panel) now updates its fader when only the right side changed.
+  The re-read tested each side on its own and skipped the left strip,
+  which is the one the fader shows (#113).
+- Class compliant mode: a level that reads back as 1 (a crosspoint the
+  kernel bug has stranded, or a `Main-Out` nothing wrote since the module
+  loaded) shows as off instead of -90.3 dB (#115).
+- GUI: a notice or an opened panel no longer scrolls the mixer back to
+  the top.
+
+## 0.3.12 (2026-12-01)
+
+### Changed
+- GUI: the volume and FX faders share one rail width, and rails and
+  meters have rounded ends instead of square ones.
+- GUI: each hue has one meaning, the one TotalMix FX gives it: white for
+  anything that is on, cyan for mute (it was an azure close to the
+  playback blue), amber for solo, red/green/blue for EQ bands 1/2/3. The
+  effects' orange is gone: FX faders, the Send FX knob and the reverb/echo
+  switches are white/silver like everything else. Lit buttons no longer
+  glow.
+- GUI: the FX fader takes the strip fader's cap; as in TotalMix it is the
+  only fader that fills its rail. Every knob arc outside the EQ is silver.
+- GUI: type tags (MIC, INST, ADAT, PB, OUT...) are one neutral color and
+  strip cards are no longer tinted per type. LOOP keeps its amber.
+- GUI: a preamp strip shows a mic (lit while 48V is on) or guitar icon and
+  its gain in dB beside the pan knob, as TotalMix does; clicking it opens
+  the settings panel.
+- GUI: knobs print their unit under the value ("35" over "ms"); the EQ
+  prints frequencies as "1.00k".
+- GUI: an opened settings/EQ/trim panel is joined to its strip, a step
+  darker, and the strip's button becomes a tab into it.
+- GUI: EQ, low cut, reverb and echo on/off are slide switches. A lit button
+  is its color as outline and label over a tinted fill, as in TotalMix,
+  instead of a solid block. Panel labels are lowercase (stereo, gain, pad,
+  send FX).
+- GUI: the EQ heads its columns with the band numbers in their colors, and
+  each band's type button shows the response shape (bell, low shelf, high
+  shelf, flat when off) instead of a word.
+- GUI: snapshot and layout slots show an LED before the name (lit for the
+  slot in use, dim for a stored one), as in TotalMix, instead of a box.
+- GUI: the Matrix's source group captions carry the tick in their role
+  color (inputs red, playback blue) that the mixer's section titles have.
+- GUI: a green signal LED at the foot of every meter lights while any
+  signal arrives (above -90 dBFS), so a source too quiet for the -60 dB
+  scale still shows it is there.
+- GUI: output strips label their cue button "CUE", as TotalMix does,
+  instead of "C"; M, S and CUE share one size and baseline. The Control
+  Room's buttons sit in a darker column, Store set apart by a rule.
+- GUI: knob values are a size larger (10 px instead of 8), the units
+  under them 8 px. Idle buttons use one grey everywhere (the strips had a
+  steel blue-grey of their own), and the groups' "clear" has the same box
+  as "edit" beside it.
+- TUI: a meter whose level is too low to fill a cell shows a green sliver
+  at its foot while any signal arrives (above -90 dBFS), like the GUI's
+  signal LED.
+
+### Fixed
+- USB backend: splitting a playback pair or joining it again writes
+  nothing to the unit, as TotalMix FX does (babyface-pro-linux #76). It
+  wrote 0 dB for the pair's left channel and silence for its right one
+  into AN1/2, and joining wrote back a level the right channel never had.
+  Checked on a Babyface Pro FS with usbmon: PB1/2 at 0x0800 into AN1/2,
+  split and join now send nothing. A pair whose width is not +1.00 still
+  has its width written out on a split and back on a join (not measured
+  on TotalMix).
+- GUI: a collapsed strip's meter now lines up with the strips beside it
+  (same 0 and -60 lines) and its card is as tall as theirs; both were 12 px
+  off since the peak readout was added above the full strip's meter. Its
+  vertical name is the size of the other strips' names, and its M/S are one
+  joined pill like the full strip's.
+- `tuxmix-usb`: the band EQ words (`protocol::eq_band_storage`) now use
+  TotalMix FX's alpha, sin(w0 / (2 Q)) instead of sin(w0) / (2 Q), for the
+  bell and both shelves (point 9 of issue #20), and the high shelf's `a1`
+  has the sign of the RBJ cookbook. The old high shelf was far off: asked
+  for +12 dB at 1 kHz, it cut the bottom by 41 dB and raised the top by
+  up to 29 dB. Measured on a Babyface Pro FS (AN1/AN2's own noise, post-EQ
+  capture): the new words give the predicted response within 0.5 dB RMS.
+  The alpha follows the kernel driver, whose notes record the comparison
+  with TotalMix FX; the unit applies either formula as computed.
+- Class-compliant mode: the GUI no longer shows the CUE button on output
+  strips, and the TUI no longer lists `c:cue`. CUE and the optical output
+  format need RME's protocol, so their messages and keys (`c`, `w`) are
+  now dropped in this mode, like the EQ and trim ones.
+
+## 0.3.11 (2026-11-30)
+
+### Added
+- IN3 and IN4 each take their own reference level, as in TotalMix FX with
+  the pair split (issue #20). The unit has a +4dBu bit and a Boost bit
+  for each input; the USB backend used to set both inputs together. The
+  ALSA backend does the same once the kernel driver's `Instrument Ref
+  Level` has one value per input (kernel driver 0.2.6); with an older
+  driver the two inputs still share one setting. Checked on a Babyface
+  Pro FS: setting IN3 to +4dBu leaves IN4 at -10dBV.
+
+### Fixed
+- The USB backend no longer cycles the two high bits of `wIndex` in mixer
+  writes. They are the two lowest bits of the unit's 18-bit gain, not a
+  transaction counter (issue #20), so the same fader setting could land up
+  to 3/4 of a step apart depending on the write's turn: about 0.4 dB around
+  -60 dB, several dB near the bottom of the fader. Measured on a Babyface
+  Pro FS through the AS1/2 loopback. They are now always 0.
+- The USB backend's AN1/2 link and AN 1>2 writes no longer turn the
+  instrument inputs' Boost off. The `0x21` write that follows them carries
+  the Boost (issue #20); it was always `0x0000`, which clears it. The
+  kernel driver already did this.
+- A pitch change on the USB backend no longer resets the clock source to
+  Internal, the optical output to ADAT and EQ for Record to on. The
+  settings word sent after the pitch was a fixed `0x0001`; it is now the
+  current one, as the kernel driver sends (issue #20).
+- The USB backend now runs at the sample rate it is asked for. It only set
+  the alt-setting, which picks the speed (x1, x2, x4) but not the clock,
+  and the session init leaves the 48 kHz family: 32, 44.1, 64, 88.2, 128
+  and 176.4 kHz ran at 48, 96 or 192 kHz instead. It now writes the rate
+  family and the settings word too, like RME's driver and the kernel
+  driver, and 64/88.2 kHz use alt 2 and 128 kHz alt 3 (issue #20).
+  Measured on a Babyface Pro FS with the new `ratecheck` example: all nine
+  rates within 0.1 %.
+- In Class Compliant mode, levels are read and written on the kernel's
+  scale: 0 dB is 32768, half of the controls' range, and the top (65536)
+  is +6 dB. TuxMix took the top for 0 dB, so every level showed 6 dB low
+  and its 0 dB was really +6 dB (issue #104). Faders now reach +6 dB in
+  this mode as in the proprietary one. TuxMix also writes only even
+  values: the kernel stores bit 0 of a level over bit 9 of the control's
+  register, so an odd value sends every later write on that crosspoint
+  to another register until the module is reloaded. Checked on a
+  Babyface Pro FS in CC mode (raw values read back after each write).
+- In Class Compliant mode, the GUI warns when routing levels no longer
+  reach the unit because of that kernel bug (they read back odd), and
+  says how to clear them; the TUI says it on exit.
 
 ### Changed
 - The thin FX fader in a strip (send, or an output's FX return) moves only
