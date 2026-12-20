@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Ismaïl Bahloul
 
-//! The scrollbar of a row of strips, in the rail under it as in TotalMix
-//! FX. iced's own scrollbar either floats over the strips or takes the
-//! whole width under them; this one shares the rail with the row's name.
-//! It only reports where to scroll: the row itself is an iced `scrollable`
-//! with a hidden bar.
+//! The Mixer's scrollbars, in rails as in TotalMix FX: one under each row
+//! of strips, and the page's at its right. iced's own scrollbar either
+//! floats over the strips or takes the whole side; these share the rail
+//! with the row's name, or the column with the fit button. They only report
+//! where to scroll: what scrolls is an iced `scrollable` with a hidden bar.
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path};
 use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
@@ -18,6 +18,7 @@ const THICKNESS: f32 = 6.0;
 const THUMB_MIN: f32 = 24.0;
 
 struct RowScroll<Message> {
+    vertical: bool,
     offset: f32,
     content: f32,
     visible: f32,
@@ -26,12 +27,30 @@ struct RowScroll<Message> {
 }
 
 impl<Message> RowScroll<Message> {
-    /// The furthest the row scrolls.
+    /// The length of a bar in `size`.
+    fn length(&self, size: Size) -> f32 {
+        if self.vertical {
+            size.height
+        } else {
+            size.width
+        }
+    }
+
+    /// How far along the bar `point` is.
+    fn along(&self, point: Point) -> f32 {
+        if self.vertical {
+            point.y
+        } else {
+            point.x
+        }
+    }
+
+    /// The furthest it scrolls.
     fn max(&self) -> f32 {
         (self.content - self.visible).max(0.0)
     }
 
-    /// The thumb's left edge and width on a bar `width` pixels wide.
+    /// The thumb's start and length on a bar `width` pixels long.
     fn thumb(&self, width: f32) -> (f32, f32) {
         let share = (self.visible / self.content.max(1.0)).min(1.0);
         let w = (width * share).max(THUMB_MIN * self.scale).min(width);
@@ -43,7 +62,7 @@ impl<Message> RowScroll<Message> {
         (at * (width - w), w)
     }
 
-    /// The row's offset with the thumb's left edge at `x`.
+    /// The offset with the thumb's start at `x`.
     fn offset_at(&self, x: f32, width: f32) -> f32 {
         let free = width - self.thumb(width).1;
         if free <= 0.0 {
@@ -64,22 +83,24 @@ impl<Message> canvas::Program<Message> for RowScroll<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let length = self.length(bounds.size());
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let x = cursor.position_in(bounds)?.x;
-                let (left, w) = self.thumb(bounds.width);
+                let x = self.along(cursor.position_in(bounds)?);
+                let (left, w) = self.thumb(length);
                 if (left..=left + w).contains(&x) {
                     *grab = Some(x - left);
                     return Some(canvas::Action::capture());
                 }
                 // Beside the thumb: bring its middle there, and hold it.
                 *grab = Some(w / 2.0);
-                let offset = self.offset_at(x - w / 2.0, bounds.width);
+                let offset = self.offset_at(x - w / 2.0, length);
                 Some(canvas::Action::publish((self.on_scroll)(offset)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let held = (*grab)?;
-                let offset = self.offset_at(position.x - bounds.x - held, bounds.width);
+                let at = self.along(*position) - self.along(bounds.position());
+                let offset = self.offset_at(at - held, length);
                 Some(canvas::Action::publish((self.on_scroll)(offset)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -104,15 +125,20 @@ impl<Message> canvas::Program<Message> for RowScroll<Message> {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let h = (THICKNESS * self.scale).min(bounds.height);
-        let y = (bounds.height - h) / 2.0;
+        let length = self.length(bounds.size());
+        let across = if self.vertical { bounds.width } else { bounds.height };
+        let h = (THICKNESS * self.scale).min(across);
+        let y = (across - h) / 2.0;
         let bar = |x: f32, w: f32| {
-            Path::new(|b| {
-                b.rounded_rectangle(Point::new(x, y), Size::new(w, h), (h / 2.0).into())
-            })
+            let (at, size) = if self.vertical {
+                (Point::new(y, x), Size::new(h, w))
+            } else {
+                (Point::new(x, y), Size::new(w, h))
+            };
+            Path::new(|b| b.rounded_rectangle(at, size, (h / 2.0).into()))
         };
-        frame.fill(&bar(0.0, bounds.width), theme::BG_DEEP);
-        let (x, w) = self.thumb(bounds.width);
+        frame.fill(&bar(0.0, length), theme::BG_DEEP);
+        let (x, w) = self.thumb(length);
         let color = if grab.is_some() || cursor.is_over(bounds) {
             theme::TEXT_SEC
         } else {
@@ -147,7 +173,30 @@ pub fn row_scroll<'a, Message: 'a>(
     scale: f32,
     on_scroll: impl Fn(f32) -> Message + 'static,
 ) -> Element<'a, Message> {
+    bar(false, offset, content, visible, scale, on_scroll)
+}
+
+/// The same for the page, top to bottom.
+pub fn page_scroll<'a, Message: 'a>(
+    offset: f32,
+    content: f32,
+    visible: f32,
+    scale: f32,
+    on_scroll: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
+    bar(true, offset, content, visible, scale, on_scroll)
+}
+
+fn bar<'a, Message: 'a>(
+    vertical: bool,
+    offset: f32,
+    content: f32,
+    visible: f32,
+    scale: f32,
+    on_scroll: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
     Canvas::new(RowScroll {
+        vertical,
         offset,
         content,
         visible,
@@ -164,7 +213,14 @@ mod tests {
     use super::*;
 
     fn bar(offset: f32) -> RowScroll<()> {
-        RowScroll { offset, content: 1000.0, visible: 250.0, scale: 1.0, on_scroll: Box::new(|_| ()) }
+        RowScroll {
+            vertical: false,
+            offset,
+            content: 1000.0,
+            visible: 250.0,
+            scale: 1.0,
+            on_scroll: Box::new(|_| ()),
+        }
     }
 
     #[test]

@@ -12,6 +12,11 @@
   `/device/uid` is no longer sent: the oscmix web mixer took TuxMix for
   oscmix because of it, and kept snapshots of its own.
 
+### Changed
+- GUI: at a scale you picked, the Mixer's vertical scrollbar looks like the
+  ones under the rows and stops above the fit button, as in TotalMix FX.
+  The button no longer covers the strips.
+
 ### Fixed
 - Kernel driver: an input or output pair split into two mono strips stays
   split when TuxMix restarts or the card is replugged. It came back as a
