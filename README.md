@@ -10,7 +10,7 @@
 
 <br>
 
-<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback and hardware outputs">
+<img src="docs/screenshots/mixer.png" width="760" alt="TuxMix Mixer view: hardware inputs, software playback, hardware outputs, reverb, echo and Control Room">
 
 </div>
 
