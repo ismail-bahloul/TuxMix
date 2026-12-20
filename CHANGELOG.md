@@ -7,6 +7,10 @@
   column at the right of the strips, by the Control Room. An FX button in
   the sidebar, under M / S / F / dim, shows or hides it; a hidden effect
   keeps running.
+- GUI: each row of the Mixer has a rail under it, as in TotalMix FX, with
+  the row's name and its scrollbar. Every row scrolls on its own, the
+  inputs and the playbacks too when they share a row, while the effects
+  and the Control Room stay in place at the right.
 
 ### Fixed
 - Kernel driver: a replug no longer loses the mix. The card came back with
