@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+- GUI: the reverb and the echo are in the Mixer, as in TotalMix FX: one
+  column at the right of the strips, by the Control Room. An FX button in
+  the sidebar, under M / S / F / dim, shows or hides it; a hidden effect
+  keeps running.
+
 ### Fixed
 - Kernel driver: a replug no longer loses the mix. The card came back with
   the levels of the last shutdown, and what was changed since (faders, EQ,

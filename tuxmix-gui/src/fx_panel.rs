@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Ismaïl Bahloul
 
-//! The sidebar's FX panel: TotalMix FX's reverb and echo, which the
-//! Babyface Pro FS leaves to the host (see `tuxmix_core::host_fx`).
+//! The Mixer's FX column: TotalMix FX's reverb and echo, which the
+//! Babyface Pro FS leaves to the host (see `tuxmix_core::host_fx`). As in
+//! TotalMix FX, one card each, at the right of the strips and above the
+//! Control Room (`app::mixer_body` places them).
 //!
 //! The panel edits `TuxMix::host_fx`. A change is applied a moment after
 //! the last one (`APPLY_AFTER`), because applying restarts the filter: a
@@ -10,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, pick_list, row, text};
+use iced::widget::{column, container, pick_list, row, text};
 use iced::{Element, Length};
 use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType};
 use tuxmix_core::RmeDevice;
@@ -21,7 +23,7 @@ use crate::widgets::fx_slider::fx_slider_to;
 use crate::widgets::knob::{knob, Knob, BOX_SIZE};
 
 /// The panel's knobs are drawn smaller than the strips' pan knob, as in
-/// TotalMix FX, so three fit in a row beside the volume fader.
+/// TotalMix FX, so two fit in a row beside the volume fader.
 const KNOB_SCALE: f32 = 0.8;
 /// The volume fader's column width, at scale 1.
 const VOLUME_W: f32 = 30.0;
@@ -179,9 +181,8 @@ fn cell_h(scale: f32) -> f32 {
     BOX_SIZE * KNOB_SCALE * scale + theme::TEXT_XS * 1.3 * scale + theme::SPACE_TIGHT * scale
 }
 
-/// An effect's knobs, three to a row, and its volume fader on their right
-/// as in TotalMix FX (which has two to a row: three keeps each effect to
-/// two rows in the narrower sidebar).
+/// An effect's knobs, two to a row, and its volume fader on their right, as
+/// in TotalMix FX.
 fn effect_body<'a>(
     cells: Vec<Element<'a, Message>>,
     volume_db: f32,
@@ -225,13 +226,13 @@ fn effect_body<'a>(
 }
 
 /// Knobs in a row.
-const COLUMNS: usize = 3;
+const COLUMNS: usize = 2;
 /// The top of the volume faders, dB.
 const VOLUME_TOP: f32 = 6.0;
 
-/// The on/off button and the type list of one effect.
+/// The on/off switch and the type list of one effect. The section header
+/// over the card names it.
 fn effect_head<'a, T>(
-    name: &'a str,
     on: bool,
     toggle: FxEdit,
     kinds: &'a [T],
@@ -245,11 +246,11 @@ where
     row![
         // A slide switch like the EQ's, as in TotalMix.
         iced::widget::toggler(on)
-            .label(name)
+            .label("on")
             .size(theme::SWITCH_H * scale)
             .text_size(theme::TEXT_XS * scale)
             .spacing(theme::SPACE_SM * scale)
-            .width(Length::Fixed(64.0 * scale))
+            .width(Length::Fixed(SWITCH_W * scale))
             .style(theme::switch)
             .on_toggle(move |_| Message::HostFx(toggle)),
         pick_list(kinds, Some(kind), move |k| Message::HostFx(pick(k)))
@@ -263,6 +264,9 @@ where
     .align_y(iced::Alignment::Center)
     .into()
 }
+
+/// The on/off switch and its label, at scale 1.
+const SWITCH_W: f32 = 44.0;
 
 /// For the type lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -304,15 +308,13 @@ fn hz(v: f32) -> String {
     }
 }
 
-/// The panel body (the header is the sidebar's).
-pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
-    let fx = &state.host_fx;
-    let (r, x) = (&fx.reverb, &fx.echo);
-    let d = (ReverbParams::default(), EchoParams::default());
+/// The reverb's card. `stretch` makes it as tall as the strips beside it; a
+/// row that scrolls sideways cannot (see `app::control_room_buttons`).
+pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
+    let r = &state.host_fx.reverb;
+    let d = ReverbParams::default();
     let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
-
     col = col.push(effect_head(
-        "reverb",
         r.enabled,
         FxEdit::ReverbOn(!r.enabled),
         &REVERB_KINDS,
@@ -322,22 +324,41 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     ));
     col = col.push(effect_body(
         vec![
-            fx_knob(state, "pre delay", r.pre_delay_ms, (0.0, 999.0), format!("{:.0}\nms", r.pre_delay_ms), false, false, FxEdit::PreDelay, FxEdit::PreDelay(d.0.pre_delay_ms), scale),
-            fx_knob(state, "room scale", r.room_scale, (0.5, 3.0), format!("{:.2}", r.room_scale), false, false, FxEdit::RoomScale, FxEdit::RoomScale(d.0.room_scale), scale),
-            fx_knob(state, "low cut", r.low_cut_hz, (20.0, 500.0), format!("{}\nHz", hz(r.low_cut_hz)), true, false, FxEdit::ReverbLowCut, FxEdit::ReverbLowCut(d.0.low_cut_hz), scale),
-            fx_knob(state, "high cut", r.high_cut_hz, (5_000.0, 20_000.0), format!("{}\nHz", hz(r.high_cut_hz)), true, false, FxEdit::ReverbHighCut, FxEdit::ReverbHighCut(d.0.high_cut_hz), scale),
-            fx_knob(state, "smooth", r.smooth, (0.0, 1.0), format!("{:.0}%", r.smooth * 100.0), false, false, FxEdit::Smooth, FxEdit::Smooth(d.0.smooth), scale),
-            fx_knob(state, "width", r.width, (-1.0, 1.0), format!("{:+.2}", r.width), false, true, FxEdit::ReverbWidth, FxEdit::ReverbWidth(d.0.width), scale),
+            fx_knob(state, "pre delay", r.pre_delay_ms, (0.0, 999.0), format!("{:.0}\nms", r.pre_delay_ms), false, false, FxEdit::PreDelay, FxEdit::PreDelay(d.pre_delay_ms), scale),
+            fx_knob(state, "room scale", r.room_scale, (0.5, 3.0), format!("{:.2}", r.room_scale), false, false, FxEdit::RoomScale, FxEdit::RoomScale(d.room_scale), scale),
+            fx_knob(state, "low cut", r.low_cut_hz, (20.0, 500.0), format!("{}\nHz", hz(r.low_cut_hz)), true, false, FxEdit::ReverbLowCut, FxEdit::ReverbLowCut(d.low_cut_hz), scale),
+            fx_knob(state, "high cut", r.high_cut_hz, (5_000.0, 20_000.0), format!("{}\nHz", hz(r.high_cut_hz)), true, false, FxEdit::ReverbHighCut, FxEdit::ReverbHighCut(d.high_cut_hz), scale),
+            fx_knob(state, "smooth", r.smooth, (0.0, 1.0), format!("{:.0}%", r.smooth * 100.0), false, false, FxEdit::Smooth, FxEdit::Smooth(d.smooth), scale),
+            fx_knob(state, "width", r.width, (-1.0, 1.0), format!("{:+.2}", r.width), false, true, FxEdit::ReverbWidth, FxEdit::ReverbWidth(d.width), scale),
         ],
         r.volume_db,
         FxEdit::ReverbVolume,
-        d.0.volume_db,
+        d.volume_db,
         scale,
     ));
 
-    col = col.push(iced::widget::rule::horizontal(1));
+
+    // Why nothing is heard, when that is the case. Here for both effects:
+    // the reverb's card comes first, and has the room.
+    let note = if !state.device.has_host_fx() {
+        Some("Needs kernel driver 0.2.5".to_string())
+    } else if state.fx_runner.is_none() && state.host_fx.active() {
+        Some("Simulation: no audio runs".to_string())
+    } else {
+        state.fx_status.clone()
+    };
+    if let Some(n) = note {
+        col = col.push(text(n).size(theme::TEXT_XS * scale).color(theme::TEXT_SEC));
+    }
+    card(col.into(), width, stretch, scale)
+}
+
+/// The echo's card, as `reverb_card`.
+pub fn echo_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
+    let x = &state.host_fx.echo;
+    let d = EchoParams::default();
+    let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
     col = col.push(effect_head(
-        "echo",
         x.enabled,
         FxEdit::EchoOn(!x.enabled),
         &ECHO_KINDS,
@@ -348,9 +369,9 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let cut = x.high_cut_hz.unwrap_or(ECHO_CUT_OFF);
     col = col.push(effect_body(
         vec![
-            fx_knob(state, "delay", x.delay_s, (0.01, 2.0), format!("{:.2}\ns", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.1.delay_s), scale),
-            fx_knob(state, "bpm", x.bpm(), (30.0, 300.0), format!("{:.0}", x.bpm()), false, false, FxEdit::Bpm, FxEdit::Delay(d.1.delay_s), scale),
-            fx_knob(state, "feedback", x.feedback, (0.0, 0.99), format!("{:.0}%", x.feedback * 100.0), false, false, FxEdit::Feedback, FxEdit::Feedback(d.1.feedback), scale),
+            fx_knob(state, "delay", x.delay_s, (0.01, 2.0), format!("{:.2}\ns", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.delay_s), scale),
+            fx_knob(state, "bpm", x.bpm(), (30.0, 300.0), format!("{:.0}", x.bpm()), false, false, FxEdit::Bpm, FxEdit::Delay(d.delay_s), scale),
+            fx_knob(state, "feedback", x.feedback, (0.0, 0.99), format!("{:.0}%", x.feedback * 100.0), false, false, FxEdit::Feedback, FxEdit::Feedback(d.feedback), scale),
             fx_knob(
                 state,
                 "high cut",
@@ -363,26 +384,24 @@ pub fn body(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 FxEdit::EchoHighCut(ECHO_CUT_OFF),
                 scale,
             ),
-            fx_knob(state, "width", x.width, (-1.0, 1.0), format!("{:+.2}", x.width), false, true, FxEdit::EchoWidth, FxEdit::EchoWidth(d.1.width), scale),
+            fx_knob(state, "width", x.width, (-1.0, 1.0), format!("{:+.2}", x.width), false, true, FxEdit::EchoWidth, FxEdit::EchoWidth(d.width), scale),
         ],
         x.volume_db,
         FxEdit::EchoVolume,
-        d.1.volume_db,
+        d.volume_db,
         scale,
     ));
+    card(col.into(), width, stretch, scale)
+}
 
-    // Why nothing is heard, when that is the case.
-    let note = if !state.device.has_host_fx() {
-        Some("Needs kernel driver 0.2.5".to_string())
-    } else if state.fx_runner.is_none() && fx.active() {
-        Some("Simulation: no audio runs".to_string())
-    } else {
-        state.fx_status.clone()
-    };
-    if let Some(n) = note {
-        col = col.push(text(n).size(theme::TEXT_XS * scale).color(theme::TEXT_SEC));
-    }
-    col.into()
+/// The same darker card as the Control Room's buttons, under it.
+fn card(content: Element<'_, Message>, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
+    container(content)
+        .padding(theme::SPACE_SM * scale)
+        .width(Length::Fixed(width))
+        .height(if stretch { Length::Fill } else { Length::Shrink })
+        .style(theme::side_panel)
+        .into()
 }
 
 #[cfg(test)]
