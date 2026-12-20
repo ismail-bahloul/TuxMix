@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.25 (2026-12-20)
 
 ### Added
 - OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
