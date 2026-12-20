@@ -146,6 +146,34 @@ impl Scene {
         serde_json::from_str(json)
     }
 
+    /// Build the model we will adopt before sending any changes. The slot on
+    /// disk (or in the mock) must still contain the original master levels.
+    pub(crate) fn with_live_masters<'a>(
+        &'a self,
+        device: &(impl crate::device::RmeDevice + ?Sized),
+        keep: &[usize],
+    ) -> Result<std::borrow::Cow<'a, Self>, Error> {
+        if keep.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        let live = device.outputs();
+        let pairs = device.output_pair_count();
+        if live.len() != self.outputs.len() || pairs == 0 || keep.iter().any(|&p| p >= pairs) {
+            return Err(Error::InvalidChannel("Snapshot outputs do not match the device".into()));
+        }
+        let mut scene = self.clone();
+        let width = if live.len() == pairs { 1 } else { 2 };
+        for (i, (out, current)) in scene.outputs.iter_mut().zip(live).enumerate() {
+            if keep.contains(&(i / width)) {
+                out.volume = current.volume;
+                out.mute = current.mute;
+            }
+        }
+        scene.settings.dim = device.settings().dim;
+        scene.settings.dim_level_db = device.settings().dim_level_db;
+        Ok(std::borrow::Cow::Owned(scene))
+    }
+
     /// Returns an error if this scene was captured on a different
     /// model than `device_model`. A blank `self.model` (legacy scene,
     /// or one built via `Scene::new`) is always treated as compatible.

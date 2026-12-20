@@ -285,6 +285,17 @@ fn general_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 )],
                 scale,
             ),
+            group(
+                "SNAPSHOTS",
+                vec![setting(
+                    "Keep monitor levels and mutes",
+                    "Recalling a mix leaves Main, Main B and assigned Phones at their current levels. Routing still changes.".into(),
+                    state.protect_monitors,
+                    Some(Message::SetProtectMonitors),
+                    scale,
+                )],
+                scale,
+            ),
             group("PERFORMANCE", vec![cpu_setting(state, scale)], scale),
             group("TROUBLESHOOTING", vec![troubleshooting(scale)], scale),
         ],
