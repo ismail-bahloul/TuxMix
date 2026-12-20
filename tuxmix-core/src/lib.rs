@@ -21,6 +21,8 @@ pub mod babyface;
 pub mod babyface_meters;
 #[cfg(feature = "alsa")]
 pub(crate) mod capture_meter;
+pub mod cc_device;
+pub mod cc_sysex;
 pub mod channel;
 pub(crate) mod curves;
 pub mod cpu_awake;

@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 use tuxmix_core::channel::{EqBandType, EqParam};
 #[cfg(feature = "alsa")]
+use tuxmix_core::cc_device::FirefaceCc;
+#[cfg(feature = "alsa")]
+use tuxmix_core::cc_sysex::AlsaMidi;
+#[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::{
     BabyfaceProUsb, ChannelId, ChannelType, MockBabyfacePro, RmeDevice, Scene, Sensitivity,
@@ -736,6 +740,10 @@ pub enum DeviceHandle {
     /// with the device in proprietary mode this is the path that
     /// actually works.
     Usb(BabyfaceProUsb),
+    /// A Fireface UCX II in class-compliant mode, over its MIDI port.
+    /// Experimental: never run against a unit.
+    #[cfg(feature = "alsa")]
+    Cc(FirefaceCc<AlsaMidi>),
 }
 
 impl DeviceHandle {
@@ -775,12 +783,16 @@ macro_rules! delegate {
         DeviceHandle::Usb(d) => d.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method($($arg),*),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method($($arg),*),
     } };
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
         DeviceHandle::Usb(d) => d.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method(),
+        #[cfg(feature = "alsa")]
+        DeviceHandle::Cc(d) => d.$method(),
     } };
 }
 
@@ -1047,8 +1059,8 @@ impl DeviceHandle {
         #[cfg_attr(not(feature = "alsa"), allow(unused_mut))]
         let mut hint = None;
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
-        let want_alsa = !matches!(backend, Some("usb"));
-        let want_usb = !matches!(backend, Some("alsa"));
+        let want_alsa = matches!(backend, None | Some("alsa"));
+        let want_usb = matches!(backend, None | Some("usb"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -1088,6 +1100,22 @@ impl DeviceHandle {
                 }
                 Err(e) if backend == Some("usb") => {
                     log::warn!("--backend usb requested but USB open failed: {e:?}");
+                }
+                Err(_) => {}
+            }
+        }
+        // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
+        // after the Babyface Pro paths so it never changes what they open.
+        #[cfg(feature = "alsa")]
+        if backend.is_none() || backend == Some("cc") {
+            match FirefaceCc::open_unit() {
+                Ok(d) => {
+                    log::info!("Device backend: MIDI SysEx (class-compliant, experimental)");
+                    return Ok(DeviceHandle::Cc(d));
+                }
+                Err(e) if backend == Some("cc") => {
+                    log::warn!("--backend cc requested but the MIDI open failed: {e:?}");
+                    return Err(None);
                 }
                 Err(_) => {}
             }
@@ -1135,6 +1163,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     /// Pauses (`false`) or resumes the unit's own meter stream, where the
@@ -1160,6 +1190,8 @@ impl DeviceHandle {
         match self {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.playback_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels(),
             _ => None,
         }
     }
@@ -1168,6 +1200,8 @@ impl DeviceHandle {
         match self {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.output_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.output_levels(),
             _ => None,
         }
     }
@@ -1179,6 +1213,8 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(_) => vec![0.0; n],
             DeviceHandle::Usb(_) => vec![0.0; n],
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
         }
     }
     /// Per-channel availability for the input strips. Mock is real
@@ -1198,6 +1234,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(_) => idx < 4,
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => idx < d.inputs().len() && d.meters_available(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => idx < d.inputs().len(),
         }
     }
     /// Whether `playback_meters()` is real — true only for Mock. The USB
@@ -1207,6 +1245,10 @@ impl DeviceHandle {
     /// stream at a time (see `tools/alsa/README.md`'s "Known limits"), so
     /// real playback audio from another app never reaches it either.
     pub fn has_playback_meters(&self) -> bool {
+        #[cfg(feature = "alsa")]
+        if matches!(self, DeviceHandle::Cc(_)) {
+            return true;
+        }
         matches!(self, DeviceHandle::Mock(_))
     }
     /// Output meters, computed host-side like TotalMix from levels the
@@ -1244,6 +1286,8 @@ impl DeviceHandle {
             DeviceHandle::Real(_) => "ALSA (kernel driver)",
             DeviceHandle::Mock(_) => "mock",
             DeviceHandle::Usb(_) => "USB (libusb)",
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => "MIDI SysEx (class-compliant)",
         }
     }
     /// Whether the sound server, not this app, sets the card's sample rate
@@ -1268,6 +1312,8 @@ impl DeviceHandle {
             DeviceHandle::Mock(_) | DeviceHandle::Usb(_) => true,
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(_) => true,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => false,
         }
     }
     /// True when the backend lays out outputs as ONE channel per submix
@@ -1286,6 +1332,8 @@ impl DeviceHandle {
             DeviceHandle::Usb(d) => Some(d.panel_selection()),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.panel_selection(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(_) => None,
         }
     }
 }
