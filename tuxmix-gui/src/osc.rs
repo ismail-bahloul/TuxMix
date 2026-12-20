@@ -26,7 +26,8 @@
 //! cuechan}`, `/undo` and `/redo` act as the buttons of the same name.
 //! `/{input|playback|output}/<n>/name` is the strip's name, and inputs and
 //! outputs have `eq/{enable,band<b>{gain,freq,q,type}}` and
-//! `lowcut/{enable,freq,slope}` (see `eq_values`).
+//! `lowcut/{enable,freq,slope}` (see `eq_values`). `/snapshot/load/<1..8>`
+//! recalls a snapshot and `/snapshot/save` stores into the active one.
 //! Meter peaks go out on `/level/{in|pb|out}/<n>` at the meter tick, and
 //! `/set/level/{peak,rms,fx}` selects what each message carries.
 
@@ -102,6 +103,10 @@ pub enum OscCommand {
     Eq(ChannelId, EqParam),
     /// The low cut's switch. It keeps its frequency while it is off.
     LowCut(ChannelId, bool),
+    /// Recalls a snapshot, numbered from 1.
+    SnapshotLoad(usize),
+    /// Stores into the active snapshot.
+    SnapshotSave,
     Undo,
     Redo,
     /// Re-send one channel. A client asks for both sides of a pair it just
@@ -124,6 +129,8 @@ impl OscCommand {
                 | OscCommand::Name(..)
                 | OscCommand::Eq(_, EqParam::LowCutFreq(_))
                 | OscCommand::LowCut(..)
+                | OscCommand::SnapshotLoad(_)
+                | OscCommand::SnapshotSave
                 | OscCommand::Undo
                 | OscCommand::Redo
                 | OscCommand::RefreshChannel(_)
@@ -155,6 +162,8 @@ pub enum OscOutbound {
     /// Some of a channel's `eq_values`. One entry for all of them, so that a
     /// whole state fits in the queue.
     Eq(ChannelId, Vec<EqValue>),
+    /// Where a snapshot stands, numbered from 1.
+    Snapshot(usize, SnapshotState),
     /// Device identity, sent on connect/refresh. Only the oscmix dialect has
     /// an address for it.
     DeviceInfo {
@@ -309,6 +318,18 @@ fn linear_to_db(v: f32) -> f32 {
     }
 }
 
+/// How many snapshots there are, as in TotalMix FX.
+pub const SNAPSHOTS: usize = 8;
+
+/// Where a snapshot stands, with RME's values for `/snapshot/load`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotState {
+    Off = 0,
+    Active = 2,
+    /// Active, and the mix has changed since.
+    Changed = 3,
+}
+
 /// One EQ or low cut setting as RME has it: the end of its address, and its
 /// value.
 pub type EqValue = (&'static str, f32);
@@ -450,6 +471,18 @@ impl OscCommand {
             // Buttons: a value is optional, and one under 0.5 is ignored.
             ["undo"] if first.and_then(arg_bool) != Some(false) => vec![OscCommand::Undo],
             ["redo"] if first.and_then(arg_bool) != Some(false) => vec![OscCommand::Redo],
+            // Only 1 loads: 2 and 3 are the states sent out, and a client
+            // that echoes one must not recall anything.
+            ["snapshot", "load", n] => {
+                let n = n.parse().ok().filter(|n| (1..=SNAPSHOTS).contains(n));
+                match (n, first.map(arg_f32)) {
+                    (Some(n), None | Some(Some(1.0))) => vec![OscCommand::SnapshotLoad(n)],
+                    _ => vec![],
+                }
+            }
+            ["snapshot", "save"] if first.and_then(arg_bool) != Some(false) => {
+                vec![OscCommand::SnapshotSave]
+            }
             ["controlroom", "dim"] => first
                 .and_then(arg_bool)
                 .map(OscCommand::Dim)
@@ -648,6 +681,10 @@ impl OscOutbound {
                 "/controlroom/cuechan".into(),
                 vec![OscType::Float(ch.map_or(-1.0, |c| c as f32))],
             )],
+            OscOutbound::Snapshot(n, at) => vec![msg(
+                format!("/snapshot/load/{n}"),
+                vec![OscType::Float(f32::from(at as u8))],
+            )],
             OscOutbound::Name(id, name) => {
                 let (kind, i) = channel_prefix(id);
                 vec![msg(format!("/{kind}/{i}/name"), vec![OscType::String(name)])]
@@ -691,8 +728,9 @@ impl OscOutbound {
                 msg("/status/device".into(), vec![OscType::String(name.clone())]),
                 msg("/status/connection".into(), vec![OscType::Float(1.0)]),
                 msg("/status/dsp".into(), vec![OscType::Float(0.0)]),
-                msg("/device/name".into(), vec![OscType::String(name.clone())]),
-                msg("/device/uid".into(), vec![OscType::String(name)]),
+                // Not oscmix's `/device/uid`: the oscmix web mixer takes it
+                // for oscmix, which has no snapshots, and keeps its own.
+                msg("/device/name".into(), vec![OscType::String(name)]),
                 msg("/device/flags".into(), vec![OscType::Int(0)]),
                 msg("/device/inputs".into(), vec![OscType::Int(inputs as i32)]),
                 msg("/device/outputs".into(), vec![OscType::Int(outputs as i32)]),
@@ -822,6 +860,7 @@ impl OscOutbound {
             | OscOutbound::MainMono(_)
             | OscOutbound::Cue(_)
             | OscOutbound::Name(..)
+            | OscOutbound::Snapshot(..)
             | OscOutbound::Eq(..) => return None,
             OscOutbound::DeviceInfo { .. } => return None,
             OscOutbound::Levels { .. } => return None,
@@ -1329,6 +1368,7 @@ mod tests {
         assert!(addrs.contains(&"/status/device"));
         assert!(addrs.contains(&"/status/connection"));
         assert!(addrs.contains(&"/device/inputs"));
+        assert!(!addrs.contains(&"/device/uid"));
     }
     #[test]
     fn rme_stereo_and_control_room_parse() {
@@ -1463,5 +1503,32 @@ mod tests {
             panic!("expected a message")
         };
         assert_eq!(m.addr, "/output/1/lowcut/freq");
+    }
+
+    #[test]
+    fn rme_snapshots_load_save_and_report() {
+        let one = |addr: &str, v: f32| OscCommand::parse_rme(addr, &[OscType::Float(v)]);
+        assert_eq!(one("/snapshot/load/1", 1.0), [OscCommand::SnapshotLoad(1)]);
+        let bare = OscCommand::parse_rme("/snapshot/load/8", &[]);
+        assert_eq!(bare, [OscCommand::SnapshotLoad(8)]);
+        assert_eq!(one("/snapshot/save", 1.0), [OscCommand::SnapshotSave]);
+        assert!(one("/snapshot/save", 0.0).is_empty());
+        for (addr, v) in [
+            ("/snapshot/load/0", 1.0),
+            ("/snapshot/load/9", 1.0),
+            // What was sent out, echoed.
+            ("/snapshot/load/1", 0.0),
+            ("/snapshot/load/1", 2.0),
+            ("/snapshot/load/1", 3.0),
+        ] {
+            assert!(one(addr, v).is_empty(), "{addr} {v}");
+        }
+        let packets = OscOutbound::Snapshot(4, SnapshotState::Changed)
+            .into_rme_packets(&Submixes::linked(6));
+        let OscPacket::Message(m) = &packets[0] else {
+            panic!("expected a message")
+        };
+        assert_eq!(m.addr, "/snapshot/load/4");
+        assert!((float_arg(&packets[0]) - 3.0).abs() < 1e-6);
     }
 }

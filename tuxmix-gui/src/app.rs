@@ -3554,6 +3554,9 @@ fn osc_snapshot(state: &mut TuxMix) {
     notify_osc(state, OscOutbound::Dim(switches.dim));
     notify_osc(state, OscOutbound::MainMono(switches.mono));
     notify_osc(state, OscOutbound::Cue(switches.cue));
+    for n in 1..=osc::SNAPSHOTS {
+        notify_osc(state, OscOutbound::Snapshot(n, switches.snapshot_state(n)));
+    }
     state.osc_switches = switches;
     // A controller connecting after startup shouldn't stay blind
     // until the next manual change — snapshot everything once.
@@ -3634,6 +3637,17 @@ fn osc_strip(state: &TuxMix, cid: ChannelId) -> OscStrip {
     }
 }
 
+/// Sends what changed, and the active snapshot even if it did not.
+fn osc_answer_snapshot(state: &mut TuxMix) {
+    let told = state.osc_switches.snapshot;
+    sync_osc(state);
+    let now = &state.osc_switches;
+    if let Some((n, _)) = now.snapshot.filter(|_| now.snapshot == told) {
+        let at = now.snapshot_state(n);
+        notify_osc(state, OscOutbound::Snapshot(n, at));
+    }
+}
+
 /// Changes an EQ setting for an OSC client, then answers with where it
 /// stands, as for the switches.
 fn osc_set_eq(state: &mut TuxMix, cid: ChannelId, param: EqParam) {
@@ -3688,6 +3702,8 @@ struct OscSwitches {
     mono: bool,
     /// The left channel of the output pair in CUE.
     cue: Option<usize>,
+    /// The active snapshot, and whether the mix has changed since.
+    snapshot: Option<(usize, bool)>,
 }
 
 impl OscSwitches {
@@ -3699,6 +3715,15 @@ impl OscSwitches {
             ChannelId::Output(i) => (&self.outputs, i),
         };
         links.get(i / 2).copied()
+    }
+
+    /// Where snapshot `n` stands, numbered from 1.
+    fn snapshot_state(&self, n: usize) -> osc::SnapshotState {
+        match self.snapshot {
+            Some((active, true)) if active == n => osc::SnapshotState::Changed,
+            Some((active, false)) if active == n => osc::SnapshotState::Active,
+            _ => osc::SnapshotState::Off,
+        }
     }
 }
 
@@ -3720,6 +3745,7 @@ fn osc_switches(state: &TuxMix) -> OscSwitches {
             Some(cue) => Some(cue.cued * 2),
             None => d.outputs().iter().position(|o| o.cue).map(|i| i & !1),
         },
+        snapshot: state.active_snapshot.map(|n| (n, state.snapshot_dirty)),
     }
 }
 
@@ -3745,6 +3771,12 @@ fn sync_osc(state: &mut TuxMix) {
     }
     if now.cue != before.cue {
         notify_osc(state, OscOutbound::Cue(now.cue));
+    }
+    for n in 1..=osc::SNAPSHOTS {
+        let at = now.snapshot_state(n);
+        if at != before.snapshot_state(n) {
+            notify_osc(state, OscOutbound::Snapshot(n, at));
+        }
     }
     for cid in all_channel_ids(state) {
         let now = osc_strip(state, cid);
@@ -5095,6 +5127,15 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     osc_answer_eq(state, cid, "lowcut/enable");
                 }
             }
+            // Both answer with where the snapshot stands.
+            OscCommand::SnapshotLoad(n) => {
+                run_remote(state, RemoteCommand::SnapshotRecall(n));
+                osc_answer_snapshot(state);
+            }
+            OscCommand::SnapshotSave => {
+                let _ = update(state, Message::SnapshotStore);
+                osc_answer_snapshot(state);
+            }
             OscCommand::Undo => return update(state, Message::Undo),
             OscCommand::Redo => return update(state, Message::Redo),
         },
@@ -5498,6 +5539,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "snapshot", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::SnapshotStore => {
@@ -5766,6 +5808,7 @@ fn apply_reset_mix(state: &mut TuxMix, kind: ResetMix) {
             let now = Instant::now();
             state.notice = Some((format!("{kind}: done."), now));
             state.notice_undo = Some(now);
+            osc_snapshot(state);
         }
         Err(e) => fail(state, "reset_mix", &e),
     }
@@ -11168,6 +11211,43 @@ mod tests {
         let told = told_osc(&mut state, |s| send(s, OscCommand::LowCut(cid, true)));
         assert_eq!(told, [OscOutbound::Eq(cid, vec![("lowcut/enable", 1.0)])]);
         assert_eq!(low_cut_hz(&state), 200);
+    }
+
+    #[test]
+    fn osc_loads_and_saves_snapshots_and_follows_the_gui() {
+        use crate::osc::SnapshotState::{Active, Changed, Off};
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(4);
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        // Nothing is active: there is nowhere to store.
+        assert!(told_osc(&mut state, |s| send(s, OscCommand::SnapshotSave)).is_empty());
+        assert_eq!(state.stored_snapshots, [false; 8]);
+
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::SnapshotLoad(3));
+            let _ = update(s, Message::Mute(cid, true));
+            super::sync_osc(s);
+            send(s, OscCommand::SnapshotSave);
+        });
+        let at = |n, at| OscOutbound::Snapshot(n, at);
+        let mute = OscOutbound::Mute(cid, true);
+        assert!(told.starts_with(&[at(3, Active), mute]), "{told:?}");
+        assert!(told.ends_with(&[at(3, Changed), at(3, Active)]), "{told:?}");
+        assert!(state.stored_snapshots[2]);
+
+        // A recall moves the mix, from the sidebar too, so all of it goes.
+        let _ = update(&mut state, Message::Mute(cid, false));
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::SnapshotClicked(3));
+        });
+        assert!(told.contains(&OscOutbound::Mute(cid, true)));
+        assert!(told.contains(&at(3, Active)));
+        // It is one undo step.
+        send(&mut state, OscCommand::Undo);
+        assert!(!state.device.inputs()[4].mute);
+
+        let told = told_osc(&mut state, |s| send(s, OscCommand::SnapshotLoad(5)));
+        assert_eq!(told, [at(3, Off), at(5, Active)]);
     }
 
     #[test]
