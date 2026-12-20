@@ -37,6 +37,8 @@ pub mod profile;
 pub mod profiles;
 pub mod pw_clock;
 pub mod pw_meter;
+#[cfg(feature = "alsa")]
+pub mod replug;
 pub mod scene;
 pub mod ucx_hwdep;
 #[cfg(feature = "usb")]

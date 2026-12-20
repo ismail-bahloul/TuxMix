@@ -1095,6 +1095,33 @@ impl DeviceHandle {
         // the bus, and saying so beats the plug-it-in checklist.
         Err(hint.or_else(tuxmix_core::usb_ids::unsupported_hint))
     }
+    /// Hands the mix of `old`, the card before it was unplugged, to this
+    /// one. Over the kernel driver only: the USB backend gets its mix back
+    /// from the auto-saved scene.
+    fn resume_from(&mut self, old: &mut Self) {
+        #[cfg(feature = "alsa")]
+        if let (DeviceHandle::Real(new), DeviceHandle::Real(old)) = (self, old) {
+            new.resume_from(old);
+        }
+        #[cfg(not(feature = "alsa"))]
+        let _ = old;
+    }
+    /// Whether the mix of a replugged card is not back on it yet.
+    fn restoring(&self) -> bool {
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Real(d) = self {
+            return d.restoring();
+        }
+        false
+    }
+    /// What the user should know about the mix just put back, if anything.
+    fn replug_notice(&mut self) -> Option<String> {
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Real(d) = self {
+            return replug_notice(&d.take_replug_report()?);
+        }
+        None
+    }
     pub fn open_mock() -> Self {
         DeviceHandle::Mock(MockBabyfacePro::open().expect("mock opens"))
     }
@@ -3880,8 +3907,13 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 });
             }
             flush_prefs(state);
-            sync_mirrors(state);
-            sync_main_b(state);
+            // A replugged card shows the driver's levels until its mix is
+            // back: nothing may copy those over it.
+            let restoring = state.device.restoring();
+            if !restoring {
+                sync_mirrors(state);
+                sync_main_b(state);
+            }
             crate::fx_panel::tick(state);
             // Resize coalescing: if the last `Resized` of a drag landed
             // inside the throttle window, flush it here so the width always
@@ -3910,12 +3942,15 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             } else if conn_due {
                 state.last_conn_check = Some(Instant::now());
-                sync_main_out(state);
-                sync_meter_post_fx(state);
+                if !restoring {
+                    sync_main_out(state);
+                    sync_meter_post_fx(state);
+                }
                 state.connected = state.device.is_connected();
                 if !state.connected && !state.explicit_mock {
-                    if let Some(fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
+                    if let Some(mut fresh) = DeviceHandle::open_real(state.backend.as_deref()) {
                         log::info!("Device reconnected");
+                        fresh.resume_from(&mut state.device);
                         state.device = fresh;
                         state.metering_on = true;
                         state.connected = true;
@@ -3941,6 +3976,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             let before = panel_fingerprint(state);
             let _ = state.device.poll_events();
+            if let Some(text) = state.device.replug_notice() {
+                state.notice = Some((text, Instant::now()));
+            }
             if panel_fingerprint(state) != before {
                 // The front panel moved a level, a mute or the dim: show
                 // it at the fast rate while it keeps moving.
@@ -5513,6 +5551,31 @@ fn stuck_notice(stuck: &[String]) -> Option<(String, Instant)> {
         stuck.len()
     );
     Some((text, Instant::now()))
+}
+
+/// What to say about the mix put back after a replug: nothing when it all
+/// went back. 48 V is never switched on again by itself.
+#[cfg(feature = "alsa")]
+fn replug_notice(report: &tuxmix_core::replug::ReplugReport) -> Option<String> {
+    let mut parts = Vec::new();
+    if !report.phantom_left_off.is_empty() {
+        let mics: Vec<String> = report
+            .phantom_left_off
+            .iter()
+            .map(|i| format!("AN{}", i + 1))
+            .collect();
+        parts.push(format!(
+            "48V was on for {} and is off since the replug.",
+            mics.join(" and ")
+        ));
+    }
+    if !report.failed.is_empty() {
+        parts.push(format!(
+            "Not restored after the replug: {}.",
+            report.failed.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Hides the window in the tray by closing it: the process, and with it the
@@ -13363,5 +13426,22 @@ mod tests {
             [0, 2, 3, 4].map(ChannelId::Input).to_vec(),
             "pair 1 is split, so both its channels show"
         );
+    }
+
+    #[cfg(feature = "alsa")]
+    #[test]
+    fn a_replug_only_speaks_up_about_what_did_not_come_back() {
+        use tuxmix_core::replug::ReplugReport;
+        let replug_notice = crate::app::replug_notice;
+        let report = |phantom: &[usize], failed: &[&str]| ReplugReport {
+            restored: 7,
+            failed: failed.iter().map(|s| s.to_string()).collect(),
+            phantom_left_off: phantom.to_vec(),
+        };
+        assert_eq!(replug_notice(&report(&[], &[])), None);
+        let text = replug_notice(&report(&[0, 1], &[])).unwrap();
+        assert!(text.contains("AN1 and AN2"), "{text}");
+        let text = replug_notice(&report(&[], &["Main Out"])).unwrap();
+        assert!(text.contains("Main Out"), "{text}");
     }
 }

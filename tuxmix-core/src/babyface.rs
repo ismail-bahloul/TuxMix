@@ -612,6 +612,13 @@ const RESYNC_SETTLE: std::time::Duration = std::time::Duration::from_millis(150)
 const RESYNC_POLL: std::time::Duration = std::time::Duration::from_millis(2000);
 const FIRST_RESYNC: std::time::Duration = std::time::Duration::from_millis(1000);
 
+/// How long after `open()` a replugged card gets its mix back at the
+/// earliest, and at the latest when udev never says it is done (no udev in
+/// a container). udev's `alsactl restore` must have run: it would write
+/// over the restored mix.
+const REPLUG_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+const REPLUG_LATEST: std::time::Duration = std::time::Duration::from_millis(5000);
+
 /// The panel changes a preamp through a different register than the host,
 /// and its ALSA notification has proven unreliable, so the four gains are
 /// also re-read on this cadence. Four integer reads, cheap next to the
@@ -650,6 +657,44 @@ fn dim_presses_toggle(prev: i64, now: i64) -> bool {
     delta % 2 == 1
 }
 
+/// What it takes to keep the mix across a replug (see [`crate::replug`]).
+struct Replug {
+    /// Which unit this is (see `AlsaMixer::card_unit`), so a mix only goes
+    /// back to the unit it came from.
+    unit: String,
+    raw: crate::replug::RawControls,
+    /// The last full copy of the card's controls.
+    controls: Option<crate::replug::Snapshot>,
+    /// The mix to put back once the card has settled after a replug.
+    pending: Option<Replugged>,
+    report: Option<crate::replug::ReplugReport>,
+}
+
+impl Replug {
+    fn new(card_name: &str) -> Option<Self> {
+        let raw = crate::replug::RawControls::open(card_name)
+            .map_err(|e| log::warn!("no copy of the mix for a replug: {e}"))
+            .ok()?;
+        Some(Self {
+            unit: AlsaMixer::card_unit(card_name)?,
+            raw,
+            controls: None,
+            pending: None,
+            report: None,
+        })
+    }
+}
+
+/// What a card that was unplugged leaves to the one that comes back, see
+/// [`BabyfacePro::resume_from`].
+struct Replugged {
+    controls: crate::replug::Snapshot,
+    inputs: Vec<InputChannel>,
+    playbacks: Vec<PlaybackChannel>,
+    outputs: Vec<OutputChannel>,
+    opened: std::time::Instant,
+}
+
 // ── Main struct ────────────────────────────────────────────────
 
 /// Babyface Pro (FS) device controller.
@@ -665,6 +710,8 @@ pub struct BabyfacePro {
     /// back on the same ALSA index with the same names, so this is what
     /// `is_connected` has to tell "still ours" apart with.
     card_devnum: Option<String>,
+    /// Only in the proprietary grammar.
+    replug: Option<Box<Replug>>,
     profile: &'static DeviceProfile,
     inputs: Vec<InputChannel>,
     playbacks: Vec<PlaybackChannel>,
@@ -719,6 +766,84 @@ pub struct BabyfacePro {
 }
 
 impl BabyfacePro {
+    /// Takes over from `old`, the same unit before it was unplugged: its mix
+    /// goes back on the card once udev is done with it (see
+    /// [`REPLUG_SETTLE`]), from `poll_events`. Does nothing for another
+    /// unit, in class-compliant mode, or if `old` never read its controls.
+    pub fn resume_from(&mut self, old: &mut Self) {
+        let (Some(replug), Some(before)) = (&mut self.replug, &mut old.replug) else {
+            return;
+        };
+        if replug.unit != before.unit {
+            return;
+        }
+        let opened = std::time::Instant::now();
+        // Unplugged again before its mix was back: what `old` was about to
+        // restore is still the mix, not what it read meanwhile.
+        replug.pending = match (before.pending.take(), before.controls.take()) {
+            (Some(pending), _) => Some(Replugged { opened, ..pending }),
+            (None, Some(controls)) => Some(Replugged {
+                controls,
+                inputs: std::mem::take(&mut old.inputs),
+                playbacks: std::mem::take(&mut old.playbacks),
+                outputs: std::mem::take(&mut old.outputs),
+                opened,
+            }),
+            (None, None) => None,
+        };
+    }
+
+    /// Whether a replugged card is still waiting for its mix: until then the
+    /// levels it shows are not the user's, and nothing should act on them.
+    pub fn restoring(&self) -> bool {
+        self.replug.as_ref().is_some_and(|r| r.pending.is_some())
+    }
+
+    /// What the last replug restore did, once.
+    pub fn take_replug_report(&mut self) -> Option<crate::replug::ReplugReport> {
+        self.replug.as_mut()?.report.take()
+    }
+
+    /// Puts the mix of a replugged card back when it is time to.
+    fn restore_replugged(&mut self) {
+        let Some(replug) = &mut self.replug else { return };
+        let Some(pending) = &replug.pending else { return };
+        let waited = pending.opened.elapsed();
+        let settled = waited >= REPLUG_SETTLE && AlsaMixer::udev_done(self.mixer.card_name());
+        if !settled && waited < REPLUG_LATEST {
+            return;
+        }
+        let Some(report) = replug.raw.restore(&pending.controls) else {
+            return;
+        };
+        log::info!(
+            "mix restored after the replug: {} controls, {} failed {:?}",
+            report.restored,
+            report.failed.len(),
+            report.failed
+        );
+        replug.report = Some(report);
+        // The strips too: a mute or a solo is zeroed crosspoints on the
+        // card, and only the model knows the levels behind them.
+        if let Some(back) = replug.pending.take() {
+            self.inputs = back.inputs;
+            self.playbacks = back.playbacks;
+            self.outputs = back.outputs;
+        }
+        // Read the card again now rather than at the next poll.
+        self.resync_poll_at = Some(std::time::Instant::now());
+    }
+
+    /// Copies the card's controls for a replug. The copy of a card that
+    /// waits for its mix would be of the wrong one.
+    fn copy_controls(&mut self) {
+        if let Some(replug) = self.replug.as_mut().filter(|r| r.pending.is_none()) {
+            if let Some(controls) = replug.raw.read() {
+                replug.controls = Some(controls);
+            }
+        }
+    }
+
     /// A playback pair just joined: its strip takes the two sides as the
     /// card holds them, the louder as the level and the other as the
     /// balance (`device::joined_pair`), and nothing is written.
@@ -1966,6 +2091,10 @@ impl RmeDevice for BabyfacePro {
         }
         let mut device = Self {
             card_devnum: AlsaMixer::card_devnum(mixer.card_name()),
+            replug: (grammar == ControlGrammar::Proprietary)
+                .then(|| Replug::new(mixer.card_name()))
+                .flatten()
+                .map(Box::new),
             mixer,
             grammar,
             main_out: None,
@@ -3117,6 +3246,7 @@ impl RmeDevice for BabyfacePro {
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
+        self.restore_replugged();
         let now = std::time::Instant::now();
         // See RESYNC_POLL: host-side writes do not notify, and the first
         // read catches udev's `alsactl restore` after the card appears.
@@ -3130,9 +3260,11 @@ impl RmeDevice for BabyfacePro {
         } else if poll_due {
             self.resync_at = None;
             self.attach_mixer_elements(true);
+            self.copy_controls();
         } else if self.resync_at.is_some_and(|t| now >= t) {
             self.resync_at = None;
             self.attach_mixer_elements(true);
+            self.copy_controls();
         }
         if self.gain_poll_at.map_or(true, |t| now >= t) {
             self.gain_poll_at = Some(now + GAIN_POLL);
