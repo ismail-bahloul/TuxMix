@@ -4446,3 +4446,17 @@ Testing note: the GUI is single-instance per session (`tray::claim`), so a
 test launch beside the user's own `--mock` window only asks theirs to show
 itself; use `TUXMIX_MULTIPLE_INSTANCES=1`, and stop the test process by its
 pid, never by name.
+
+## 2026-12-20: the Mixer's vertical scrollbar, in a rail over the fit button
+
+User report: at a chosen scale the page's scrollbar (4 px, no track, white
+under the pointer) did not match the rails under the rows, and the fit
+button sat on top of its foot. Now `mixer_view` puts a column at the right,
+`RAIL_H` wide: the scrollbar in a `theme::row_rail`, drawn by the same
+`widgets::row_scroll` as the rows', over the fit button, as TotalMix FX has
+them after "Set Scale to" (see 2026-12-11). The column stays when the rows
+fit, for the button alone. iced reports a scroll position but not that the
+content stopped overflowing, so a `sensor` around the rows gives their
+height (`Message::PageContent`). The Matrix and Quick keep the button in
+their corner. Checked in Xvfb at 716x847, scale 100 %: wheel, drag, click
+in the track, click on the button; and 716x1190, where it all fits.

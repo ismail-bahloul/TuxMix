@@ -8,6 +8,11 @@
 - OSC, RME dialect: strip names, EQ and low cut, both ways. Band types are
   bell and shelf, as in TotalMix FX; a band that is off shows as a flat bell.
 
+### Changed
+- GUI: at a scale you picked, the Mixer's vertical scrollbar looks like the
+  ones under the rows and stops above the fit button, as in TotalMix FX.
+  The button no longer covers the strips.
+
 ### Fixed
 - Kernel driver: an input or output pair split into two mono strips stays
   split when TuxMix restarts or the card is replugged. It came back as a

@@ -1612,6 +1612,11 @@ pub enum Message {
     ScrollRow(StripRow, f32),
     /// A row scrolled, by its bar or by itself (wheel, touchpad).
     RowScrolled(StripRow, f32),
+    /// The same for the Mixer's page, up and down.
+    ScrollPage(f32),
+    PageScrolled(f32),
+    /// The height of all the Mixer's rows, in view or not.
+    PageContent(f32),
     /// A change in one of the effects' cards.
     HostFx(crate::fx_panel::FxEdit),
     /// Expands/collapses the *whole* right sidebar — distinct from
@@ -1787,6 +1792,10 @@ pub struct TuxMix {
     pub fx_shown: bool,
     /// How far each `StripRow` is scrolled sideways, pixels (`row_rail`).
     pub row_scroll: [f32; 3],
+    /// The same for the Mixer's page, up and down, and how tall it is
+    /// (`mixer_view`).
+    pub page_scroll: f32,
+    pub page_content: f32,
     /// The reverb and echo the host computes for the card (see `fx_panel`).
     pub host_fx: tuxmix_core::host_fx::HostFx,
     /// Runs them; `None` for the simulation.
@@ -2604,6 +2613,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         driver_floor: simulated.then_some(32),
         fx_shown: true,
         row_scroll: [0.0; 3],
+        page_scroll: 0.0,
+        page_content: 0.0,
         host_fx: Default::default(),
         fx_runner: (!simulated).then(tuxmix_core::host_fx::Runner::new),
         fx_dirty: None,
@@ -3910,6 +3921,9 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetMeterRms(_)
             | Message::ScrollRow(..)
             | Message::RowScrolled(..)
+            | Message::ScrollPage(_)
+            | Message::PageScrolled(_)
+            | Message::PageContent(_)
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
@@ -5185,6 +5199,15 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             return iced::widget::operation::scroll_to(
                 row.id(),
                 scrollable::AbsoluteOffset { x: Some(x), y: None },
+            );
+        }
+        Message::PageScrolled(y) => state.page_scroll = y,
+        Message::PageContent(height) => state.page_content = height,
+        Message::ScrollPage(y) => {
+            state.page_scroll = y;
+            return iced::widget::operation::scroll_to(
+                PAGE_ID,
+                scrollable::AbsoluteOffset { x: None, y: Some(y) },
             );
         }
         Message::HostFx(e) => {
@@ -7649,29 +7672,6 @@ fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
     .into()
 }
 
-/// A page's vertical scrollbar, for when the stacked sections don't fit
-/// the window height. The Mixer puts a `responsive` between this and
-/// `page_frame`, to size its faders to the height it is given.
-fn page_scroll<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    // With a spacing the scrollbar is embedded: while the page overflows it
-    // gets a lane of its own (`PAGE_SCROLLBAR_LANE`) instead of floating
-    // over the strips at the right edge (it ran over the Control Room's
-    // buttons). A page that fits gives the lane back.
-    scrollable(body)
-        .direction(scrollable::Direction::Vertical(
-            theme::thin_scrollbar().spacing(PAGE_SCROLLBAR_SPACING),
-        ))
-        .width(Length::Fill)
-        .style(theme::scrollable)
-        .into()
-}
-
-/// The gap between the page's scrollbar and its content.
-const PAGE_SCROLLBAR_SPACING: f32 = theme::SPACE_SM;
-/// The width the page's scrollbar takes while the page scrolls: the bar
-/// (`theme::thin_scrollbar`, 4 px) and its gap.
-const PAGE_SCROLLBAR_LANE: f32 = 4.0 + PAGE_SCROLLBAR_SPACING;
-
 /// A page's frame: the root background and padding, filling the window,
 /// and the click on empty space that clears the selection.
 fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -8321,14 +8321,26 @@ pub(crate) fn sidebar_scale(state: &TuxMix) -> f32 {
 /// strips follow the window again, as the square at the corner of TotalMix
 /// FX's mixer after "Set Scale to". Only while they follow the scale: with
 /// the fit on there is nothing to bring back (the switch in Settings turns
-/// it off). Sits in the corner the page's scrollbars leave free.
+/// it off). The Mixer has it at the foot of its scrollbar instead.
 fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Element<'a, Message> {
-    if state.strips_fit {
+    if state.strips_fit || state.view == View::Mixer {
         return content;
     }
-    let scale = state.ui_scale;
-    let size = 22.0 * scale;
-    let fit = hint(
+    stack![
+        content,
+        container(fit_button(22.0 * state.ui_scale, state.ui_scale))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(theme::SPACE_SM),
+    ]
+    .into()
+}
+
+/// The button itself, `size` pixels wide and high.
+fn fit_button<'a>(size: f32, scale: f32) -> Element<'a, Message> {
+    hint(
         button(
             iced::widget::canvas(crate::widgets::fit_icon::FitIcon {
                 // The idle grey of `theme::action_button`'s labels.
@@ -8343,17 +8355,7 @@ fn with_fit_button<'a>(state: &'a TuxMix, content: Element<'a, Message>) -> Elem
         .on_press(Message::SetStripsFit(true)),
         "Fit the strips to the window",
         scale,
-    );
-    stack![
-        content,
-        container(fit)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_right(Length::Fill)
-            .align_bottom(Length::Fill)
-            .padding(theme::SPACE_SM),
-    ]
-    .into()
+    )
 }
 
 /// Touchpad scroll pixels to one wheel notch, for Ctrl+wheel scaling.
@@ -9231,11 +9233,57 @@ fn with_flyout<'a>(
 /// the room the page gives it: its scale follows the height, as TotalMix
 /// FX's does (`mixer_fit_scale`), and is worked out again on every layout
 /// pass, so it follows a window drag frame by frame.
+///
+/// At a chosen scale the rows may not fit: the page then scrolls, and at
+/// its right is a column with its scrollbar over the button that fits the
+/// strips again, as in TotalMix FX after "Set Scale to". The column stays
+/// when the rows do fit, for the button.
 fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
     page_frame(iced::widget::responsive(move |size| {
-        page_scroll(mixer_body(state, size))
+        let scale = state.ui_scale;
+        let side = RAIL_H * scale;
+        let body_w = if state.strips_fit {
+            size.width
+        } else {
+            (size.width - side - theme::SPACE_MD).max(0.0)
+        };
+        let body = mixer_body(state, iced::Size::new(body_w, size.height));
+        // The page says how far it is scrolled, but not that it stopped
+        // being too tall: the sensor gives its height.
+        let page = scrollable(
+            iced::widget::sensor(body).on_resize(|size| Message::PageContent(size.height)),
+        )
+        .id(PAGE_ID)
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
+        .on_scroll(|v| Message::PageScrolled(v.absolute_offset().y))
+        .width(Length::Fixed(body_w));
+        if state.strips_fit {
+            return page.into();
+        }
+        let bar: Element<'_, Message> = if state.page_content > size.height {
+            container(crate::widgets::row_scroll::page_scroll(
+                state.page_scroll,
+                state.page_content,
+                size.height,
+                scale,
+                Message::ScrollPage,
+            ))
+            .padding([theme::SPACE_MD * scale, 0.0])
+            .width(Length::Fixed(side))
+            .height(Length::Fill)
+            .style(theme::row_rail)
+            .into()
+        } else {
+            iced::widget::Space::new().height(Length::Fill).into()
+        };
+        row![page, column![bar, fit_button(side, scale)].spacing(RAIL_GAP)]
+            .spacing(theme::SPACE_MD)
+            .into()
     }))
 }
+
+/// The Mixer page's `scrollable`'s id, for `Message::ScrollPage`.
+const PAGE_ID: &str = "mixer-page";
 
 /// A full strip card's height with the base `FADER_H` fader is
 /// `STRIP_CARD_H * scale + STRIP_CARD_FIXED`: part of it (borders, some
@@ -9387,12 +9435,7 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     // padding, as this layout pass sees it (the throttled `window_width`
     // would lag a drag), less a small margin so a borderline-fitting row
     // biases toward scrolling instead of clipping.
-    // At a chosen scale the page may scroll down, and its scrollbar then
-    // takes a lane at the right (`page_scroll`): keep it out of the rows'
-    // width so they are not pushed into a sideways scroll by it. Fitted,
-    // the page never scrolls down.
-    let lane = if state.strips_fit { 0.0 } else { PAGE_SCROLLBAR_LANE };
-    let available_width = (size.width - 4.0 - lane).max(0.0);
+    let available_width = (size.width - 4.0).max(0.0);
     let side_by_side_width = |scale: f32| {
         strips_row_width(state, &input_cids, scale)
             + theme::SPACE_XXL * scale
