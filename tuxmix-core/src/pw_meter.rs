@@ -306,7 +306,10 @@ fn discover_monitor(kind: TapKind) -> Option<Monitor> {
 
 fn parse_monitor(json: &[u8], kind: TapKind) -> Option<Monitor> {
     let sinks: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let sinks = sinks.as_array()?;
+    select_monitor(sinks.as_array()?, kind)
+}
+
+fn select_monitor(sinks: &[serde_json::Value], kind: TapKind) -> Option<Monitor> {
     let mut best: Option<Monitor> = None;
     for sink in sinks {
         let Some(name) = sink.get("name").and_then(|v| v.as_str()) else {
@@ -356,6 +359,52 @@ pub fn fx_nodes() -> Option<(String, String)> {
     let source = discover_monitor(TapKind::Source)?;
     let sink = discover_monitor(TapKind::Sink)?;
     (source.channels == 14 && sink.channels == 14).then_some((source.name, sink.name))
+}
+
+/// A read-only report for the GUI. Run off the UI thread, only on request.
+/// Keep node names, client details and card serials out of the clipboard.
+pub fn fx_diagnostics() -> String {
+    let output = Command::new("pactl")
+        .args(["--format=json", "list"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "pactl not installed".into(),
+        Err(e) => format!("cannot run pactl ({e})"),
+        Ok(out) if !out.status.success() => "pactl could not list audio devices".into(),
+        Ok(out) => describe_nodes(&out.stdout).unwrap_or_else(|| "invalid pactl response".into()),
+    }
+}
+
+fn describe_nodes(json: &[u8]) -> Option<String> {
+    let list: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let capture = select_monitor(list["sources"].as_array()?, TapKind::Source);
+    let playback = select_monitor(list["sinks"].as_array()?, TapKind::Sink);
+    let describe = |node: &Option<Monitor>| match node {
+        Some(m) => format!("{} ch at {} Hz", m.channels, m.rate),
+        None => "not found".into(),
+    };
+    let mut cards = list["cards"].as_array()?.iter().filter(|c| {
+        c["name"].as_str().is_some_and(|name| name.contains("Babyface"))
+    });
+    let card = cards.next();
+    let multiple = cards.next().is_some();
+    let profile = if multiple {
+        "multiple Babyface cards"
+    } else {
+        card.and_then(|c| c["active_profile"].as_str()).unwrap_or("unknown")
+    };
+    let status = match (&capture, &playback) {
+        _ if multiple => "check that both nodes belong to the same card",
+        (None, None) if card.is_none() => "no Babyface nodes",
+        (Some(c), Some(p)) if c.channels == 14 && p.channels == 14 => "channels 13/14 present",
+        _ => "need 14 channels each way (check Pro Audio and the kernel driver)",
+    };
+    Some(format!(
+        "profile {profile}, capture {}, playback {}\nFX bus: {status}",
+        describe(&capture), describe(&playback)
+    ))
 }
 
 /// `"s32le 12ch 48000Hz"` -> `(48000, 12)`. Unknown tokens are ignored;
@@ -489,6 +538,36 @@ fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
 #[cfg(test)]
 mod tests {
     use super::{add_peaks, parse_monitor, parse_spec, TapKind, MAX_CHANNELS};
+
+    #[test]
+    fn report_uses_the_fx_endpoints_without_copying_device_names() {
+        let mut list = serde_json::json!({
+            "cards": [{"name": "Babyface-private", "active_profile": "pro-audio"}],
+            "sources": [
+                {"index": 1, "name": "Babyface-private.monitor", "sample_specification": "s32le 14ch 48000Hz"},
+                {"index": 2, "name": "Babyface-private", "sample_specification": "s32le 12ch 44100Hz"}
+            ],
+            "sinks": [{"index": 3, "name": "Babyface-private", "sample_specification": "s32le 14ch 48000Hz"}]
+        });
+        let report = |v: &serde_json::Value| super::describe_nodes(v.to_string().as_bytes()).unwrap();
+        let info = report(&list);
+        assert!(info.contains("profile pro-audio, capture 12 ch at 44100 Hz, playback 14 ch"));
+        assert!(info.contains("need 14 channels") && !info.contains("private"));
+        list["sources"][1]["sample_specification"] = "s32le 14ch 48000Hz".into();
+        assert!(report(&list).contains("channels 13/14 present"));
+        list["cards"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": "Babyface-other"}));
+        assert!(report(&list).contains("multiple Babyface"));
+    }
+
+    #[test]
+    fn missing_nodes_and_invalid_reports_are_distinct() {
+        let info = super::describe_nodes(br#"{"cards":[],"sources":[],"sinks":[]}"#).unwrap();
+        assert!(info.contains("no Babyface nodes"));
+        assert!(super::describe_nodes(b"{}").is_none());
+    }
 
     #[test]
     fn picks_the_widest_babyface_sink() {
