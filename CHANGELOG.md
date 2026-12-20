@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Core: MIDI SysEx support for class-compliant Fireface interfaces.
+  The cc-probe example listens by default. Use --request to ask for levels
+  and, on a UCX II, a register dump.
+
 ## 0.3.25 (2026-12-20)
 
 ### Added
