@@ -3557,6 +3557,9 @@ fn osc_snapshot(state: &mut TuxMix) {
     for n in 1..=osc::SNAPSHOTS {
         notify_osc(state, OscOutbound::Snapshot(n, switches.snapshot_state(n)));
     }
+    if !switches.fx.is_empty() {
+        notify_osc(state, OscOutbound::Fx(switches.fx.clone()));
+    }
     state.osc_switches = switches;
     // A controller connecting after startup shouldn't stay blind
     // until the next manual change — snapshot everything once.
@@ -3606,35 +3609,65 @@ fn osc_channel(state: &mut TuxMix, cid: ChannelId) {
     }
     let strip = osc_strip(state, cid);
     notify_osc(state, OscOutbound::Name(cid, strip.name.clone()));
-    if !strip.eq.is_empty() {
-        notify_osc(state, OscOutbound::Eq(cid, strip.eq.clone()));
+    if !strip.values.is_empty() {
+        notify_osc(state, OscOutbound::Strip(cid, strip.values.clone()));
     }
     state.osc_strips.insert(cid, strip);
 }
 
-/// A channel's name and EQ as an OSC client shows them, compared by
-/// `sync_osc` like `OscSwitches`.
+/// A channel's name, EQ and FX level as an OSC client shows them, compared
+/// by `sync_osc` like `OscSwitches`.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct OscStrip {
     name: String,
-    /// Empty without an EQ.
-    eq: Vec<osc::EqValue>,
+    /// Only what the channel has.
+    values: Vec<osc::Value>,
 }
 
 /// Both sides of a linked pair are the one strip the Mixer shows.
 fn osc_strip(state: &TuxMix, cid: ChannelId) -> OscStrip {
     let strip = strip_of(state, cid);
+    let mut values = state.device.eq(strip).map_or_else(Vec::new, |eq| {
+        let low_cut_hz = if eq.low_cut_on() {
+            eq.low_cut_freq_hz
+        } else {
+            low_cut_off_hz(state, strip)
+        };
+        osc::eq_values(&eq, low_cut_hz)
+    });
+    if state.device.has_fx_levels() {
+        // Whole dB, as the knobs show.
+        values.push(match strip {
+            ChannelId::Output(i) => ("fxreturn", shown_fx_return(state, i / 2).round()),
+            _ => ("fxsend", state.device.fx_send_of(strip).round()),
+        });
+    }
     OscStrip {
         name: strip_display_name(state, strip),
-        eq: state.device.eq(strip).map_or_else(Vec::new, |eq| {
-            let low_cut_hz = if eq.low_cut_on() {
-                eq.low_cut_freq_hz
-            } else {
-                low_cut_off_hz(state, strip)
-            };
-            osc::eq_values(&eq, low_cut_hz)
-        }),
+        values,
     }
+}
+
+/// The reverb, the echo and Mute FX as an OSC client shows them.
+fn osc_fx(state: &TuxMix) -> Vec<osc::Value> {
+    let mut values = Vec::new();
+    if state.device.has_host_fx() {
+        values = osc::fx_values(&state.host_fx);
+    }
+    if state.device.has_fx_levels() {
+        let muted = if state.mute_fx.is_some() { 1.0 } else { 0.0 };
+        values.push((OSC_MUTE_FX, muted));
+    }
+    values
+}
+
+const OSC_MUTE_FX: &str = "controlroom/mutefx";
+
+/// Sends what changed, and the setting of `osc_fx` at `address` even if it
+/// did not.
+fn osc_answer_fx(state: &mut TuxMix, address: &str) {
+    state.osc_switches.fx.retain(|(a, _)| *a != address);
+    sync_osc(state);
 }
 
 /// Sends what changed, and the active snapshot even if it did not.
@@ -3678,14 +3711,14 @@ fn osc_set_eq(state: &mut TuxMix, cid: ChannelId, param: EqParam) {
         _ => set_eq(state, strip, &[param]),
     }
     if let Some(address) = osc::eq_address(param) {
-        osc_answer_eq(state, cid, address);
+        osc_answer_strip(state, cid, address);
     }
 }
 
 /// Sends what changed, and the setting at `address` even if it did not.
-fn osc_answer_eq(state: &mut TuxMix, cid: ChannelId, address: &str) {
+fn osc_answer_strip(state: &mut TuxMix, cid: ChannelId, address: &str) {
     if let Some(told) = state.osc_strips.get_mut(&cid) {
-        told.eq.retain(|(a, _)| *a != address);
+        told.values.retain(|(a, _)| *a != address);
     }
     sync_osc(state);
 }
@@ -3704,6 +3737,8 @@ struct OscSwitches {
     cue: Option<usize>,
     /// The active snapshot, and whether the mix has changed since.
     snapshot: Option<(usize, bool)>,
+    /// See `osc_fx`.
+    fx: Vec<osc::Value>,
 }
 
 impl OscSwitches {
@@ -3746,6 +3781,7 @@ fn osc_switches(state: &TuxMix) -> OscSwitches {
             None => d.outputs().iter().position(|o| o.cue).map(|i| i & !1),
         },
         snapshot: state.active_snapshot.map(|n| (n, state.snapshot_dirty)),
+        fx: osc_fx(state),
     }
 }
 
@@ -3778,6 +3814,11 @@ fn sync_osc(state: &mut TuxMix) {
             notify_osc(state, OscOutbound::Snapshot(n, at));
         }
     }
+    let mut fx = now.fx;
+    fx.retain(|value| !before.fx.contains(value));
+    if !fx.is_empty() {
+        notify_osc(state, OscOutbound::Fx(fx));
+    }
     for cid in all_channel_ids(state) {
         let now = osc_strip(state, cid);
         let before = state.osc_strips.insert(cid, now.clone());
@@ -3788,10 +3829,10 @@ fn sync_osc(state: &mut TuxMix) {
         if now.name != before.name {
             notify_osc(state, OscOutbound::Name(cid, now.name));
         }
-        let mut eq = now.eq;
-        eq.retain(|value| !before.eq.contains(value));
-        if !eq.is_empty() {
-            notify_osc(state, OscOutbound::Eq(cid, eq));
+        let mut values = now.values;
+        values.retain(|value| !before.values.contains(value));
+        if !values.is_empty() {
+            notify_osc(state, OscOutbound::Strip(cid, values));
         }
     }
 }
@@ -3993,6 +4034,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::SetMainOut(_)
+            // Not in a `Scene`: an undo step would do nothing.
+            | Message::HostFx(_)
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
@@ -5124,7 +5167,41 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 let strip = strip_of(state, cid);
                 if state.device.eq(strip).is_some() {
                     let _ = update(state, Message::EqLowCutEnabled(strip, on));
-                    osc_answer_eq(state, cid, "lowcut/enable");
+                    osc_answer_strip(state, cid, "lowcut/enable");
+                }
+            }
+            // These four answer with where the setting stands too.
+            OscCommand::Fx(address, edit) => {
+                if state.device.has_host_fx() {
+                    // Picking a type loads its settings. A client that
+                    // repeats the one in place must not lose the others.
+                    let same = edit == Some(crate::fx_panel::FxEdit::ReverbKind(state.host_fx.reverb.kind));
+                    if let Some(edit) = edit.filter(|_| !same) {
+                        let _ = update(state, Message::HostFx(edit));
+                    }
+                    osc_answer_fx(state, address);
+                }
+            }
+            OscCommand::MuteFx(on) => {
+                if state.device.has_fx_levels() {
+                    if state.mute_fx.is_some() != on {
+                        let _ = update(state, Message::MuteFxToggle);
+                    }
+                    osc_answer_fx(state, OSC_MUTE_FX);
+                }
+            }
+            OscCommand::FxSend(cid, db) => {
+                if state.device.has_fx_levels() && all_channel_ids(state).contains(&cid) {
+                    let strip = strip_of(state, cid);
+                    let _ = update(state, Message::FxSendChanged(strip, db));
+                    osc_answer_strip(state, cid, "fxsend");
+                }
+            }
+            OscCommand::FxReturn(i, db) => {
+                let cid = ChannelId::Output(i);
+                if state.device.has_fx_levels() && all_channel_ids(state).contains(&cid) {
+                    let _ = update(state, Message::FxReturnChanged(i / 2, db));
+                    osc_answer_strip(state, cid, "fxreturn");
                 }
             }
             // Both answer with where the snapshot stands.
@@ -11169,7 +11246,7 @@ mod tests {
         let send = |s: &mut TuxMix, param| {
             let _ = update(s, Message::OscCommand(OscCommand::Eq(cid, param)));
         };
-        let says = |address, v: f32| OscOutbound::Eq(cid, vec![(address, v)]);
+        let says = |address, v: f32| OscOutbound::Strip(cid, vec![(address, v)]);
 
         // A band that is off looks flat, and comes on with its first gain.
         let told = told_osc(&mut state, |s| send(s, EqParam::BandGain(0, 3.0)));
@@ -11205,11 +11282,11 @@ mod tests {
         let told = told_osc(&mut state, |s| {
             send(s, OscCommand::Eq(cid, EqParam::LowCutFreq(200)));
         });
-        assert_eq!(told, [OscOutbound::Eq(cid, vec![("lowcut/freq", 200.0)])]);
+        assert_eq!(told, [OscOutbound::Strip(cid, vec![("lowcut/freq", 200.0)])]);
         assert_eq!(low_cut_hz(&state), 0, "still off");
         assert_eq!(state.undo_stack.len(), undo_steps, "nothing to undo");
         let told = told_osc(&mut state, |s| send(s, OscCommand::LowCut(cid, true)));
-        assert_eq!(told, [OscOutbound::Eq(cid, vec![("lowcut/enable", 1.0)])]);
+        assert_eq!(told, [OscOutbound::Strip(cid, vec![("lowcut/enable", 1.0)])]);
         assert_eq!(low_cut_hz(&state), 200);
     }
 
@@ -11248,6 +11325,93 @@ mod tests {
 
         let told = told_osc(&mut state, |s| send(s, OscCommand::SnapshotLoad(5)));
         assert_eq!(told, [at(3, Off), at(5, Active)]);
+    }
+
+    #[test]
+    fn osc_sets_the_effects_and_follows_the_gui() {
+        use crate::fx_panel::FxEdit;
+        use tuxmix_core::host_fx::ReverbType;
+        let mut state = new(true, None, None);
+        let send = |s: &mut TuxMix, address, edit| {
+            let _ = update(s, Message::OscCommand(OscCommand::Fx(address, edit)));
+        };
+        let undo_steps = state.undo_stack.len();
+        let says = |address, v: f32| OscOutbound::Fx(vec![(address, v)]);
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/enable", Some(FxEdit::ReverbOn(true)));
+            // Clamped, repeated, and not a setting TuxMix has.
+            send(s, "reverb/volume", Some(FxEdit::ReverbVolume(90.0)));
+            send(s, "reverb/volume", Some(FxEdit::ReverbVolume(90.0)));
+            send(s, "reverb/type", None);
+            let _ = update(s, Message::HostFx(FxEdit::Delay(0.25)));
+            super::sync_osc(s);
+            super::sync_osc(s);
+        });
+        assert_eq!(
+            told,
+            [
+                says("reverb/enable", 1.0),
+                says("reverb/volume", 6.0),
+                says("reverb/volume", 6.0),
+                says("reverb/type", 2.0),
+                says("echo/delay", 0.25),
+            ]
+        );
+        assert!(state.host_fx.reverb.enabled && state.fx_dirty.is_some() && state.prefs_dirty);
+        assert_eq!(state.undo_stack.len(), undo_steps, "not part of the mix");
+
+        // The type in place keeps the settings, another one loads its own.
+        let _ = update(&mut state, Message::HostFx(FxEdit::PreDelay(300.0)));
+        let kind = |k| Some(FxEdit::ReverbKind(k));
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/type", kind(ReverbType::LargeRoom));
+        });
+        assert_eq!(told, [says("reverb/type", 2.0)]);
+        let told = told_osc(&mut state, |s| {
+            send(s, "reverb/type", kind(ReverbType::Gated));
+        });
+        let [OscOutbound::Fx(values)] = &told[..] else {
+            panic!("{told:?}")
+        };
+        assert!(values.contains(&("reverb/type", 13.0)), "{values:?}");
+        assert!(values.contains(&("reverb/predelay", 0.0)), "{values:?}");
+    }
+
+    #[test]
+    fn osc_sets_the_fx_levels_and_mutes_the_return() {
+        let mut state = new(true, None, None);
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        let says = |cid, end, v: f32| OscOutbound::Strip(cid, vec![(end, v)]);
+        let pb = ChannelId::Playback;
+        state.device.set_playback_linked(1, true).unwrap();
+        // A linked pair has the one knob.
+        let told = told_osc(&mut state, |s| send(s, OscCommand::FxSend(pb(3), -12.0)));
+        assert_eq!(told, [says(pb(2), "fxsend", -12.0), says(pb(3), "fxsend", -12.0)]);
+        assert_eq!(state.device.fx_send_of(pb(2)), -12.0);
+
+        let main = super::main_pair(&state).unwrap();
+        let out = ChannelId::Output;
+        let (l, r) = (main * 2, main * 2 + 1);
+        let told = told_osc(&mut state, |s| send(s, OscCommand::FxReturn(r, -300.0)));
+        assert_eq!(told, [says(out(r), "fxreturn", -65.0)]);
+        send(&mut state, OscCommand::FxReturn(l, -6.0));
+        // Muted, the return keeps the level it goes back to.
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::MuteFx(true));
+            send(s, OscCommand::MuteFx(true));
+        });
+        let muted = OscOutbound::Fx(vec![("controlroom/mutefx", 1.0)]);
+        assert_eq!(told, [muted.clone(), muted]);
+        assert_eq!(state.device.fx_return(main), -65.0);
+        send(&mut state, OscCommand::MuteFx(false));
+        assert_eq!(state.device.fx_return(main), -6.0);
+
+        // Channels the unit has not.
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::FxSend(pb(99), -6.0));
+            send(s, OscCommand::FxReturn(99, -6.0));
+        });
+        assert!(told.is_empty());
     }
 
     #[test]

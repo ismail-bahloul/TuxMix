@@ -11,6 +11,9 @@
   which one is active and whether the mix has changed since.
   `/device/uid` is no longer sent: the oscmix web mixer took TuxMix for
   oscmix because of it, and kept snapshots of its own.
+- OSC, RME dialect: reverb and echo, FX sends and returns, and Mute FX, both
+  ways. TotalMix FX has reverb types and settings that TuxMix does not:
+  those do nothing.
 
 ### Changed
 - GUI: at a scale you picked, the Mixer's vertical scrollbar looks like the
@@ -18,6 +21,8 @@
   The button no longer covers the strips.
 
 ### Fixed
+- GUI: a reverb or echo knob no longer adds empty undo steps. Turning one
+  pushed the mix changes made before out of the undo history.
 - Kernel driver: an input or output pair split into two mono strips stays
   split when TuxMix restarts or the card is replugged. It came back as a
   stereo pair (AN 3/4 for example).

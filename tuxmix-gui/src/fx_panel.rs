@@ -58,7 +58,7 @@ pub enum FxEdit {
 }
 
 /// The echo high cut knob's top: past this it reads "off".
-const ECHO_CUT_OFF: f32 = 20_000.0;
+pub const ECHO_CUT_OFF: f32 = 20_000.0;
 
 /// Applies `e` to `fx`, within each setting's range.
 pub fn edit(fx: &mut HostFx, e: FxEdit) {
