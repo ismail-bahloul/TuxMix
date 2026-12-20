@@ -18,6 +18,8 @@
   The button no longer covers the strips.
 
 ### Fixed
+- GUI: a reverb or echo knob no longer adds empty undo steps. Turning one
+  pushed the mix changes made before out of the undo history.
 - Kernel driver: an input or output pair split into two mono strips stays
   split when TuxMix restarts or the card is replugged. It came back as a
   stereo pair (AN 3/4 for example).

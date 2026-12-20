@@ -3993,6 +3993,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::SetMainOut(_)
+            // Not in a `Scene`: an undo step would do nothing.
+            | Message::HostFx(_)
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
