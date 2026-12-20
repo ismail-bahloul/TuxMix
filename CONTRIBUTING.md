@@ -143,6 +143,12 @@ which change no setting:
 cargo run -p tuxmix-core --example cc-probe -- --request
 ```
 
+On a Fireface UCX II, `tuxmix --backend cc` (`tuxmix-core/src/cc_device.rs`)
+goes further and drives the mixer. It was written from oscmix's register
+map and has never run against a unit. Try it with the outputs turned down,
+and say in an issue what moved on the unit when you moved what in TuxMix,
+and what did not.
+
 What only an owner can provide, in an issue:
 
 - `lsusb -v -d <vendor>:<product>` for the unit, in each mode it has.
