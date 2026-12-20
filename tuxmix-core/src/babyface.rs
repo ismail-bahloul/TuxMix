@@ -3138,6 +3138,14 @@ impl RmeDevice for BabyfacePro {
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
+        // The driver holds the playback splits: left alone, they come back
+        // at the next poll. Best effort, not every driver has the switch.
+        for left in (0..self.playbacks.len()).step_by(2) {
+            let split = scene.playbacks.get(left).map(|p| p.split);
+            if let Some(split) = split.filter(|&s| s != self.playbacks[left].split) {
+                let _ = self.set_stereo_split(left, split);
+            }
+        }
         for (i, saved) in scene.inputs.iter().enumerate() {
             for (out, &v) in saved.volumes.iter().enumerate() {
                 self.set_volume(ChannelId::Input(i), out, v)?;
