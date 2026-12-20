@@ -2042,6 +2042,8 @@ pub struct TuxMix {
     pub osc_tx: Option<mpsc::Sender<OscOutbound>>,
     /// What OSC clients were last told, see `sync_osc`.
     osc_switches: OscSwitches,
+    /// The names and EQs, the same way.
+    osc_strips: HashMap<ChannelId, OscStrip>,
     /// Ring buffer of formatted OSC traffic lines (see `Message::OscLog`),
     /// newest first — capped at `OSC_LOG_MAX` so a busy controller can't
     /// grow this unboundedly. Populated regardless of `show_osc_log`, so
@@ -2260,7 +2262,11 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
             cid,
             EqParam::BandFreq(band, _) | EqParam::BandQ(band, _) | EqParam::BandGain(band, _),
         )
-        | Message::EqBandPoint(cid, band, ..) => UndoGesture::EqBand(*cid, *band),
+        | Message::EqBandPoint(cid, band, ..)
+        | Message::OscCommand(OscCommand::Eq(
+            cid,
+            EqParam::BandFreq(band, _) | EqParam::BandQ(band, _) | EqParam::BandGain(band, _),
+        )) => UndoGesture::EqBand(*cid, *band),
         Message::Eq(cid, EqParam::LowCutFreq(_)) => UndoGesture::LowCut(*cid),
         Message::PitchChanged(_) => UndoGesture::Pitch,
         Message::WidthChanged(_) => UndoGesture::Width,
@@ -2544,6 +2550,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         osc_config,
         osc_tx: None,
         osc_switches: OscSwitches::default(),
+        osc_strips: HashMap::new(),
         osc_log: VecDeque::new(),
         show_osc_log: false,
         show_about: false,
@@ -3583,6 +3590,79 @@ fn osc_channel(state: &mut TuxMix, cid: ChannelId) {
             }
         }
     }
+    let strip = osc_strip(state, cid);
+    notify_osc(state, OscOutbound::Name(cid, strip.name.clone()));
+    if !strip.eq.is_empty() {
+        notify_osc(state, OscOutbound::Eq(cid, strip.eq.clone()));
+    }
+    state.osc_strips.insert(cid, strip);
+}
+
+/// A channel's name and EQ as an OSC client shows them, compared by
+/// `sync_osc` like `OscSwitches`.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct OscStrip {
+    name: String,
+    /// Empty without an EQ.
+    eq: Vec<osc::EqValue>,
+}
+
+/// Both sides of a linked pair are the one strip the Mixer shows.
+fn osc_strip(state: &TuxMix, cid: ChannelId) -> OscStrip {
+    let strip = strip_of(state, cid);
+    OscStrip {
+        name: strip_display_name(state, strip),
+        eq: state.device.eq(strip).map_or_else(Vec::new, |eq| {
+            let low_cut_hz = if eq.low_cut_on() {
+                eq.low_cut_freq_hz
+            } else {
+                low_cut_off_hz(state, strip)
+            };
+            osc::eq_values(&eq, low_cut_hz)
+        }),
+    }
+}
+
+/// Changes an EQ setting for an OSC client, then answers with where it
+/// stands, as for the switches.
+fn osc_set_eq(state: &mut TuxMix, cid: ChannelId, param: EqParam) {
+    let strip = strip_of(state, cid);
+    let Some(eq) = state.device.eq(strip) else {
+        return;
+    };
+    let off = |band: usize| eq.bands.get(band).is_some_and(|b| b.band_type == EqBandType::Off);
+    match param {
+        EqParam::LowCutFreq(hz) if !eq.low_cut_on() => {
+            state.eq_low_cut_memory.insert(strip, hz);
+        }
+        EqParam::LowCutFreq(_) => {
+            let _ = update(state, Message::Eq(strip, param));
+        }
+        // The client was told a band that is off is a flat bell, and it
+        // has no other way to switch it on.
+        EqParam::BandGain(band, db) if off(band) => {
+            if db != 0.0 {
+                set_eq(state, strip, &[param, EqParam::BandType(band, EqBandType::Bell)]);
+            }
+        }
+        EqParam::BandType(band, band_type) if off(band) => {
+            if band_type != EqBandType::Bell {
+                set_eq(state, strip, &[EqParam::BandGain(band, 0.0), param]);
+            }
+        }
+        _ => set_eq(state, strip, &[param]),
+    }
+    if let Some(address) = osc::eq_address(param) {
+        osc_answer_eq(state, cid, address);
+    }
+}
+
+/// Sends what changed, and the setting at `address` even if it did not.
+fn osc_answer_eq(state: &mut TuxMix, cid: ChannelId, address: &str) {
+    if let Some(told) = state.osc_strips.get_mut(&cid) {
+        told.eq.retain(|(a, _)| *a != address);
+    }
+    sync_osc(state);
 }
 
 /// The stereo links and Control Room switches an OSC client shows. They
@@ -3654,6 +3734,22 @@ fn sync_osc(state: &mut TuxMix) {
     }
     if now.cue != before.cue {
         notify_osc(state, OscOutbound::Cue(now.cue));
+    }
+    for cid in all_channel_ids(state) {
+        let now = osc_strip(state, cid);
+        let before = state.osc_strips.insert(cid, now.clone());
+        if before.as_ref() == Some(&now) {
+            continue;
+        }
+        let before = before.unwrap_or_default();
+        if now.name != before.name {
+            notify_osc(state, OscOutbound::Name(cid, now.name));
+        }
+        let mut eq = now.eq;
+        eq.retain(|value| !before.eq.contains(value));
+        if !eq.is_empty() {
+            notify_osc(state, OscOutbound::Eq(cid, eq));
+        }
     }
 }
 
@@ -4540,11 +4636,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if current > 0 {
                     current
                 } else {
-                    state
-                        .eq_low_cut_memory
-                        .get(&cid)
-                        .copied()
-                        .unwrap_or(LOW_CUT_ON_HZ)
+                    low_cut_off_hz(state, cid)
                 }
             } else {
                 if current > 0 {
@@ -4965,6 +5057,29 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
                 let cue = osc_switches(state).cue;
                 notify_osc(state, OscOutbound::Cue(cue));
+            }
+            OscCommand::Name(cid, name) => {
+                if all_channel_ids(state).contains(&cid) {
+                    let strip = strip_of(state, cid);
+                    state.labels.remove(&strip);
+                    // The strip's own name is no label: it would stay when
+                    // the pair is split.
+                    if !name.is_empty() && name != strip_display_name(state, strip) {
+                        state.labels.insert(strip, name);
+                    }
+                    state.prefs_dirty = true;
+                    // Answered even if it is the same.
+                    state.osc_strips.entry(cid).or_default().name.clear();
+                    sync_osc(state);
+                }
+            }
+            OscCommand::Eq(cid, param) => osc_set_eq(state, cid, param),
+            OscCommand::LowCut(cid, on) => {
+                let strip = strip_of(state, cid);
+                if state.device.eq(strip).is_some() {
+                    let _ = update(state, Message::EqLowCutEnabled(strip, on));
+                    osc_answer_eq(state, cid, "lowcut/enable");
+                }
             }
             OscCommand::Undo => return update(state, Message::Undo),
             OscCommand::Redo => return update(state, Message::Redo),
@@ -5688,6 +5803,12 @@ fn reset_links(
         state.device.set_output_linked(pair, outputs_linked)?;
     }
     Ok(())
+}
+
+/// The frequency the low cut of `cid` comes back at when it is off.
+fn low_cut_off_hz(state: &TuxMix, cid: ChannelId) -> u16 {
+    let memory = state.eq_low_cut_memory.get(&cid);
+    memory.copied().unwrap_or(LOW_CUT_ON_HZ)
 }
 
 /// Changes settings of a channel's EQ, up to the first that fails.
@@ -6890,9 +7011,6 @@ fn tag_swatches(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
 /// name for a linked pair.
 fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
     let name = |c: ChannelId| -> String {
-        if let Some(label) = user_label(state, c) {
-            return label.to_string();
-        }
         match c {
             ChannelId::Input(i) => state.device.inputs().get(i).map(|ch| ch.name.clone()),
             ChannelId::Playback(i) => state.device.playbacks().get(i).map(|ch| ch.name.clone()),
@@ -6911,9 +7029,12 @@ fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
         ),
         ChannelId::Output(i) => (state.device.output_linked(i / 2), ChannelId::Output(i + 1)),
     };
-    // The Control Room's Main goes by that name, as in the Mixer, unless
-    // the user named it.
-    if linked && is_control_room_main(state, cid) && user_label(state, cid).is_none() {
+    // The user's name is the whole strip's, as in `finish_params`.
+    if let Some(label) = user_label(state, cid) {
+        return label.to_string();
+    }
+    // The Control Room's Main goes by that name, as in the Mixer.
+    if linked && is_control_room_main(state, cid) {
         return "Main".to_string();
     }
     let left = name(cid);
@@ -10911,6 +11032,106 @@ mod tests {
             let _ = update(s, Message::OscCommand(OscCommand::Stereo(far, false)));
         });
         assert!(told.is_empty());
+    }
+
+    #[test]
+    fn osc_names_a_strip_and_follows_the_gui() {
+        let mut state = new(true, None, None);
+        let (left, right) = (ChannelId::Input(0), ChannelId::Input(1));
+        state.device.set_input_pair_linked(0, true).unwrap();
+        let name = |cid, name: &str| OscOutbound::Name(cid, name.into());
+        let rename =
+            |s: &mut TuxMix, to: &str| update(s, Message::OscCommand(OscCommand::Name(right, to.into())));
+        let own = super::strip_display_name(&state, left);
+
+        // A linked pair is one strip, whichever side is named.
+        let told = told_osc(&mut state, |s| drop(rename(s, "Vocals")));
+        assert_eq!(told, [name(left, "Vocals"), name(right, "Vocals")]);
+        assert_eq!(state.labels.get(&left).map(String::as_str), Some("Vocals"));
+        assert!(state.prefs_dirty);
+        // The same again is answered, to the side that asked.
+        let told = told_osc(&mut state, |s| drop(rename(s, "Vocals")));
+        assert_eq!(told, [name(right, "Vocals")]);
+        // Its own name typed back is no label.
+        let told = told_osc(&mut state, |s| drop(rename(s, &own)));
+        assert_eq!(told, [name(left, &own), name(right, &own)]);
+        assert!(state.labels.is_empty());
+
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::RenameStart(ChannelId::Playback(2)));
+            let _ = update(s, Message::RenameChanged("Click".into()));
+            let _ = update(s, Message::RenameCommit);
+            super::sync_osc(s);
+            let gone = OscCommand::Name(ChannelId::Input(99), "x".into());
+            let _ = update(s, Message::OscCommand(gone));
+        });
+        let pair = [ChannelId::Playback(2), ChannelId::Playback(3)];
+        assert_eq!(told, pair.map(|side| name(side, "Click")));
+        // A name left on the right side from when it was split stays out.
+        state.labels.insert(right, "Guitar".into());
+        assert_eq!(super::strip_display_name(&state, left), own);
+    }
+
+    #[test]
+    fn osc_sets_an_eq_and_follows_the_gui() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        state.device.set_input_pair_linked(0, false).unwrap();
+        state.device.set_eq(cid, EqParam::BandGain(0, 5.0)).unwrap();
+        state.device.set_eq(cid, EqParam::BandType(0, EqBandType::Off)).unwrap();
+        let eq = |state: &TuxMix| state.device.eq(cid).unwrap();
+        let send = |s: &mut TuxMix, param| {
+            let _ = update(s, Message::OscCommand(OscCommand::Eq(cid, param)));
+        };
+        let says = |address, v: f32| OscOutbound::Eq(cid, vec![(address, v)]);
+
+        // A band that is off looks flat, and comes on with its first gain.
+        let told = told_osc(&mut state, |s| send(s, EqParam::BandGain(0, 3.0)));
+        assert_eq!(told, [says("eq/band1gain", 3.0)]);
+        assert_eq!(eq(&state).bands[0].band_type, EqBandType::Bell);
+        // One message each time, clamped values and repeats included.
+        let told = told_osc(&mut state, |s| {
+            send(s, EqParam::BandGain(0, 90.0));
+            send(s, EqParam::BandGain(0, 90.0));
+            let _ = update(s, Message::Eq(cid, EqParam::BandFreq(1, 440)));
+            super::sync_osc(s);
+        });
+        let gain = says("eq/band1gain", 24.0);
+        assert_eq!(told, [gain.clone(), gain, says("eq/band2freq", 440.0)]);
+        // The whole drag is one undo step.
+        let _ = update(&mut state, Message::Undo);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(eq(&state).bands[0].band_type, EqBandType::Off);
+
+        // Playbacks have none.
+        let pb = OscCommand::Eq(ChannelId::Playback(0), EqParam::Enabled(true));
+        assert!(told_osc(&mut state, |s| drop(update(s, Message::OscCommand(pb)))).is_empty());
+    }
+
+    #[test]
+    fn osc_low_cut_keeps_its_frequency_while_off() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        state.device.set_input_pair_linked(0, false).unwrap();
+        let send = |s: &mut TuxMix, cmd| drop(update(s, Message::OscCommand(cmd)));
+        send(&mut state, OscCommand::LowCut(cid, false));
+        let undo_steps = state.undo_stack.len();
+        let told = told_osc(&mut state, |s| {
+            send(s, OscCommand::Eq(cid, EqParam::LowCutFreq(200)));
+        });
+        assert_eq!(told, [OscOutbound::Eq(cid, vec![("lowcut/freq", 200.0)])]);
+        assert_eq!(low_cut_hz(&state), 0, "still off");
+        assert_eq!(state.undo_stack.len(), undo_steps, "nothing to undo");
+        let told = told_osc(&mut state, |s| send(s, OscCommand::LowCut(cid, true)));
+        assert_eq!(told, [OscOutbound::Eq(cid, vec![("lowcut/enable", 1.0)])]);
+        assert_eq!(low_cut_hz(&state), 200);
+    }
+
+    #[test]
+    fn whole_osc_states_fit_in_the_queue() {
+        let mut state = new(true, None, None);
+        let told = told_osc(&mut state, super::osc_snapshot);
+        assert!(told.len() * 4 < crate::osc::QUEUE, "{}", told.len());
     }
 
     #[test]

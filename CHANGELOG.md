@@ -5,6 +5,8 @@
 ### Added
 - OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
   ways. A change made over OSC can now be undone, in the app too.
+- OSC, RME dialect: strip names, EQ and low cut, both ways. Band types are
+  bell and shelf, as in TotalMix FX; a band that is off shows as a flat bell.
 
 ### Fixed
 - Kernel driver: an input or output pair split into two mono strips stays
@@ -15,6 +17,9 @@
 - OSC, RME dialect: a linked input pair sent the pan of its left channel
   instead of the pair's, and the right submix of a split output pair was
   never sent.
+- GUI: a stereo strip you renamed shows that name as it is in the Channel
+  Layout, the menus and the messages. It had the right channel's number
+  added ("Vocals/2").
 
 ## 0.3.24 (2026-12-20)
 

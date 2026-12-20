@@ -24,6 +24,9 @@
 //! `/{input|playback|output}/<n>/stereo` links a pair, and while an output
 //! pair is split its right submix is sent too. `/controlroom/{dim,mainmono,
 //! cuechan}`, `/undo` and `/redo` act as the buttons of the same name.
+//! `/{input|playback|output}/<n>/name` is the strip's name, and inputs and
+//! outputs have `eq/{enable,band<b>{gain,freq,q,type}}` and
+//! `lowcut/{enable,freq,slope}` (see `eq_values`).
 //! Meter peaks go out on `/level/{in|pb|out}/<n>` at the meter tick, and
 //! `/set/level/{peak,rms,fx}` selects what each message carries.
 
@@ -35,6 +38,7 @@ use iced::stream;
 use rosc::{OscMessage, OscPacket, OscType};
 use tokio::net::UdpSocket;
 
+use tuxmix_core::channel::{ChannelEq, EqBandType, EqParam};
 use tuxmix_core::ChannelId;
 
 use crate::app::Message;
@@ -74,7 +78,7 @@ pub struct OscConfig {
 }
 
 /// A control command decoded from an incoming OSC message.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OscCommand {
     Volume(ChannelId, usize, f32),
     Pan(ChannelId, usize, i8),
@@ -93,6 +97,11 @@ pub enum OscCommand {
     MainMono(bool),
     /// The output channel to CUE, `None` for no CUE.
     Cue(Option<usize>),
+    /// Renames the strip the channel is in, empty for its own name back.
+    Name(ChannelId, String),
+    Eq(ChannelId, EqParam),
+    /// The low cut's switch. It keeps its frequency while it is off.
+    LowCut(ChannelId, bool),
     Undo,
     Redo,
     /// Re-send one channel. A client asks for both sides of a pair it just
@@ -112,6 +121,9 @@ impl OscCommand {
                 | OscCommand::Dim(_)
                 | OscCommand::MainMono(_)
                 | OscCommand::Cue(_)
+                | OscCommand::Name(..)
+                | OscCommand::Eq(_, EqParam::LowCutFreq(_))
+                | OscCommand::LowCut(..)
                 | OscCommand::Undo
                 | OscCommand::Redo
                 | OscCommand::RefreshChannel(_)
@@ -139,6 +151,10 @@ pub enum OscOutbound {
     Dim(bool),
     MainMono(bool),
     Cue(Option<usize>),
+    Name(ChannelId, String),
+    /// Some of a channel's `eq_values`. One entry for all of them, so that a
+    /// whole state fits in the queue.
+    Eq(ChannelId, Vec<EqValue>),
     /// Device identity, sent on connect/refresh. Only the oscmix dialect has
     /// an address for it.
     DeviceInfo {
@@ -293,6 +309,102 @@ fn linear_to_db(v: f32) -> f32 {
     }
 }
 
+/// One EQ or low cut setting as RME has it: the end of its address, and its
+/// value.
+pub type EqValue = (&'static str, f32);
+
+/// The ends of the addresses of each band. The sheet has no type for band 2,
+/// which is always a bell in TotalMix.
+const BAND_GAIN: [&str; 3] = ["eq/band1gain", "eq/band2gain", "eq/band3gain"];
+const BAND_FREQ: [&str; 3] = ["eq/band1freq", "eq/band2freq", "eq/band3freq"];
+const BAND_Q: [&str; 3] = ["eq/band1q", "eq/band2q", "eq/band3q"];
+const BAND_TYPE: [Option<&str>; 3] = [Some("eq/band1type"), None, Some("eq/band3type")];
+
+/// The shelf a band has in TotalMix, next to the bell: low for band 1, high
+/// for band 3.
+fn band_shelf(band: usize) -> Option<EqBandType> {
+    match band {
+        0 => Some(EqBandType::LowShelf),
+        2 => Some(EqBandType::HighShelf),
+        _ => None,
+    }
+}
+
+/// The EQ and low cut of a channel as RME has them. The sheet calls the
+/// types and the slope an index; oscmix's published API gives the order:
+/// peak then shelf, and 6, 12, 18, 24 dB/oct. Its indexes 2 and 3 are the
+/// high and low pass, which TuxMix does not have.
+///
+/// TuxMix can also have a band off, which is a flat bell here, and any type
+/// on any band: a type without an index is not sent.
+///
+/// `low_cut_hz` is the low cut's frequency, also while it is off.
+pub fn eq_values(eq: &ChannelEq, low_cut_hz: u16) -> Vec<EqValue> {
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+    let mut values = vec![("eq/enable", flag(eq.enabled))];
+    for (b, band) in eq.bands.iter().enumerate() {
+        let off = band.band_type == EqBandType::Off;
+        values.push((BAND_GAIN[b], if off { 0.0 } else { band.gain_db }));
+        values.push((BAND_FREQ[b], f32::from(band.freq_hz)));
+        values.push((BAND_Q[b], band.q));
+        let index = match band.band_type {
+            EqBandType::Off | EqBandType::Bell => Some(0.0),
+            shelf => (band_shelf(b) == Some(shelf)).then_some(1.0),
+        };
+        values.extend(BAND_TYPE[b].zip(index));
+    }
+    values.extend([
+        ("lowcut/enable", flag(eq.low_cut_on())),
+        ("lowcut/freq", f32::from(low_cut_hz)),
+        ("lowcut/slope", f32::from((eq.low_cut_slope_db_oct / 6).clamp(1, 4) - 1)),
+    ]);
+    values
+}
+
+/// The end of the address `param` is at (see `eq_values`).
+pub fn eq_address(param: EqParam) -> Option<&'static str> {
+    match param {
+        EqParam::Enabled(_) => Some("eq/enable"),
+        EqParam::BandGain(b, _) => BAND_GAIN.get(b).copied(),
+        EqParam::BandFreq(b, _) => BAND_FREQ.get(b).copied(),
+        EqParam::BandQ(b, _) => BAND_Q.get(b).copied(),
+        EqParam::BandType(b, _) => BAND_TYPE.get(b).copied().flatten(),
+        EqParam::LowCutFreq(_) => Some("lowcut/freq"),
+        EqParam::LowCutSlope(_) => Some("lowcut/slope"),
+    }
+}
+
+/// The setting at `<section>/<key>`, the other way around.
+fn parse_eq(section: &str, key: &str, arg: &OscType) -> Option<EqParam> {
+    let value = arg_f32(arg).filter(|v| v.is_finite());
+    let hz = |v: f32| v.round().clamp(20.0, 20_000.0) as u16;
+    match (section, key) {
+        ("eq", "enable") => return arg_bool(arg).map(EqParam::Enabled),
+        ("lowcut", "freq") => return value.map(|v| EqParam::LowCutFreq(hz(v))),
+        ("lowcut", "slope") => {
+            let index = value.map(f32::round).filter(|i| (0.0..=3.0).contains(i))?;
+            return Some(EqParam::LowCutSlope((index as u8 + 1) * 6));
+        }
+        ("eq", _) => {}
+        _ => return None,
+    }
+    let band = key.strip_prefix("band")?;
+    let (band, what) = band.split_at_checked(1)?;
+    let band = band.parse::<usize>().ok()?.checked_sub(1).filter(|b| *b < 3)?;
+    let value = value?;
+    match what {
+        "gain" => Some(EqParam::BandGain(band, value)),
+        "freq" => Some(EqParam::BandFreq(band, hz(value))),
+        "q" => Some(EqParam::BandQ(band, value)),
+        "type" => match value.round() as i32 {
+            0 => Some(EqParam::BandType(band, EqBandType::Bell)),
+            1 => band_shelf(band).map(|shelf| EqParam::BandType(band, shelf)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// RME's `/mix` bus names: inputs and playbacks are sources.
 fn mix_source(bus: &str, channel: &str) -> Option<ChannelId> {
     let id: usize = channel.parse().ok()?;
@@ -359,6 +471,23 @@ impl OscCommand {
                     _ => vec![],
                 }
             }
+            [kind, channel, "name"] => match (bus_channel(kind, channel), first) {
+                (Some(cid), Some(OscType::String(name))) => {
+                    vec![OscCommand::Name(cid, name.trim().to_string())]
+                }
+                _ => vec![],
+            },
+            [kind, channel, "lowcut", "enable"] => {
+                match (bus_channel(kind, channel), first.and_then(arg_bool)) {
+                    (Some(cid), Some(on)) => vec![OscCommand::LowCut(cid, on)],
+                    _ => vec![],
+                }
+            }
+            [kind, channel, section @ ("eq" | "lowcut"), key] => bus_channel(kind, channel)
+                .zip(first.and_then(|arg| parse_eq(section, key, arg)))
+                .map(|(cid, param)| OscCommand::Eq(cid, param))
+                .into_iter()
+                .collect(),
             ["mix", bus, src, out, param] => {
                 let (Some(cid), Some(out)) = (mix_source(bus, src), out.parse::<usize>().ok())
                 else {
@@ -519,6 +648,17 @@ impl OscOutbound {
                 "/controlroom/cuechan".into(),
                 vec![OscType::Float(ch.map_or(-1.0, |c| c as f32))],
             )],
+            OscOutbound::Name(id, name) => {
+                let (kind, i) = channel_prefix(id);
+                vec![msg(format!("/{kind}/{i}/name"), vec![OscType::String(name)])]
+            }
+            OscOutbound::Eq(id, values) => {
+                let (kind, i) = channel_prefix(id);
+                let values = values.into_iter();
+                values
+                    .map(|(end, v)| msg(format!("/{kind}/{i}/{end}"), vec![OscType::Float(v)]))
+                    .collect()
+            }
             OscOutbound::OutputVolume(id, v) => vec![msg(
                 format!("/output/{id}/volume"),
                 vec![OscType::Float(linear_to_db(v))],
@@ -680,7 +820,9 @@ impl OscOutbound {
             | OscOutbound::Stereo(..)
             | OscOutbound::Dim(_)
             | OscOutbound::MainMono(_)
-            | OscOutbound::Cue(_) => return None,
+            | OscOutbound::Cue(_)
+            | OscOutbound::Name(..)
+            | OscOutbound::Eq(..) => return None,
             OscOutbound::DeviceInfo { .. } => return None,
             OscOutbound::Levels { .. } => return None,
         };
@@ -706,6 +848,11 @@ fn log_line(dir: &str, addr: &str, args: &[OscType]) -> String {
         elapsed.subsec_millis()
     )
 }
+
+/// Room for what the app has to send. A whole state is over 500 entries,
+/// pushed in one tight loop, a client can ask for it twice in a row, and
+/// what does not fit is lost.
+pub const QUEUE: usize = 4096;
 
 /// Runs the OSC bridge as an iced `Subscription` recipe: binds a UDP
 /// socket on loopback, decodes incoming packets into `Message::OscCommand`,
@@ -733,9 +880,7 @@ pub fn worker(config: &OscConfig) -> impl Stream<Item = Message> {
         };
         let send_addr = SocketAddr::new(config.send_host, config.send_port);
 
-        // A full snapshot is several hundred messages, and it is pushed in
-        // one tight loop. 100 slots silently dropped the tail of it.
-        let (tx, mut rx) = mpsc::channel::<OscOutbound>(1024);
+        let (tx, mut rx) = mpsc::channel::<OscOutbound>(QUEUE);
         if output.send(Message::OscReady(tx)).await.is_err() {
             return;
         }
@@ -1233,5 +1378,90 @@ mod tests {
             ["/mix/pb/0/2/fader", "/mix/pb/0/3/fader"]
         );
         assert_eq!(addrs(OscOutbound::Solo(pb, true)).len(), 4);
+    }
+
+    #[test]
+    fn rme_names_and_eq_parse() {
+        let one = |addr: &str, v: f32| OscCommand::parse_rme(addr, &[OscType::Float(v)]);
+        let cid = ChannelId::Output(3);
+        for (end, v, param) in [
+            ("eq/enable", 1.0, EqParam::Enabled(true)),
+            ("eq/band1gain", -3.5, EqParam::BandGain(0, -3.5)),
+            ("eq/band2freq", 440.4, EqParam::BandFreq(1, 440)),
+            ("eq/band2freq", 0.0, EqParam::BandFreq(1, 20)),
+            ("eq/band3q", 1.4, EqParam::BandQ(2, 1.4)),
+            ("eq/band1type", 1.0, EqParam::BandType(0, EqBandType::LowShelf)),
+            ("eq/band3type", 1.0, EqParam::BandType(2, EqBandType::HighShelf)),
+            ("eq/band3type", 0.0, EqParam::BandType(2, EqBandType::Bell)),
+            // Never 0, which is off to the driver.
+            ("lowcut/freq", 0.0, EqParam::LowCutFreq(20)),
+            ("lowcut/slope", 3.0, EqParam::LowCutSlope(24)),
+        ] {
+            let parsed = one(&format!("/output/3/{end}"), v);
+            assert_eq!(parsed, [OscCommand::Eq(cid, param)], "{end}");
+            // What is sent goes out where it came in.
+            assert_eq!(eq_address(param), Some(end));
+        }
+        assert_eq!(one("/output/3/lowcut/enable", 1.0), [OscCommand::LowCut(cid, true)]);
+        for (end, v) in [
+            ("eq/band0gain", 1.0),
+            ("eq/band4gain", 1.0),
+            ("eq/band1type", 2.0),
+            ("eq/band2type", 1.0),
+            ("eq/band1gain", f32::NAN),
+            ("eq/band", 1.0),
+            ("lowcut/slope", 4.0),
+            ("lowcut/band1gain", 1.0),
+        ] {
+            assert!(one(&format!("/output/3/{end}"), v).is_empty(), "{end}");
+        }
+        let name = OscCommand::parse_rme("/input/1/name", &[OscType::String(" Vox ".into())]);
+        assert_eq!(name, [OscCommand::Name(ChannelId::Input(1), "Vox".into())]);
+        assert!(one("/input/1/name", 1.0).is_empty());
+    }
+
+    #[test]
+    fn rme_eq_values_read_back_as_the_same_eq() {
+        let mut eq = ChannelEq::default();
+        for param in [
+            EqParam::Enabled(true),
+            EqParam::BandType(0, EqBandType::LowShelf),
+            EqParam::BandGain(0, 4.0),
+            EqParam::BandType(1, EqBandType::Bell),
+            EqParam::BandFreq(1, 2500),
+            EqParam::BandType(2, EqBandType::HighShelf),
+            EqParam::BandQ(2, 2.0),
+            EqParam::LowCutFreq(90),
+            EqParam::LowCutSlope(18),
+        ] {
+            eq.set(param).unwrap();
+        }
+        let mut read = ChannelEq::default();
+        read.set(EqParam::BandType(1, EqBandType::Bell)).unwrap();
+        for (end, v) in eq_values(&eq, eq.low_cut_freq_hz) {
+            match OscCommand::parse_rme(&format!("/input/0/{end}"), &[OscType::Float(v)])[..] {
+                [OscCommand::Eq(_, param)] => read.set(param).unwrap(),
+                [OscCommand::LowCut(_, on)] => assert!(on),
+                _ => panic!("{end} is not understood"),
+            }
+        }
+        assert_eq!(read, eq);
+    }
+
+    #[test]
+    fn rme_eq_shows_an_off_band_flat_and_leaves_out_unknown_types() {
+        let mut eq = ChannelEq::default();
+        eq.bands[0].gain_db = 6.0;
+        eq.bands[2].band_type = EqBandType::LowShelf;
+        let values = eq_values(&eq, 80);
+        assert!(values.contains(&("eq/band1gain", 0.0)));
+        assert!(values.contains(&("eq/band1type", 0.0)));
+        assert!(!values.iter().any(|(end, _)| *end == "eq/band3type"));
+        let packets = OscOutbound::Eq(ChannelId::Output(1), vec![("lowcut/freq", 80.0)])
+            .into_rme_packets(&Submixes::linked(6));
+        let OscPacket::Message(m) = &packets[0] else {
+            panic!("expected a message")
+        };
+        assert_eq!(m.addr, "/output/1/lowcut/freq");
     }
 }
