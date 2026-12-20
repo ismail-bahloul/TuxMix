@@ -28,6 +28,9 @@
 //! outputs have `eq/{enable,band<b>{gain,freq,q,type}}` and
 //! `lowcut/{enable,freq,slope}` (see `eq_values`). `/snapshot/load/<1..8>`
 //! recalls a snapshot and `/snapshot/save` stores into the active one.
+//! `/reverb/*` and `/echo/*` are the FX column (see `fx_values`), with
+//! `/{input|playback}/<n>/fxsend`, `/output/<n>/fxreturn` and
+//! `/controlroom/mutefx`.
 //! Meter peaks go out on `/level/{in|pb|out}/<n>` at the meter tick, and
 //! `/set/level/{peak,rms,fx}` selects what each message carries.
 
@@ -40,9 +43,11 @@ use rosc::{OscMessage, OscPacket, OscType};
 use tokio::net::UdpSocket;
 
 use tuxmix_core::channel::{ChannelEq, EqBandType, EqParam};
+use tuxmix_core::host_fx::{EchoType, HostFx, ReverbType};
 use tuxmix_core::ChannelId;
 
 use crate::app::Message;
+use crate::fx_panel::{FxEdit, ECHO_CUT_OFF};
 
 /// Which address space the bridge speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -103,6 +108,15 @@ pub enum OscCommand {
     Eq(ChannelId, EqParam),
     /// The low cut's switch. It keeps its frequency while it is off.
     LowCut(ChannelId, bool),
+    /// Changes the reverb or the echo. The address is the setting's in
+    /// `fx_values`, to answer also when TuxMix has no such value (`None`).
+    Fx(&'static str, Option<FxEdit>),
+    /// The Control Room's Mute FX.
+    MuteFx(bool),
+    /// A strip's FX send, in dB.
+    FxSend(ChannelId, f32),
+    /// The FX return of the output channel's pair, in dB.
+    FxReturn(usize, f32),
     /// Recalls a snapshot, numbered from 1.
     SnapshotLoad(usize),
     /// Stores into the active snapshot.
@@ -129,6 +143,10 @@ impl OscCommand {
                 | OscCommand::Name(..)
                 | OscCommand::Eq(_, EqParam::LowCutFreq(_))
                 | OscCommand::LowCut(..)
+                | OscCommand::Fx(..)
+                | OscCommand::MuteFx(_)
+                | OscCommand::FxSend(..)
+                | OscCommand::FxReturn(..)
                 | OscCommand::SnapshotLoad(_)
                 | OscCommand::SnapshotSave
                 | OscCommand::Undo
@@ -159,9 +177,11 @@ pub enum OscOutbound {
     MainMono(bool),
     Cue(Option<usize>),
     Name(ChannelId, String),
-    /// Some of a channel's `eq_values`. One entry for all of them, so that a
-    /// whole state fits in the queue.
-    Eq(ChannelId, Vec<EqValue>),
+    /// Some of a channel's `eq_values` and FX levels. One entry for all of
+    /// them, so that a whole state fits in the queue.
+    Strip(ChannelId, Vec<Value>),
+    /// Some of the `fx_values`, and Mute FX.
+    Fx(Vec<Value>),
     /// Where a snapshot stands, numbered from 1.
     Snapshot(usize, SnapshotState),
     /// Device identity, sent on connect/refresh. Only the oscmix dialect has
@@ -330,9 +350,9 @@ pub enum SnapshotState {
     Changed = 3,
 }
 
-/// One EQ or low cut setting as RME has it: the end of its address, and its
-/// value.
-pub type EqValue = (&'static str, f32);
+/// One setting as RME has it: its address, without what `OscOutbound` puts
+/// in front, and its value.
+pub type Value = (&'static str, f32);
 
 /// The ends of the addresses of each band. The sheet has no type for band 2,
 /// which is always a bell in TotalMix.
@@ -360,7 +380,7 @@ fn band_shelf(band: usize) -> Option<EqBandType> {
 /// on any band: a type without an index is not sent.
 ///
 /// `low_cut_hz` is the low cut's frequency, also while it is off.
-pub fn eq_values(eq: &ChannelEq, low_cut_hz: u16) -> Vec<EqValue> {
+pub fn eq_values(eq: &ChannelEq, low_cut_hz: u16) -> Vec<Value> {
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
     let mut values = vec![("eq/enable", flag(eq.enabled))];
     for (b, band) in eq.bands.iter().enumerate() {
@@ -424,6 +444,109 @@ fn parse_eq(section: &str, key: &str, arg: &OscType) -> Option<EqParam> {
         },
         _ => None,
     }
+}
+
+/// The reverb types by RME's index, in the order oscmix's published API
+/// gives. `None` are types TuxMix does not have.
+const REVERB_TYPES: [Option<ReverbType>; 15] = [
+    Some(ReverbType::SmallRoom),
+    Some(ReverbType::MediumRoom),
+    Some(ReverbType::LargeRoom),
+    None, // Walls
+    None, // Shorty
+    None, // Attack
+    None, // Swagger
+    None, // Old School
+    None, // Echoistic
+    None, // 8plus9
+    None, // Grand Wide
+    None, // Thicker
+    None, // Envelope
+    Some(ReverbType::Gated),
+    Some(ReverbType::Space),
+];
+
+/// The echo's high cuts by RME's index, from 1: 0 is off.
+const ECHO_HIGH_CUTS: [f32; 5] = [16_000.0, 12_000.0, 8_000.0, 4_000.0, 2_000.0];
+
+/// The reverb and the echo as RME has them. The sheet has the addresses;
+/// the units and the indexes are those of oscmix's published API: ms, Hz,
+/// dB, seconds for the echo's delay, percent for smooth and feedback.
+///
+/// TuxMix's reverb has no attack, hold, release, time or high damp, which
+/// are not sent, nor are the types without an index (Hall, Plate). Its echo
+/// can have any high cut: the nearest one is sent.
+pub fn fx_values(fx: &HostFx) -> Vec<Value> {
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+    let percent = |v: f32| (v * 100.0).round();
+    let (r, e) = (&fx.reverb, &fx.echo);
+    let mut values = vec![("reverb/enable", flag(r.enabled))];
+    if let Some(index) = REVERB_TYPES.iter().position(|k| *k == Some(r.kind)) {
+        values.push(("reverb/type", index as f32));
+    }
+    let off_by = |index: usize, hz: f32| (ECHO_HIGH_CUTS[index] / hz).ln().abs();
+    let high_cut = e.high_cut_hz.map_or(0, |hz| {
+        let nearest = (0..ECHO_HIGH_CUTS.len())
+            .min_by(|a, b| off_by(*a, hz).total_cmp(&off_by(*b, hz)));
+        nearest.map_or(0, |index| index + 1)
+    });
+    let echo_type = EchoType::ALL.iter().position(|k| *k == e.kind).unwrap_or(0);
+    values.extend([
+        ("reverb/predelay", r.pre_delay_ms),
+        ("reverb/lowcut", r.low_cut_hz),
+        ("reverb/roomscale", r.room_scale),
+        ("reverb/highcut", r.high_cut_hz),
+        ("reverb/smooth", percent(r.smooth)),
+        ("reverb/volume", r.volume_db),
+        ("reverb/width", r.width),
+        ("echo/enable", flag(e.enabled)),
+        ("echo/type", echo_type as f32),
+        ("echo/delay", e.delay_s),
+        ("echo/feedback", percent(e.feedback)),
+        ("echo/highcut", high_cut as f32),
+        ("echo/volume", e.volume_db),
+        ("echo/width", e.width),
+    ]);
+    values
+}
+
+/// The setting at `/<effect>/<key>`, the other way around.
+fn parse_fx(effect: &str, key: &str, arg: &OscType) -> Option<OscCommand> {
+    let on = arg_bool(arg);
+    let value = arg_f32(arg).filter(|v| v.is_finite());
+    let index = value.map(f32::round).filter(|i| *i >= 0.0).map(|i| i as usize);
+    let (address, edit) = match (effect, key) {
+        ("reverb", "enable") => ("reverb/enable", on.map(FxEdit::ReverbOn)),
+        ("reverb", "type") => {
+            let kind = index.and_then(|i| REVERB_TYPES.get(i).copied().flatten());
+            ("reverb/type", kind.map(FxEdit::ReverbKind))
+        }
+        ("reverb", "predelay") => ("reverb/predelay", value.map(FxEdit::PreDelay)),
+        ("reverb", "lowcut") => ("reverb/lowcut", value.map(FxEdit::ReverbLowCut)),
+        ("reverb", "roomscale") => ("reverb/roomscale", value.map(FxEdit::RoomScale)),
+        ("reverb", "highcut") => ("reverb/highcut", value.map(FxEdit::ReverbHighCut)),
+        ("reverb", "smooth") => ("reverb/smooth", value.map(|v| FxEdit::Smooth(v / 100.0))),
+        ("reverb", "volume") => ("reverb/volume", value.map(FxEdit::ReverbVolume)),
+        ("reverb", "width") => ("reverb/width", value.map(FxEdit::ReverbWidth)),
+        ("echo", "enable") => ("echo/enable", on.map(FxEdit::EchoOn)),
+        ("echo", "type") => {
+            let kind = index.and_then(|i| EchoType::ALL.get(i).copied());
+            ("echo/type", kind.map(FxEdit::EchoKind))
+        }
+        ("echo", "delay") => ("echo/delay", value.map(FxEdit::Delay)),
+        ("echo", "feedback") => ("echo/feedback", value.map(|v| FxEdit::Feedback(v / 100.0))),
+        ("echo", "highcut") => {
+            let hz = index.and_then(|i| match i.checked_sub(1) {
+                None => Some(ECHO_CUT_OFF),
+                Some(i) => ECHO_HIGH_CUTS.get(i).copied(),
+            });
+            ("echo/highcut", hz.map(FxEdit::EchoHighCut))
+        }
+        ("echo", "volume") => ("echo/volume", value.map(FxEdit::EchoVolume)),
+        ("echo", "width") => ("echo/width", value.map(FxEdit::EchoWidth)),
+        _ => return None,
+    };
+    Some(OscCommand::Fx(address, edit))
 }
 
 /// RME's `/mix` bus names: inputs and playbacks are sources.
@@ -493,6 +616,15 @@ impl OscCommand {
                 .map(OscCommand::MainMono)
                 .into_iter()
                 .collect(),
+            ["controlroom", "mutefx"] => first
+                .and_then(arg_bool)
+                .map(OscCommand::MuteFx)
+                .into_iter()
+                .collect(),
+            [effect @ ("reverb" | "echo"), key] => first
+                .and_then(|arg| parse_fx(effect, key, arg))
+                .into_iter()
+                .collect(),
             ["controlroom", "cuechan"] => first
                 .and_then(arg_f32)
                 .map(|ch| OscCommand::Cue((ch >= 0.0).then_some(ch as usize)))
@@ -510,6 +642,18 @@ impl OscCommand {
                 }
                 _ => vec![],
             },
+            [kind, channel, level @ ("fxsend" | "fxreturn")] => {
+                let db = first.and_then(arg_f32).filter(|db| db.is_finite());
+                match (bus_channel(kind, channel), *level, db) {
+                    (Some(ChannelId::Output(i)), "fxreturn", Some(db)) => {
+                        vec![OscCommand::FxReturn(i, db)]
+                    }
+                    (Some(cid @ (ChannelId::Input(_) | ChannelId::Playback(_))), "fxsend", Some(db)) => {
+                        vec![OscCommand::FxSend(cid, db)]
+                    }
+                    _ => vec![],
+                }
+            }
             [kind, channel, "lowcut", "enable"] => {
                 match (bus_channel(kind, channel), first.and_then(arg_bool)) {
                     (Some(cid), Some(on)) => vec![OscCommand::LowCut(cid, on)],
@@ -689,13 +833,17 @@ impl OscOutbound {
                 let (kind, i) = channel_prefix(id);
                 vec![msg(format!("/{kind}/{i}/name"), vec![OscType::String(name)])]
             }
-            OscOutbound::Eq(id, values) => {
+            OscOutbound::Strip(id, values) => {
                 let (kind, i) = channel_prefix(id);
                 let values = values.into_iter();
                 values
                     .map(|(end, v)| msg(format!("/{kind}/{i}/{end}"), vec![OscType::Float(v)]))
                     .collect()
             }
+            OscOutbound::Fx(values) => values
+                .into_iter()
+                .map(|(address, v)| msg(format!("/{address}"), vec![OscType::Float(v)]))
+                .collect(),
             OscOutbound::OutputVolume(id, v) => vec![msg(
                 format!("/output/{id}/volume"),
                 vec![OscType::Float(linear_to_db(v))],
@@ -861,7 +1009,8 @@ impl OscOutbound {
             | OscOutbound::Cue(_)
             | OscOutbound::Name(..)
             | OscOutbound::Snapshot(..)
-            | OscOutbound::Eq(..) => return None,
+            | OscOutbound::Fx(_)
+            | OscOutbound::Strip(..) => return None,
             OscOutbound::DeviceInfo { .. } => return None,
             OscOutbound::Levels { .. } => return None,
         };
@@ -1497,7 +1646,7 @@ mod tests {
         assert!(values.contains(&("eq/band1gain", 0.0)));
         assert!(values.contains(&("eq/band1type", 0.0)));
         assert!(!values.iter().any(|(end, _)| *end == "eq/band3type"));
-        let packets = OscOutbound::Eq(ChannelId::Output(1), vec![("lowcut/freq", 80.0)])
+        let packets = OscOutbound::Strip(ChannelId::Output(1), vec![("lowcut/freq", 80.0)])
             .into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
@@ -1530,5 +1679,80 @@ mod tests {
         };
         assert_eq!(m.addr, "/snapshot/load/4");
         assert!((float_arg(&packets[0]) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rme_fx_values_read_back_as_the_same_settings() {
+        let mut fx = HostFx::default();
+        for e in [
+            FxEdit::ReverbOn(true),
+            FxEdit::ReverbKind(ReverbType::Gated),
+            FxEdit::PreDelay(120.0),
+            FxEdit::RoomScale(1.25),
+            FxEdit::ReverbLowCut(200.0),
+            FxEdit::ReverbHighCut(9_000.0),
+            FxEdit::Smooth(0.29),
+            FxEdit::ReverbWidth(-0.35),
+            FxEdit::ReverbVolume(-7.5),
+            FxEdit::EchoOn(true),
+            FxEdit::EchoKind(EchoType::PongEcho),
+            FxEdit::Delay(0.35),
+            FxEdit::Feedback(0.57),
+            FxEdit::EchoHighCut(8_000.0),
+            FxEdit::EchoWidth(0.4),
+            FxEdit::EchoVolume(1.5),
+        ] {
+            crate::fx_panel::edit(&mut fx, e);
+        }
+        let mut read = HostFx::default();
+        for (address, v) in fx_values(&fx) {
+            match OscCommand::parse_rme(&format!("/{address}"), &[OscType::Float(v)])[..] {
+                // The answer goes out where the change came in.
+                [OscCommand::Fx(at, Some(e))] if at == address => {
+                    crate::fx_panel::edit(&mut read, e)
+                }
+                _ => panic!("{address} is not understood"),
+            }
+        }
+        assert_eq!(read, fx);
+    }
+
+    #[test]
+    fn rme_fx_settings_without_a_counterpart() {
+        let one = |addr: &str, v: f32| OscCommand::parse_rme(addr, &[OscType::Float(v)]);
+        // Answered, but nothing to change.
+        for (address, v) in [
+            ("reverb/type", 3.0),
+            ("reverb/type", 15.0),
+            ("reverb/type", -1.0),
+            ("reverb/volume", f32::NAN),
+            ("echo/type", 3.0),
+            ("echo/highcut", 6.0),
+        ] {
+            assert_eq!(one(&format!("/{address}"), v), [OscCommand::Fx(address, None)]);
+        }
+        for addr in ["/reverb/attack", "/reverb/time", "/reverb/loadpreset", "/echo/lowcut"] {
+            assert!(one(addr, 1.0).is_empty(), "{addr}");
+        }
+        let mut fx = HostFx::default();
+        fx.reverb.kind = ReverbType::Hall;
+        assert!(!fx_values(&fx).iter().any(|(address, _)| *address == "reverb/type"));
+        for (hz, index) in [(None, 0.0), (Some(19_000.0), 1.0), (Some(5_000.0), 4.0), (Some(1_000.0), 5.0)] {
+            fx.echo.high_cut_hz = hz;
+            assert!(fx_values(&fx).contains(&("echo/highcut", index)), "{hz:?}");
+        }
+    }
+
+    #[test]
+    fn rme_fx_levels_parse() {
+        let one = |addr: &str, v: f32| OscCommand::parse_rme(addr, &[OscType::Float(v)]);
+        let pb = ChannelId::Playback(3);
+        assert_eq!(one("/playback/3/fxsend", -12.0), [OscCommand::FxSend(pb, -12.0)]);
+        assert_eq!(one("/output/3/fxreturn", -12.0), [OscCommand::FxReturn(3, -12.0)]);
+        assert_eq!(one("/controlroom/mutefx", 1.0), [OscCommand::MuteFx(true)]);
+        // An output has no send, nor an input a return.
+        assert!(one("/output/3/fxsend", -12.0).is_empty());
+        assert!(one("/input/3/fxreturn", -12.0).is_empty());
+        assert!(one("/input/3/fxsend", f32::NAN).is_empty());
     }
 }
