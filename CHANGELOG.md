@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.24 (2026-12-20)
 
 ### Changed
 - GUI: the reverb and the echo are in the Mixer, as in TotalMix FX: one
@@ -17,7 +17,8 @@
   the levels of the last shutdown, and what was changed since (faders, EQ,
   routing) was lost. While TuxMix runs, in the window or in the tray, it
   now puts every setting back as it was. 48 V is the exception: it is never
-  switched on by itself, TuxMix says so when it was on.
+  switched on by itself, TuxMix says so when it was on (that part is not
+  tried on a card yet).
 
 ## 0.3.23 (2026-12-20)
 
