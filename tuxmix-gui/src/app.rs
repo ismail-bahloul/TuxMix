@@ -22,6 +22,7 @@ use tuxmix_core::{
 use crate::about;
 use crate::matrix;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
+use tuxmix_remote::mixer::Command as RemoteCommand;
 use crate::scenes::{load_scene_file, save_scene_file};
 use crate::sidebar::{self, Group};
 use crate::theme;
@@ -2039,6 +2040,8 @@ pub struct TuxMix {
     /// `None` until then (or always, if OSC isn't enabled) — `notify_osc`
     /// is a no-op in that case.
     pub osc_tx: Option<mpsc::Sender<OscOutbound>>,
+    /// What OSC clients were last told, see `sync_osc`.
+    osc_switches: OscSwitches,
     /// Ring buffer of formatted OSC traffic lines (see `Message::OscLog`),
     /// newest first — capped at `OSC_LOG_MAX` so a busy controller can't
     /// grow this unboundedly. Populated regardless of `show_osc_log`, so
@@ -2240,9 +2243,18 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
     Some(match message {
         Message::VolumeChanged(cid, out, _)
         | Message::MatrixVolumeChanged(cid, out, _)
-        | Message::FaderPressed(cid, out, ..) => UndoGesture::Volume(*cid, *out),
-        Message::PanChanged(cid, out, _) => UndoGesture::Pan(*cid, *out),
-        Message::Gain(idx, _) => UndoGesture::Gain(*idx),
+        | Message::FaderPressed(cid, out, ..)
+        | Message::OscCommand(OscCommand::Volume(cid, out, _)) => UndoGesture::Volume(*cid, *out),
+        // An output's fader names the output itself, as in the GUI.
+        Message::OscCommand(OscCommand::OutputVolume(id, _)) => {
+            UndoGesture::Volume(ChannelId::Output(*id), *id)
+        }
+        Message::PanChanged(cid, out, _) | Message::OscCommand(OscCommand::Pan(cid, out, _)) => {
+            UndoGesture::Pan(*cid, *out)
+        }
+        Message::Gain(idx, _) | Message::OscCommand(OscCommand::Gain(idx, _)) => {
+            UndoGesture::Gain(*idx)
+        }
         Message::TrimChanged(idx, _) => UndoGesture::Trim(*idx),
         Message::Eq(
             cid,
@@ -2531,6 +2543,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
         osc_tx: None,
+        osc_switches: OscSwitches::default(),
         osc_log: VecDeque::new(),
         show_osc_log: false,
         show_about: false,
@@ -2927,8 +2940,8 @@ fn remote_tick(state: &mut TuxMix) -> Task<Message> {
 
 /// The message for a TotalMix Remote client's command, or `None` when
 /// there is nothing to do.
-fn remote_message(state: &mut TuxMix, cmd: tuxmix_remote::mixer::Command) -> Option<Message> {
-    use tuxmix_remote::mixer::Command;
+fn remote_message(state: &mut TuxMix, cmd: RemoteCommand) -> Option<Message> {
+    use RemoteCommand as Command;
     match cmd {
         // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
         Command::Dim(on) => (dim_engaged(state) != on).then_some(Message::DimToggle),
@@ -2939,6 +2952,14 @@ fn remote_message(state: &mut TuxMix, cmd: tuxmix_remote::mixer::Command) -> Opt
             Some(Message::SnapshotStore)
         }
         cmd => crate::remote::message(cmd, &state.device),
+    }
+}
+
+/// Does what a TotalMix Remote command asks, for the OSC commands that
+/// ask the same.
+fn run_remote(state: &mut TuxMix, cmd: RemoteCommand) {
+    if let Some(msg) = remote_message(state, cmd) {
+        let _ = update(state, msg);
     }
 }
 
@@ -3504,40 +3525,135 @@ fn osc_snapshot(state: &mut TuxMix) {
             outputs: state.device.output_pair_count() * 2,
         },
     );
+    let switches = osc_switches(state);
+    let channels = all_channel_ids(state);
+    // Before the mix: they say how to read it.
+    for &cid in &channels {
+        if let Some(on) = switches.linked(cid) {
+            notify_osc(state, OscOutbound::Stereo(cid, on));
+        }
+    }
+    notify_osc(state, OscOutbound::Dim(switches.dim));
+    notify_osc(state, OscOutbound::MainMono(switches.mono));
+    notify_osc(state, OscOutbound::Cue(switches.cue));
+    state.osc_switches = switches;
     // A controller connecting after startup shouldn't stay blind
     // until the next manual change — snapshot everything once.
-    let n_out = state.device.output_pair_count();
-    for ch in state.device.inputs().to_vec() {
-        let cid = ChannelId::Input(ch.id);
-        for out in 0..n_out {
-            notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
-        }
-        notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
-        if let Some(gain) = ch.gain {
-            notify_osc(state, OscOutbound::Gain(ch.id, gain));
-        }
-        notify_osc(state, OscOutbound::Phantom(ch.id, ch.phantom));
-        notify_osc(state, OscOutbound::Pad(ch.id, ch.pad));
-        notify_osc(state, OscOutbound::InputPhase(ch.id, ch.phase));
+    for cid in channels {
+        osc_channel(state, cid);
     }
-    for ch in state.device.playbacks().to_vec() {
-        let cid = ChannelId::Playback(ch.id);
-        for out in 0..n_out {
-            notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
-        }
-        notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+}
+
+/// Pushes one channel out over OSC, its link aside.
+fn osc_channel(state: &mut TuxMix, cid: ChannelId) {
+    let sends = match cid {
+        ChannelId::Output(_) => 0,
+        _ => state.device.output_pair_count(),
+    };
+    for out in 0..sends {
+        let volume = state.device.volume(cid, out).unwrap_or(0.0);
+        notify_osc(state, OscOutbound::Volume(cid, out, volume));
+        let pan = strip_pan(state, cid, out).unwrap_or(0);
+        notify_osc(state, OscOutbound::Pan(cid, out, pan));
     }
-    for ch in state.device.outputs().to_vec() {
-        notify_osc(state, OscOutbound::OutputVolume(ch.id, ch.volume));
-        notify_osc(state, OscOutbound::Mute(ChannelId::Output(ch.id), ch.mute));
-        notify_osc(state, OscOutbound::Solo(ChannelId::Output(ch.id), ch.solo));
-        if ch.id % 2 == 0 {
-            notify_osc(state, OscOutbound::Loopback(ch.id / 2, ch.loopback));
+    match cid {
+        ChannelId::Input(i) => {
+            let ch = state.device.inputs()[i].clone();
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            if let Some(gain) = ch.gain {
+                notify_osc(state, OscOutbound::Gain(i, gain));
+            }
+            notify_osc(state, OscOutbound::Phantom(i, ch.phantom));
+            notify_osc(state, OscOutbound::Pad(i, ch.pad));
+            notify_osc(state, OscOutbound::InputPhase(i, ch.phase));
         }
+        ChannelId::Playback(i) => {
+            let ch = state.device.playbacks()[i].clone();
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+        }
+        ChannelId::Output(i) => {
+            let ch = state.device.outputs()[i].clone();
+            notify_osc(state, OscOutbound::OutputVolume(i, ch.volume));
+            notify_osc(state, OscOutbound::Mute(cid, ch.mute));
+            notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            if i % 2 == 0 {
+                notify_osc(state, OscOutbound::Loopback(i / 2, ch.loopback));
+            }
+        }
+    }
+}
+
+/// The stereo links and Control Room switches an OSC client shows. They
+/// change from many places (a click, the front panel, undo, a scene), so
+/// `sync_osc` compares them instead of each place telling.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct OscSwitches {
+    inputs: Vec<bool>,
+    playbacks: Vec<bool>,
+    outputs: Vec<bool>,
+    dim: bool,
+    mono: bool,
+    /// The left channel of the output pair in CUE.
+    cue: Option<usize>,
+}
+
+impl OscSwitches {
+    /// Whether `cid`'s pair is linked, `None` for a channel the unit has not.
+    fn linked(&self, cid: ChannelId) -> Option<bool> {
+        let (links, i) = match cid {
+            ChannelId::Input(i) => (&self.inputs, i),
+            ChannelId::Playback(i) => (&self.playbacks, i),
+            ChannelId::Output(i) => (&self.outputs, i),
+        };
+        links.get(i / 2).copied()
+    }
+}
+
+fn osc_switches(state: &TuxMix) -> OscSwitches {
+    let d = &state.device;
+    OscSwitches {
+        inputs: (0..d.inputs().len() / 2)
+            .map(|p| d.input_pair_linked(p))
+            .collect(),
+        playbacks: (0..d.playbacks().len() / 2)
+            .map(|p| d.playback_linked(p))
+            .collect(),
+        outputs: (0..d.output_pair_count())
+            .map(|p| d.output_linked(p))
+            .collect(),
+        dim: dim_engaged(state),
+        mono: d.settings().main_mono,
+        cue: match &state.soft_cue {
+            Some(cue) => Some(cue.cued * 2),
+            None => d.outputs().iter().position(|o| o.cue).map(|i| i & !1),
+        },
+    }
+}
+
+/// Tells OSC clients about the switches that moved since the last time. A
+/// new link changes what the levels and pans of the pair mean, so all of
+/// the mix goes with it.
+fn sync_osc(state: &mut TuxMix) {
+    if state.osc_tx.is_none() {
+        return;
+    }
+    let now = osc_switches(state);
+    let before = std::mem::replace(&mut state.osc_switches, now.clone());
+    if (&now.inputs, &now.playbacks, &now.outputs)
+        != (&before.inputs, &before.playbacks, &before.outputs)
+    {
+        return osc_snapshot(state);
+    }
+    if now.dim != before.dim {
+        notify_osc(state, OscOutbound::Dim(now.dim));
+    }
+    if now.mono != before.mono {
+        notify_osc(state, OscOutbound::MainMono(now.mono));
+    }
+    if now.cue != before.cue {
+        notify_osc(state, OscOutbound::Cue(now.cue));
     }
 }
 
@@ -3664,6 +3780,9 @@ const UNDO_STACK_CAP: usize = 50;
 /// messages are excluded below not just to avoid noise but because
 /// capturing around them would be a no-op anyway.
 fn is_undoable(message: &Message) -> bool {
+    if let Message::OscCommand(cmd) = message {
+        return cmd.edits_mix();
+    }
     !matches!(
         message,
         Message::Tick
@@ -3707,7 +3826,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ClearSelection
             | Message::StripHovered(_)
             | Message::OscReady(_)
-            | Message::OscCommand(_)
             | Message::OscLog(_)
             | Message::ToggleOscLog
             | Message::ClearOscLog
@@ -4010,6 +4128,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     state.sel_out = out;
                 }
             }
+            sync_osc(state);
             // Hidden in the tray with no remote listening, nobody sees a
             // meter: no reading, no ballistics, and the playback tap's
             // capture is stopped (`sync_playback_tap`).
@@ -4746,6 +4865,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::OscCommand(cmd) => match cmd {
             OscCommand::Refresh => osc_snapshot(state),
+            OscCommand::RefreshChannel(cid) => {
+                if all_channel_ids(state).contains(&cid) {
+                    osc_channel(state, cid);
+                }
+            }
             OscCommand::Volume(cid, out, v) => apply_grouped_volume(state, cid, out, v),
             OscCommand::Pan(cid, out, p) => apply_grouped_pan(state, cid, out, p),
             OscCommand::Mute(cid, m) => {
@@ -4805,6 +4929,45 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     notify_osc(state, OscOutbound::Loopback(pair, on));
                 }
             }
+            // The four below always answer with where the switch stands: a
+            // client that shows its own click is corrected if it did not
+            // take.
+            OscCommand::Stereo(cid, on) => {
+                // An address can name any channel.
+                if osc_switches(state).linked(cid).is_some() {
+                    run_remote(state, RemoteCommand::Link(cid, on));
+                    sync_osc(state);
+                    if let Some(linked) = osc_switches(state).linked(cid) {
+                        notify_osc(state, OscOutbound::Stereo(cid, linked));
+                    }
+                }
+            }
+            OscCommand::Dim(on) => {
+                run_remote(state, RemoteCommand::Dim(on));
+                notify_osc(state, OscOutbound::Dim(dim_engaged(state)));
+            }
+            OscCommand::MainMono(on) => {
+                run_remote(state, RemoteCommand::MainMono(on));
+                let mono = state.device.settings().main_mono;
+                notify_osc(state, OscOutbound::MainMono(mono));
+            }
+            OscCommand::Cue(ch) => {
+                let pair = ch.map(|c| c / 2);
+                let cued = osc_switches(state).cue.map(|c| c / 2);
+                if pair != cued {
+                    // One CUE at a time: a new one takes the old one's place.
+                    if let Some(p) = pair.or(cued) {
+                        let out = ChannelId::Output(p * 2);
+                        if all_channel_ids(state).contains(&out) {
+                            let _ = update(state, Message::CueChanged(out, pair.is_some()));
+                        }
+                    }
+                }
+                let cue = osc_switches(state).cue;
+                notify_osc(state, OscOutbound::Cue(cue));
+            }
+            OscCommand::Undo => return update(state, Message::Undo),
+            OscCommand::Redo => return update(state, Message::Redo),
         },
         Message::OscLog(line) => {
             state.osc_log.push_front(line);
@@ -4886,6 +5049,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "undo", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::Redo => {
@@ -4895,6 +5059,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "redo", &e);
                 }
+                osc_snapshot(state);
             }
         }
         Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
@@ -10193,6 +10358,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::osc::{OscCommand, OscOutbound};
     use tuxmix_core::channel::{EqBandType, EqParam};
     use super::{
         any_channel_muted, any_channel_soloed, apply_pending_resize, apply_prefs, channel_is_muted,
@@ -10688,6 +10854,77 @@ mod tests {
             !state.device.inputs()[0].mute,
             "undo should revert the mute"
         );
+    }
+
+    /// What the app tells OSC clients while `act` runs.
+    fn told_osc(state: &mut TuxMix, act: impl FnOnce(&mut TuxMix)) -> Vec<OscOutbound> {
+        let (tx, mut rx) = iced::futures::channel::mpsc::channel(4096);
+        state.osc_tx = Some(tx);
+        super::osc_snapshot(state);
+        while rx.try_recv().is_ok() {}
+        act(state);
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn osc_switches_answer_and_follow_the_gui() {
+        let mut state = new(true, None, None);
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Dim(true)));
+            let _ = update(s, Message::OscCommand(OscCommand::Dim(true)));
+        });
+        assert!(super::dim_engaged(&state), "the second one must not toggle");
+        assert_eq!(told, [OscOutbound::Dim(true), OscOutbound::Dim(true)]);
+
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::DimToggle);
+            let _ = update(s, Message::MonoToggle);
+            let _ = update(s, Message::CueChanged(ChannelId::Output(5), true));
+            super::sync_osc(s);
+            super::sync_osc(s);
+        });
+        assert_eq!(
+            told,
+            [
+                OscOutbound::Dim(false),
+                OscOutbound::MainMono(true),
+                OscOutbound::Cue(Some(4))
+            ]
+        );
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Cue(None)));
+        });
+        assert_eq!(told, [OscOutbound::Cue(None)]);
+    }
+
+    #[test]
+    fn osc_links_a_pair_and_ignores_a_channel_the_unit_has_not() {
+        let mut state = new(true, None, None);
+        let pb = ChannelId::Playback(2);
+        let told = told_osc(&mut state, |s| {
+            let _ = update(s, Message::OscCommand(OscCommand::Stereo(pb, false)));
+        });
+        assert!(!state.device.playback_linked(1));
+        assert!(told.contains(&OscOutbound::Stereo(pb, false)));
+        let told = told_osc(&mut state, |s| {
+            let far = ChannelId::Input(900);
+            let _ = update(s, Message::OscCommand(OscCommand::Stereo(far, false)));
+        });
+        assert!(told.is_empty());
+    }
+
+    #[test]
+    fn osc_undo_takes_back_what_osc_did() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::Mute(cid, true));
+        // One fader drag is one step, as in the GUI.
+        for v in [0.1, 0.2, 0.3] {
+            let _ = update(&mut state, Message::OscCommand(OscCommand::Volume(cid, 0, v)));
+        }
+        let _ = update(&mut state, Message::OscCommand(OscCommand::Undo));
+        assert!(state.device.volume(cid, 0).unwrap() < 0.05);
+        assert!(state.device.inputs()[0].mute, "the mute came before");
     }
 
     #[test]

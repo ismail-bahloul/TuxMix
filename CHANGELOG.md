@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+### Added
+- OSC, RME dialect: stereo links, Dim, Main Mono, CUE, undo and redo, both
+  ways. A change made over OSC can now be undone, in the app too.
+
 ### Fixed
 - Kernel driver: an input or output pair split into two mono strips stays
   split when TuxMix restarts or the card is replugged. It came back as a
   stereo pair (AN 3/4 for example).
 - Kernel driver: undo, redo and snapshots put back a playback pair's
   stereo or mono state. It flipped back right after.
+- OSC, RME dialect: a linked input pair sent the pan of its left channel
+  instead of the pair's, and the right submix of a split output pair was
+  never sent.
 
 ## 0.3.24 (2026-12-20)
 
