@@ -6,6 +6,14 @@
 - GUI: Settings > General can keep the levels and mutes of Main, Main B and
   assigned Phones when recalling a snapshot, including over OSC and TotalMix
   Remote. Routing still changes. The option is off by default.
+- Core: MIDI SysEx support for class-compliant Fireface interfaces.
+  The cc-probe example listens by default. Use --request to ask for levels
+  and, on a UCX II, a register dump.
+- Experimental Fireface UCX II support in class-compliant mode. Select it
+  with --backend cc. The mixer can read channel settings and meters and
+  write routing, but cannot read existing crosspoints. They start off in
+  the display. A UCX II owner confirmed gain and volume readings and a
+  volume change on ADAT 7/8. Other writes still need hardware testing.
 
 ### Fixed
 - GUI: Copy debug info no longer reports a loaded driver as missing when it
