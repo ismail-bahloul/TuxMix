@@ -1341,6 +1341,57 @@ mod tests {
     }
 
     #[test]
+    fn test_restored_links_survive_a_restart_and_move_no_level() {
+        let mut before = MockBabyfacePro::open().unwrap();
+        before.set_input_pair_linked(1, false).unwrap();
+        before.set_output_linked(2, false).unwrap();
+        // Through the file, as the two runs do.
+        let json = before.capture_scene().to_json().unwrap();
+        let saved = Scene::from_json(&json).unwrap();
+
+        let mut dev = MockBabyfacePro::open().unwrap();
+        for i in [2, 3] {
+            dev.set_pan(ChannelId::Input(i), 0, 0).unwrap();
+        }
+        let levels = |d: &MockBabyfacePro| -> Vec<_> {
+            let ins = d.inputs().iter();
+            ins.map(|c| (c.volumes.clone(), c.pans.clone())).collect()
+        };
+        let card = levels(&dev);
+        crate::device::restore_links(&mut dev, &saved.settings);
+        assert!(!dev.input_pair_linked(0), "microphones stay split");
+        assert!(!dev.input_pair_linked(1));
+        assert!(dev.input_pair_linked(2));
+        assert!(!dev.output_linked(2));
+        assert!(dev.output_linked(0));
+        assert_eq!(levels(&dev), card);
+
+        // A linked pair comes back linked, and is not panned either.
+        let mut saved = saved.settings;
+        saved.input_pair_link = vec![true, true];
+        crate::device::restore_links(&mut dev, &saved);
+        assert!(dev.input_pair_linked(0) && dev.input_pair_linked(1));
+        assert_eq!(levels(&dev), card);
+    }
+
+    #[test]
+    fn test_a_restored_split_gives_a_stereo_input_its_two_sides() {
+        let mut dev = MockBabyfacePro::open().unwrap();
+        dev.set_stereo_input_balance(true);
+        let (pair, out) = (5, 0);
+        dev.set_input_volume(pair, 0, out, 0.5).unwrap();
+        dev.set_input_pair_pan(pair, out, -50).unwrap();
+        let mut saved = dev.settings().clone();
+        saved.input_pair_link = vec![true, true, true, true, true, false];
+        crate::device::restore_links(&mut dev, &saved);
+        let side = |i: usize| {
+            let c = &dev.inputs()[pair * 2 + i];
+            (c.volumes[out], c.pans[out])
+        };
+        assert_eq!((side(0), side(1)), ((0.5, 0), (0.25, 0)));
+    }
+
+    #[test]
     fn test_linked_input_pair_phantom_pad_and_gain_move_both_channels() {
         // Previously missing: set_phantom/set_pad/set_gain had no
         // pair-aware wrapper at all (unlike volume/mute/solo above),

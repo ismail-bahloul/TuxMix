@@ -1253,6 +1253,31 @@ pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usiz
     }
 }
 
+/// Takes the input and output pairs' stereo links back from `saved`, for a
+/// card that was read when it opened. Writes nothing, where
+/// [`RmeDevice::set_input_pair_linked`] would pan a pair it links: the
+/// levels are already the card's.
+pub(crate) fn restore_links<D: RmeDevice + ?Sized>(dev: &mut D, saved: &DeviceSettings) {
+    let pairs = dev.inputs().len() / 2;
+    let before: Vec<bool> = (0..pairs).map(|p| dev.input_pair_linked(p)).collect();
+    let settings = dev.settings_mut();
+    settings.input_pair_link = saved.input_pair_link.clone();
+    settings.output_link = saved.output_link.clone();
+    for (pair, was_linked) in before.into_iter().enumerate() {
+        let linked = dev.input_pair_linked(pair);
+        // A hardware stereo pair's levels are kept as a level and a balance
+        // while it is linked, and per side once split.
+        if linked == was_linked || !dev.input_pan_is_balance(pair * 2) {
+            continue;
+        }
+        if linked {
+            join_input_model(dev.inputs_mut(), pair * 2);
+        } else {
+            split_input_model(dev.inputs_mut(), pair * 2);
+        }
+    }
+}
+
 /// The two channel pans of a linked pair panned to `pan`: see
 /// [`RmeDevice::set_input_pair_pan`].
 pub fn linked_pair_pans(pan: i8) -> (i8, i8) {
