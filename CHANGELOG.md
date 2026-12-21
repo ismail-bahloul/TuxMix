@@ -12,6 +12,24 @@
   the display. A UCX II owner confirmed gain and volume readings and a
   volume change on ADAT 7/8. Other writes still need hardware testing.
 
+### Changed
+- GUI: the Mixer's scrollbars have thinner thumbs with the same click and
+  drag areas.
+- GUI: FX faders use a dark grip with an amber level marker that turns grey at minimum.
+- GUI: volume faders have a taller, ribbed grip with a dark centre mark.
+  A thin blue-grey line beneath the grip shows the level and brightens on
+  selected strips.
+- GUI: faders and meters share a revised dB scale with intermediate ticks
+  and coloured marks at +3 and -3 dB. The scale extends to -80 dB.
+  Matrix gain drags follow the same curve.
+- GUI: meters are slim bars with the scale figures overlaid on them, a
+  peak-hold tick and a stereo pair drawn as two bars. Green gives way to
+  amber above -6 dBFS; the red mark is kept for clipping.
+- GUI: a strip's bus selector spans the full width of its footer, and the
+  gain readout drops the "dB" suffix. Mute lights cyan and Solo orange,
+  the pan knob shows its position as a coloured arc, and the trim, phase,
+  settings and EQ buttons share one flat style.
+
 ## 0.3.25 (2026-12-20)
 
 ### Added

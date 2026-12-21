@@ -16,7 +16,7 @@ use crate::app::{db_text, short_label, Message};
 use crate::theme;
 use crate::widgets::fader::{fader, vu_meter, Fader, MeterFrame};
 use crate::widgets::fx_slider::fx_slider;
-use crate::widgets::knob::{knob, Knob};
+use crate::widgets::knob::{pan, Knob};
 use crate::widgets::source_icon::{self, Source, SourceIcon};
 
 /// Base sizes at `scale == 1.0` (`theme::SCALE_DEFAULT`) — every dimension
@@ -34,17 +34,10 @@ pub(crate) const FADER_H: f32 = 170.0;
 /// narrowed from 26 to 22 (`fader::TRACK_W`), keeps a little and brings
 /// the strips closer to TotalMix's density (its strips are ~72 px).
 pub(crate) const STRIP_W: f32 = 88.0;
-/// Collapsed strips need to stand the same total height as a full strip
-/// (see `collapsed_strip`'s own doc comment) despite having far fewer
-/// rows — name/M/S/meter/expand vs. the full strip's
-/// header/pan/M-S/fader/dB/route. The meter is what absorbs the
-/// difference. Was `76.0`, re-tuned down after the name label became a
-/// tall rotated canvas (see `ROTATED_LABEL_LEN`) instead of one short
-/// text line — that canvas already eats most of the vertical slack the
-/// old flat offset existed to add. Empirically measured the same way the
-/// original number was (pixel-measuring a collapsed and an adjacent full
-/// strip side by side in a live screenshot), not derived on paper.
-const COLLAPSED_METER_H: f32 = FADER_H + 30.0;
+const GAIN_ROW_H: f32 = 18.0;
+const FOOTER_H: f32 = 22.0;
+/// Leave room for the selected card's border at every zoom.
+const CARD_INSET: f32 = 2.0;
 /// The numeric peak readout's row above the meter, at scale 1.
 const PEAK_ROW_H: f32 = 12.0;
 /// Space between the bottom of the fader's travel and the dB readout.
@@ -66,13 +59,6 @@ const TOP_BAND_H: f32 =
 /// Hairline spacings a full strip has above its fader (header, pan, M/S,
 /// peak row, fader: four gaps); the collapsed top band adds them itself.
 const TOP_BAND_GAPS: f32 = 4.0;
-/// The collapsed strip's band under its meter, sized so the card keeps
-/// the total height it was tuned to (name, M, S, `COLLAPSED_METER_H` and
-/// the expand button, stacked), which matches a full strip's.
-const COLLAPSED_BOTTOM_H: f32 = ROTATED_LABEL_LEN + 3.0 * ICON_BTN_H + COLLAPSED_METER_H
-    + PEAK_ROW_H
-    - TOP_BAND_H
-    - FADER_H;
 /// Collapsed strips are a glance-only readout: name, Mute/Solo (kept
 /// live — see this function's own doc comment), and a VU meter; no
 /// fader, no pan, no route. Width is set by the header (name + expand
@@ -91,18 +77,9 @@ const COLLAPSED_BOTTOM_H: f32 = ROTATED_LABEL_LEN + 3.0 * ICON_BTN_H + COLLAPSED
 /// need a narrower meter widget too, not attempted this pass.
 pub(crate) const COLLAPSED_W: f32 = 44.0;
 
-/// Size of the small icon-only buttons (settings gear, collapse chevron)
-/// — smaller than the strip's other buttons (M/S at 18x`btn_h`) since
-/// both now share a row with the dB readout at the bottom of the strip
-/// (see `full_strip`), which doesn't have much width to spare either.
-const ICON_BTN_W: f32 = 15.0;
 const ICON_BTN_H: f32 = 14.0;
 
-/// The T / Ø / gear / EQ column beside the fader. Larger than the collapse
-/// pill (`ICON_BTN_W` x `ICON_BTN_H`): these open panels and are clicked
-/// often, and at 15 x 14 they were small targets next to TotalMix's. Wider
-/// only by what `STRIP_W`'s headroom allows, so the meter and ruler beside
-/// them keep their room; the extra size goes into the height.
+/// The T / Ø / gear / EQ column beside the fader.
 const SIDE_BTN_W: f32 = 18.0;
 const SIDE_BTN_H: f32 = 20.0;
 
@@ -307,6 +284,81 @@ pub struct StripParams<'a> {
     pub hovered: bool,
 }
 
+enum StripIcon {
+    Chevron,
+    Phase { inverted: bool },
+    Gear { open: bool },
+}
+
+impl canvas::Program<Message> for StripIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use canvas::{LineCap, Path, Stroke};
+
+        let mut frame = Frame::new(renderer, bounds.size());
+        let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let scale = bounds.height / SIDE_BTN_H;
+        let point = |x: f32, y: f32| center + Vector::new(x * scale, y * scale);
+        let color = match self {
+            Self::Phase { inverted: true } => theme::ROLE_PLAYBACK,
+            Self::Gear { open: true } => theme::TEXT_PRIMARY,
+            _ if cursor.is_over(bounds) => theme::TEXT_PRIMARY,
+            _ => theme::FADER,
+        };
+        let stroke = Stroke::default()
+            .with_color(color)
+            .with_width(1.05 * scale)
+            .with_line_cap(LineCap::Round);
+        match self {
+            Self::Chevron => {
+                let chevron = Path::new(|path| {
+                    path.move_to(point(-2.6, -1.3));
+                    path.line_to(point(0.0, 1.3));
+                    path.line_to(point(2.6, -1.3));
+                });
+                frame.stroke(&chevron, stroke);
+            }
+            Self::Phase { .. } => {
+                frame.stroke(&Path::circle(center, 3.8 * scale), stroke);
+                frame.stroke(&Path::line(point(-3.3, 4.5), point(3.3, -4.5)), stroke);
+            }
+            Self::Gear { .. } => {
+                let ring = stroke.with_width(1.65 * scale);
+                frame.stroke(&Path::circle(center, 3.2 * scale), ring);
+                let tooth = stroke.with_width(1.45 * scale).with_line_cap(LineCap::Butt);
+                for i in 0..8 {
+                    let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let radial = |r: f32| point(r * cos, r * sin);
+                    frame.stroke(&Path::line(radial(3.5), radial(5.1)), tooth);
+                }
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn switch_label<'a>(label: &'static str, size: f32) -> Element<'a, Message> {
+    container(
+        text(label)
+            .size(size)
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::DEFAULT
+            })
+            .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(size))),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
 /// A button's own padding-based centering isn't reliable across glyphs of
 /// different intrinsic width (e.g. "S" sat visibly left of center while "M"
 /// looked fine) — force it explicitly instead of trusting the default. The
@@ -345,15 +397,6 @@ pub(crate) fn hint<'a>(
     .delay(std::time::Duration::from_millis(400))
     .into()
 }
-
-/// How long (in canvas-local x, *before* the -90° rotation — i.e. how
-/// tall the finished label actually stands once rotated) `rotated_label`
-/// reserves for the name — sized for the longest real channel name this
-/// app ever shows ("ADAT7/8 PB" and friends), not just the common case,
-/// since unlike a plain `text()` widget this canvas has no shrink-to-fit:
-/// anything longer than this would silently draw past its own bounds and
-/// overlap the Mute button below it.
-const ROTATED_LABEL_LEN: f32 = 64.0;
 
 /// A read-only text canvas rotated -90° (reads bottom-to-top) — the
 /// collapsed strip's own name label. Confirmed against a live TotalMix
@@ -518,18 +561,20 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let btn_h = ICON_BTN_H * scale;
 
     let mute_btn = hint(
-        button(centered_label("M", theme::TEXT_XS * scale))
+        button(switch_label("M", theme::TEXT_XS * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            // M over S as one joined pill, the full strip's M|S turned on
-            // its side, as TotalMix stacks them.
-            .style(move |t, st| if is_output {
-                // No S under it (outputs have no solo): a whole button.
-                theme::armed_toggle_button(mute, mute_armed, theme::MUTE_COLOR)(t, st)
-            } else {
-                theme::stacked_toggle_button(mute, mute_armed, theme::MUTE_COLOR, true)(t, st)
-            })
+            .style(theme::strip_switch(
+                mute,
+                mute_armed,
+                theme::MUTE_COLOR,
+                if is_output {
+                    theme::RADIUS_SM.into()
+                } else {
+                    iced::border::top(theme::RADIUS_SM)
+                },
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
         if p.mute_armed {
             "Mute (held by M)"
@@ -539,11 +584,16 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_btn = hint(
-        button(centered_label("S", theme::TEXT_XS * scale))
+        button(switch_label("S", theme::TEXT_XS * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::stacked_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
+            .style(theme::strip_switch(
+                p.solo,
+                p.solo_armed,
+                theme::STRIP_SOLO,
+                iced::border::bottom(theme::RADIUS_SM),
+            ))
             .on_press(Message::Solo(cid, !p.solo)),
         if p.solo_armed {
             "Solo (held by S)"
@@ -615,8 +665,14 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     ))
         .width(Length::Fill)
         .center_x(Length::Fill);
+    // Match the full strip's gain, gap and footer, accounting for the
+    // collapsed card's own bottom padding and the three row spacings.
+    let bottom_height = fader_gap
+        + (GAIN_ROW_H + theme::SPACE_MD + FOOTER_H - theme::SPACE_SM) * scale
+        + 3.0 * theme::SPACE_HAIRLINE
+        + CARD_INSET;
     let bottom = column![iced::widget::Space::new().height(Length::Fill), expand_btn]
-        .height(Length::Fixed(COLLAPSED_BOTTOM_H * scale + fader_gap));
+        .height(bottom_height);
     let rows = column![top, meter, bottom]
         .spacing(theme::SPACE_HAIRLINE)
         .width(Length::Fill)
@@ -696,11 +752,16 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     );
 
     let mute_btn = hint(
-        button(centered_label("M", theme::TEXT_SM * scale))
+        button(switch_label("M", theme::TEXT_SM * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::joined_toggle_button(p.mute, p.mute_armed, theme::MUTE_COLOR, true))
+            .style(theme::strip_switch(
+                p.mute,
+                p.mute_armed,
+                theme::MUTE_COLOR,
+                iced::border::left(theme::RADIUS_SM),
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
         if p.mute_armed {
             "Mute (held by M)"
@@ -710,11 +771,16 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_btn = hint(
-        button(centered_label("S", theme::TEXT_SM * scale))
+        button(switch_label("S", theme::TEXT_SM * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::joined_toggle_button(p.solo, p.solo_armed, theme::SOLO_COLOR, false))
+            .style(theme::strip_switch(
+                p.solo,
+                p.solo_armed,
+                theme::STRIP_SOLO,
+                iced::border::right(theme::RADIUS_SM),
+            ))
             .on_press(Message::Solo(cid, !p.solo)),
         if p.solo_armed {
             "Solo (held by S)"
@@ -735,19 +801,23 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     } else {
         row![mute_btn, solo_btn]
     }
-    .spacing(theme::SPACE_HAIRLINE)
     .width(Length::Fill);
     if p.has_cue {
         ms_row = ms_row.push(hint(
             // Spelled out, as TotalMix labels it: "C" alone read as a
             // channel letter.
-            button(centered_label("CUE", theme::TEXT_SM * scale))
+            button(switch_label("CUE", theme::TEXT_SM * scale))
                 // No side padding: the label is centered already, and the
                 // default padding left "CUE" no room in half a strip.
                 .padding(0)
                 .width(Length::Fill)
                 .height(btn_h)
-                .style(theme::joined_toggle_button(p.cue, false, theme::ACCENT, false))
+                .style(theme::strip_switch(
+                    p.cue,
+                    false,
+                    theme::ACCENT,
+                    iced::border::right(theme::RADIUS_SM),
+                ))
                 .on_press(Message::CueChanged(cid, !p.cue)),
             "Cue: hear this output alone",
             scale,
@@ -854,7 +924,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     rows = rows.push(
         row![
             iced::widget::Space::new().width(Length::Fill),
-            hint(knob(pan_knob), pan_hint, scale),
+            hint(pan(pan_knob), pan_hint, scale),
             container(gain_badge)
                 .width(Length::Fill)
                 .center_x(Length::Fill),
@@ -874,7 +944,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         let color = if label == "OVR" {
             theme::MRED
         } else {
-            theme::TEXT_PRIMARY
+            theme::FADER
         };
         text(label.to_string())
             .size(theme::TEXT_XS * scale)
@@ -910,6 +980,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let fader_h = FADER_H * scale + p.fader_extra - fader_gap;
     let fader_widget = fader(Fader {
         value: p.vol,
+        selected: p.selected,
         range: p.drag_range.unwrap_or((0.0, 2.0)),
         default_value: default_vol,
         meter: p.meter,
@@ -1008,87 +1079,58 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
         ));
     }
-    // Trim ("T") sits above the gear icon — every hardware input has one
-    // (confirmed via the reference: ADAT/AS strips show "T" same as the
-    // analog ones, unlike Gain which only exists on Mic/Instrument), but
-    // not Playback or Output. TotalMix *does* show a "T" on Software
-    // Playback strips too, but per the user's own call once told
-    // `RmeDevice::set_trim` only maps to real hardware input sources
-    // (`tuxmix_usb::usb.rs::input_source`, not playback indices): ship
-    // the real, working control on Hardware Inputs, skip it on Playback
-    // rather than either faking one there or blocking on new protocol
-    // work.
-    if p.has_trim && p.protocol_features {
-        let trim_open = p.open_flyout == Some(FlyoutKind::Trim);
-        let trim_on = p.trim != 0.0;
-        icon_col = icon_col.push(hint(
-            button(centered_label("T", theme::TEXT_XS * scale))
+    let control = |content: Element<'a, Message>, active, message, label: &'static str| {
+        hint(
+            button(content)
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
-                // Lights up whenever trim is off unity too, not just
-                // while its flyout is open — same "shows live state at a
-                // glance" idea as the EQ trigger's own `eq_open ||
-                // eq_enabled`.
-                .style(move |t, st| if trim_open {
-                    theme::panel_tab_button(t, st)
-                } else {
-                    theme::strip_toggle_button(trim_on, theme::ACCENT)(t, st)
-                })
-                .on_press(Message::ToggleFlyout(cid, FlyoutKind::Trim)),
-            if trim_open { "Hide trim" } else { "Show trim" },
+                .style(theme::strip_control(active))
+                .on_press(message),
+            label,
             scale,
+        )
+    };
+    let icon = |symbol| Canvas::new(symbol).width(Length::Fill).height(Length::Fill).into();
+    if p.has_trim && p.protocol_features {
+        let open = p.open_flyout == Some(FlyoutKind::Trim);
+        icon_col = icon_col.push(control(
+            centered_label("T", theme::TEXT_XS * scale),
+            (open || p.trim != 0.0).then_some(theme::FX_AMBER),
+            Message::ToggleFlyout(cid, FlyoutKind::Trim),
+            if open { "Hide trim" } else { "Show trim" },
         ));
     }
     if p.has_phase && p.protocol_features {
-        icon_col = icon_col.push(hint(
-            button(centered_label("Ø", theme::TEXT_XS * scale))
-                .padding(0)
-                .width(SIDE_BTN_W * scale)
-                .height(SIDE_BTN_H * scale)
-                .style(theme::flat_icon_button(p.phase, theme::ACCENT))
-                .on_press(Message::PhaseChanged(cid, !p.phase)),
+        icon_col = icon_col.push(control(
+            icon(StripIcon::Phase { inverted: p.phase }),
+            p.phase.then_some(theme::ROLE_PLAYBACK),
+            Message::PhaseChanged(cid, !p.phase),
             "Phase invert",
-            scale,
         ));
     }
-    // No "SP" button here any more: a playback pair's stereo split IS its
-    // link state (`RmeDevice::playback_linked` is `!split`), so it was the
-    // STEREO switch of the settings flyout a second time, lit under
-    // another name.
     if has_settings {
-        let settings_open = p.open_flyout == Some(FlyoutKind::Settings);
-        icon_col = icon_col.push(hint(
-            button(centered_label("⚙", theme::TEXT_XS * scale))
-                .padding(0)
-                .width(SIDE_BTN_W * scale)
-                .height(SIDE_BTN_H * scale)
-                .style(move |t, st| if settings_open {
-                    theme::panel_tab_button(t, st)
-                } else {
-                    theme::flat_icon_button(false, theme::ACCENT)(t, st)
-                })
-                .on_press(Message::ToggleFlyout(cid, FlyoutKind::Settings)),
-            if settings_open { "Hide settings" } else { "Settings" },
-            scale,
+        let open = p.open_flyout == Some(FlyoutKind::Settings);
+        icon_col = icon_col.push(control(
+            icon(StripIcon::Gear { open }),
+            open.then_some(theme::TEXT_PRIMARY),
+            Message::ToggleFlyout(cid, FlyoutKind::Settings),
+            if open { "Hide settings" } else { "Settings" },
         ));
     }
     if p.has_eq && p.protocol_features {
-        let eq_open = p.open_flyout == Some(FlyoutKind::Eq);
-        let eq_enabled = p.eq_enabled;
-        icon_col = icon_col.push(hint(
-            button(centered_label("EQ", theme::TEXT_XS * scale))
-                .padding(0)
-                .width(SIDE_BTN_W * scale)
-                .height(SIDE_BTN_H * scale)
-                .style(move |t, st| if eq_open {
-                    theme::panel_tab_button(t, st)
-                } else {
-                    theme::flat_icon_button(eq_enabled, theme::ACCENT)(t, st)
-                })
-                .on_press(Message::ToggleFlyout(cid, FlyoutKind::Eq)),
-            if eq_open { "Hide EQ" } else { "EQ" },
-            scale,
+        let open = p.open_flyout == Some(FlyoutKind::Eq);
+        // Opening the editor alone must not suggest the EQ is processing.
+        let color = if p.eq_enabled {
+            Some(theme::MGREEN)
+        } else {
+            open.then_some(theme::TEXT_PRIMARY)
+        };
+        icon_col = icon_col.push(control(
+            centered_label("EQ", 9.0 * scale),
+            color,
+            Message::ToggleFlyout(cid, FlyoutKind::Eq),
+            if open { "Hide EQ" } else { "EQ" },
         ));
     }
     rows = rows.push(
@@ -1105,8 +1147,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .on_input(Message::EditChanged)
             .on_submit(Message::EditCommit)
             .style(theme::text_input)
-            .size(theme::TEXT_SM * scale)
-            .width(Length::Fixed(64.0 * scale))
+            .size(theme::TEXT_XS * scale)
+            .padding(theme::SPACE_TIGHT * scale)
+            .width(Length::Fill)
             .into()
     } else {
         let initial = if p.vol > 0.0 {
@@ -1117,152 +1160,97 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         mouse_area(
             text(db_text(p.vol))
                 .color(theme::TEXT_PRIMARY)
-                .size(theme::TEXT_SM * scale)
+                .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )
         .on_double_click(Message::EditStart(cid, initial))
         .into()
     };
-    // Collapse trigger — a small pill next to the dB readout, TotalMix-
-    // style (confirmed via the reference: "0.0" then a "-" pill on the
-    // same row, at the bottom of the strip, not up near the fader/gear
-    // column). Moved out of `icon_col` at the user's request; plain "-"
-    // rather than the em dash it briefly was — now that it's sitting in
-    // the exact spot and shape the reference uses, matching that glyph
-    // too seemed like the better default over inventing a new one.
-    //
-    // Plain `text(...)` here, not `centered_label` — `centered_label`
-    // wraps its text in a `container(...).center(Length::Fill)`, which
-    // needs a *bounded* parent to fill. Every other `centered_label`
-    // button in this file pins that down with an explicit `.width()`/
-    // `.height()` on the button; this one doesn't (it's meant to size to
-    // its own content, pill-style, like the route/LOOP buttons below).
-    // Skipping that pin left a `Length::Fill` with nothing to fill,
-    // which didn't just mis-size this one button — it broke layout for
-    // the *entire* strip list (every strip rendered as a blank card,
-    // confirmed live and bisected line-by-line before landing on this).
-    //
-    // `.width(ICON_BTN_W * scale)` added back on below (unlike the
-    // "skip it" lesson above, this one's deliberate) so this button has
-    // a known, fixed footprint — needed to build a *symmetric* row: a
-    // same-width blank spacer on the left, this button on the right,
-    // with `db_display` centered in what's left between them. That
-    // symmetry is what makes `db_display` land exactly under the
-    // fader's own center rather than the meter's — see the row below.
-    //
-    // 2026-10-20: same box, glyph and style as the icon column above it
-    // (`toggle_button` at `ICON_BTN_W` x `ICON_BTN_H`, a true minus sign
-    // centered in it) instead of a `plain_button` of its own height, so
-    // the strip's small controls are one family.
-    let collapse_btn = hint(
-        button(centered_label("−", theme::TEXT_MICRO * scale))
-            .padding(0)
-            .width(ICON_BTN_W * scale)
-            .height(ICON_BTN_H * scale)
-            .style(theme::toggle_button(false, theme::ACCENT))
-            .on_press(Message::ToggleCollapse(cid)),
-        "Collapse",
-        scale,
-    );
-    // Centered on the fader, not the meter — the fader's own row above
-    // is centered on the *full* row width (`Fader::reserved_right`
-    // accounts for `icon_col` so the track lands at exactly
-    // `content_width / 2`), so centering `db_display` in a container
-    // spanning that same full width lines the two up automatically.
-    // A plain `row![db_display, Space::Fill, collapse_btn]` (the
-    // previous shape) instead centered it in the *meter's* half of the
-    // row — TotalMix-accurate positionally (matches the reference), but
-    // not what the user asked for this time, which was explicitly
-    // "under the fader." The left spacer matches `collapse_btn`'s own
-    // fixed width exactly so the centered container's *available* width
-    // stays symmetric around the row's true center, rather than losing
-    // width asymmetrically to a right-hand sibling the way the fader
-    // row itself used to (see `Fader::layout_x`'s doc comment).
-    // Without collapsing, a spacer of the button's width keeps the
-    // readout centered the same way.
-    let collapse_slot: Element<'_, Message> = if p.can_collapse {
-        collapse_btn
+    // Keep the gain centered on the rail, including on strips without a
+    // collapse button. Only the body needs the card's horizontal padding.
+    let body = container(rows.width(Length::Fill).align_x(iced::Alignment::Center))
+        .padding(iced::Padding {
+            top: theme::SPACE_SM * scale,
+            left: theme::SPACE_MD * scale - CARD_INSET,
+            right: theme::SPACE_MD * scale - CARD_INSET,
+            bottom: 0.0,
+        });
+    let edge_width = 20.0 * scale;
+    let edge_height = GAIN_ROW_H * scale;
+    let spacer = || iced::widget::Space::new().width(edge_width);
+    let collapse: Element<'_, Message> = if p.can_collapse && !p.editing {
+        hint(
+            button(centered_label("−", theme::TEXT_SM * scale))
+                .padding(0)
+                .width(edge_width)
+                .height(edge_height)
+                .style(theme::strip_edge(false, iced::border::left(edge_height / 2.0)))
+                .on_press(Message::ToggleCollapse(cid)),
+            "Collapse",
+            scale,
+        )
     } else {
-        iced::widget::Space::new()
-            .width(Length::Fixed(ICON_BTN_W * scale))
-            .into()
+        spacer().into()
     };
-    rows = rows.push(
-        row![
-            iced::widget::Space::new().width(Length::Fixed(ICON_BTN_W * scale)),
-            container(db_display).width(Length::Fill).center_x(Length::Fill),
-            collapse_slot,
-        ]
-        .spacing(theme::SPACE_TIGHT)
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    );
+    let gain = row![spacer(), container(db_display).center_x(Length::Fill), collapse]
+        .height(edge_height)
+        .align_y(iced::Alignment::Center);
 
-    // TotalMix-style per-strip route: a compact trigger, centered on the
-    // strip, opening `app.rs::route_popover` — a flyout that slides out
-    // over the strip to the right rather than a plain dropdown (see the
-    // route-panel plan). Drives the same `state.sel_out` the top bar's own
-    // Submix picker does — a shortcut for it, not an independent
-    // per-channel destination (TuxMix's model has exactly one "current
-    // bus" concept, not TotalMix's separate "free" per-channel routing
-    // mode). Centering it (rather than right-aligning) is purely visual —
-    // the flyout itself still opens from the strip's right edge, unrelated
-    // to where this trigger sits within the strip.
-    if !matches!(cid, ChannelId::Output(_)) {
-        rows = rows.push(
-            container(hint(
-                button(
-                    row![
-                        text(p.out_label)
-                            .size(theme::TEXT_XS * scale)
-                            .wrapping(advanced_text::Wrapping::None),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text("\u{25BE}").size(theme::TEXT_XS * scale),
-                    ]
-                    .spacing(theme::SPACE_TIGHT),
-                )
-                .width(Length::Fill)
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .style(theme::chip_button(p.open_flyout == Some(FlyoutKind::Route)))
-                .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route)),
-                "Change output bus",
-                scale,
-            ))
-            .padding(iced::Padding {
-                top: theme::SPACE_MD * scale,
-                ..iced::Padding::ZERO
-            })
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        );
-    } else if let Some(i) = loopback_target(cid, p.protocol_features) {
-        // Outputs have no route trigger (a single master, not a
-        // per-submix crosspoint) — the same row slot shows the loopback
-        // toggle instead (`OutputChannel::loopback`, bReq 0x15: feeds the
-        // input signal back into this output's own playback path). The
-        // STEREO link/split toggle lives in the Settings flyout now
-        // (`app.rs::settings_popover`), same as every other channel kind.
-        rows = rows.push(
-            container(hint(
-                button(
-                    text("loop")
-                        .size(theme::TEXT_XS * scale)
-                        .wrapping(advanced_text::Wrapping::None),
-                )
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                    .style(theme::toggle_button(p.loopback, theme::ACCENT))
-                    .on_press(Message::LoopbackChanged(i, !p.loopback)),
-                "Loopback",
-                scale,
-            ))
-            .padding(iced::Padding {
-                top: theme::SPACE_MD * scale,
-                ..iced::Padding::ZERO
-            })
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        );
+    let joined = joined_panel(p.open_flyout);
+    let mut corners = iced::border::bottom(theme::RADIUS_MD - 1.0);
+    if joined {
+        corners = corners.bottom_right(0.0);
     }
+    let footer: Element<'_, Message> = if !matches!(cid, ChannelId::Output(_)) {
+        let arrow_width = 12.0 * scale;
+        let label = text(p.out_label)
+            .size(theme::TEXT_XS * scale)
+            .wrapping(advanced_text::Wrapping::None)
+            .width(Length::Fill)
+            .align_x(alignment::Horizontal::Center);
+        hint(
+            button(
+                row![
+                    iced::widget::Space::new().width(arrow_width),
+                    label,
+                    Canvas::new(StripIcon::Chevron)
+                        .width(arrow_width)
+                        .height(SIDE_BTN_H * scale),
+                ]
+                .align_y(iced::Alignment::Center)
+                .height(Length::Fill),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::strip_edge(p.open_flyout == Some(FlyoutKind::Route), corners))
+            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route)),
+            "Change output bus",
+            scale,
+        )
+    } else if let Some(i) = loopback_target(cid, p.protocol_features) {
+        hint(
+            button(text("loop").size(theme::TEXT_XS * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+                .style(theme::toggle_button(p.loopback, theme::ACCENT))
+                .on_press(Message::LoopbackChanged(i, !p.loopback)),
+            "Loopback",
+            scale,
+        )
+    } else {
+        iced::widget::Space::new().into()
+    };
+    let footer = container(footer)
+        .center_x(Length::Fill)
+        .center_y(FOOTER_H * scale);
+    let content = column![
+        body,
+        gain,
+        iced::widget::Space::new().height(theme::SPACE_MD * scale),
+        footer,
+    ]
+    .spacing(theme::SPACE_HAIRLINE)
+    .width(Length::Fill);
 
     // Double-click anywhere on the card that isn't already claimed by a
     // specific control (the fader/pan canvases capture their own
@@ -1273,23 +1261,16 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // (see `Message::StripClicked`) — mute/solo/collapse on any selected
     // strip then apply to the whole selection at once.
     let card = mouse_area(
-        container(
-            rows.width(Length::Fill)
-                .align_x(iced::Alignment::Center),
-        )
-        .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
-        // Bottom padding wider than the top three sides — the route
-        // trigger (the card's last row) otherwise sat almost flush against
-        // the card's own bottom edge, reading as cramped next to the dB
-        // readout right above it.
-        .padding(iced::Padding {
-            top: theme::SPACE_SM * scale,
-            right: theme::SPACE_MD * scale,
-            bottom: theme::SPACE_XL * scale,
-            left: theme::SPACE_MD * scale,
-        })
-        .width(Length::Fixed(w * scale))
-        .clip(true),
+        container(content)
+            .style(theme::strip_panel(p.selected, p.hovered, joined, p.tag_color))
+            .padding(iced::Padding {
+                bottom: CARD_INSET,
+                left: CARD_INSET,
+                right: CARD_INSET,
+                top: 0.0,
+            })
+            .width(Length::Fixed(w * scale))
+            .clip(true),
     )
     .on_press(Message::StripClicked(cid))
     .on_enter(Message::StripHovered(Some(cid)))

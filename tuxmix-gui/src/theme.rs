@@ -13,7 +13,7 @@ use iced::{Background, Border, Color, Shadow};
 // (lit toggles, the selected strip, the active view, the section ticks).
 // Hue is information, never decoration, and each hue keeps the meaning
 // TotalMix FX gives it, so a TotalMix user scans the mixer the same way:
-// cyan = mute, amber = solo and attention (simulated, the meter's -12 dB
+// cyan = mute, amber = solo and attention (simulated, the meter's -6 dB
 // zone), green = signal, red = clip, red/green/blue = EQ bands 1/2/3.
 // TotalMix's orange for the effects is left out too: the FX controls sit
 // in their own places, so the color added nothing but a second accent.
@@ -87,17 +87,8 @@ pub const TAG_LOOP: Color = YSIM;
 // FX fader fills its rail (in the cap's silver); the strip fader's
 // position is its cap.
 
-/// Opacity of the wash between a fader's floor and its cap.
-pub const VALUE_FILL_ALPHA: f32 = 0.6;
-/// The wash a fader draws in `color` up to its cap.
-pub const fn value_fill(color: Color) -> Color {
-    Color {
-        a: VALUE_FILL_ALPHA,
-        ..color
-    }
-}
-/// A fader cap while it is being dragged: one step brighter than `FADER`.
-pub const FADER_DRAG: Color = Color::from_rgb8(0xf0, 0xf1, 0xf4);
+/// FX level marker above the off position.
+pub const FX_AMBER: Color = Color::from_rgb8(0xff, 0xad, 0x38);
 /// The grip lines on a fader cap: the lit centre line, the shaded others.
 pub const CAP_RIDGE_HI: Color = Color::from_rgba8(0xff, 0xff, 0xff, 0.65);
 pub const CAP_RIDGE_LO: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.25);
@@ -109,8 +100,8 @@ pub const METER_WELL: Color = Color::from_rgb8(0x08, 0x08, 0x0a);
 pub const METER_NA: Color = Color::from_rgb8(0x3a, 0x3a, 0x3e);
 /// The signal LED while it is off: `MGREEN` far down in the well.
 pub const SIGNAL_OFF: Color = Color::from_rgb8(0x12, 0x2e, 0x22);
-/// The clip LED while it is off: `MRED` far down in the well.
-pub const CLIP_OFF: Color = Color::from_rgb8(0x3a, 0x16, 0x16);
+/// Neutral until the channel clips.
+pub const CLIP_OFF: Color = ACCENT_DIM;
 
 // ── Type scale ───────────────────────────────────────────────────
 // Every text element in the app maps to one of these six tiers rather
@@ -458,49 +449,34 @@ pub fn toggle_button(
     armed_toggle_button(active, false, active_color)
 }
 
-/// `toggle_button` as one half of a joined pair (the M|S pill): the outer
-/// corners keep the radius, the inner ones are square. `left` picks the side.
-pub fn joined_toggle_button(
-    active: bool,
-    armed: bool,
-    active_color: Color,
-    left: bool,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    let inner = armed_toggle_button(active, armed, active_color);
-    move |theme, status| {
-        let mut style = inner(theme, status);
-        let r = RADIUS_SM;
-        style.border.radius = if left {
-            iced::border::Radius::new(0.0).left(r)
-        } else {
-            iced::border::Radius::new(0.0).right(r)
-        };
-        if !active && !armed {
-            style.text_color = strip_label(status);
-        }
-        style
-    }
-}
+/// The strip's orange Solo contrasts with the cyan Mute.
+pub const STRIP_SOLO: Color = Color::from_rgb8(0xff, 0x98, 0x57);
 
-/// `joined_toggle_button` stacked instead of side by side: the M over S
-/// pair of a collapsed strip. `top` picks the half.
-pub fn stacked_toggle_button(
+/// Horizontal and stacked M/S pairs share one outline treatment. Preserve
+/// the dimmer armed state when the sidebar master suppresses a channel.
+pub fn strip_switch(
     active: bool,
     armed: bool,
-    active_color: Color,
-    top: bool,
+    accent: Color,
+    corners: iced::border::Radius,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    let inner = armed_toggle_button(active, armed, active_color);
+    let toggle = armed_toggle_button(active, armed, accent);
     move |theme, status| {
-        let mut style = inner(theme, status);
-        let r = RADIUS_SM;
-        style.border.radius = if top {
-            iced::border::Radius::new(0.0).top(r)
-        } else {
-            iced::border::Radius::new(0.0).bottom(r)
-        };
+        let mut style = toggle(theme, status);
+        style.border.radius = corners;
         if !active && !armed {
-            style.text_color = strip_label(status);
+            let fill = match status {
+                button::Status::Hovered => ACCENT_DIM,
+                button::Status::Pressed => BG_DEEP,
+                _ => SURFACE_HI,
+            };
+            style.background = Some(Background::Color(fill));
+            style.border.color = BG_DEEP;
+            style.text_color = if status == button::Status::Hovered {
+                TEXT_PRIMARY
+            } else {
+                Color::from_rgb8(0x9b, 0xb5, 0xc2)
+            };
         }
         style
     }
@@ -532,27 +508,23 @@ pub fn strip_toggle_button(
     }
 }
 
-/// A strip's gear/EQ/Ø icon: bare glyph at rest, as TotalMix draws them,
-/// the usual lit toggle while on, a faint plate under the cursor.
-pub fn flat_icon_button(
-    active: bool,
-    active_color: Color,
+/// The four strip controls share a flat idle state and a graphite hover.
+pub fn strip_control(
+    active: Option<Color>,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    let lit = toggle_button(active, active_color);
-    move |theme, status| {
-        if active {
-            return lit(theme, status);
-        }
+    move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = match status {
+            button::Status::Pressed => Some(BG_DEEP),
+            button::Status::Hovered => Some(ACCENT_DIM),
+            _ => active.map(|_| SURFACE_HI),
+        };
         button::Style {
-            background: hovered.then_some(Background::Color(SURFACE_HI)),
-            text_color: strip_label(status),
-            border: Border {
-                radius: RADIUS_SM.into(),
-                ..Border::default()
-            },
-            shadow: Shadow::default(),
+            background: background.map(Background::Color),
+            text_color: active.unwrap_or(if hovered { TEXT_PRIMARY } else { FADER }),
+            border: iced::border::rounded(RADIUS_SM),
             snap: false,
+            ..button::Style::default()
         }
     }
 }
@@ -819,6 +791,19 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
     }
 }
 
+/// Edge controls on the strip share a flat fill with the card's outline.
+pub fn strip_edge(open: bool, radius: iced::border::Radius) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let active = open || matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if active { ACCENT_DIM } else { BG_DEEP })),
+            text_color: if active { TEXT_PRIMARY } else { FADER },
+            border: Border { radius, ..Border::default() },
+            ..button::Style::default()
+        }
+    }
+}
+
 /// A flat, textual button: no box at rest, brightening to `SURFACE_HI`
 /// under the cursor.
 ///
@@ -1029,28 +1014,6 @@ pub fn flyout_panel(_theme: &iced::Theme) -> container::Style {
             radius: iced::border::Radius::new(0.0).right(RADIUS_MD),
         },
         text_color: Some(TEXT_PRIMARY),
-        shadow: Shadow::default(),
-        snap: false,
-    }
-}
-
-/// The strip button (gear, EQ, T) whose panel is open: a tab in the
-/// panel's own color, so the button and the panel beside it read as one
-/// piece, as in TotalMix.
-pub fn panel_tab_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
-    let pressed = matches!(status, button::Status::Pressed);
-    button::Style {
-        background: Some(Background::Color(if pressed {
-            blend(FLYOUT_BG, Color::BLACK, PRESS_DARKEN)
-        } else {
-            FLYOUT_BG
-        })),
-        text_color: TEXT_PRIMARY,
-        border: Border {
-            color: BORDER,
-            width: 1.0,
-            radius: RADIUS_SM.into(),
-        },
         shadow: Shadow::default(),
         snap: false,
     }

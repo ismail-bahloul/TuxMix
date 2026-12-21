@@ -48,7 +48,7 @@ const DRAG_PX: f32 = 150.0;
 const START_DEG: f32 = 135.0;
 const SWEEP_DEG: f32 = 270.0;
 
-pub struct Knob<Message> {
+pub struct Knob<Message, const PAN: bool = false> {
     pub value: f32,
     pub range: (f32, f32),
     /// Printed centered inside the knob face — the reference design has no
@@ -119,7 +119,7 @@ pub struct State {
     display: Option<MeterFrame>,
 }
 
-impl<Message> Knob<Message> {
+impl<Message, const PAN: bool> Knob<Message, PAN> {
     fn value_to_t(&self, value: f32) -> f32 {
         let (lo, hi) = self.range;
         if hi <= lo {
@@ -149,7 +149,7 @@ fn angle_of(t: f32) -> Radians {
     Radians((START_DEG + t.clamp(0.0, 1.0) * SWEEP_DEG).to_radians())
 }
 
-impl<Message> canvas::Program<Message> for Knob<Message> {
+impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
     type State = State;
 
     fn update(
@@ -252,6 +252,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     *display = MeterFrame {
                         prev: display.at(*now),
                         value: self.value,
+                        peak: self.value,
                         since: *now,
                     };
                 }
@@ -271,8 +272,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let highlighted = PAN && self.interactive && (state.dragging || cursor.is_over(bounds));
         let display_value = if state.dragging {
             self.value
         } else {
@@ -287,6 +289,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             display_value.to_bits().hash(&mut h);
             self.label.hash(&mut h);
+            (PAN, highlighted).hash(&mut h);
             self.scale.to_bits().hash(&mut h);
             (state.dragging, self.interactive, self.arc_from_center).hash(&mut h);
             self.tint
@@ -300,49 +303,42 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
         }
         let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
             let center = frame.center();
-            let radius = (DIAMETER / 2.0) * self.scale;
+            let radius = DIAMETER / 2.0 * self.scale;
             let border_w = BORDER_WIDTH * self.scale;
 
-                let t = self.value_to_t(display_value);
+            let t = self.value_to_t(display_value);
             // Dims everything but the face (which is already dark enough not
             // to need it) when `!interactive` — a faded knob reads as "not
             // applicable here" at a glance, without a second visual language
             // to design for.
             let dim = if self.interactive { 1.0 } else { 0.4 };
 
-            // Face — flat filled disc, near-black like the reference's knob
-            // plastic. Used to flip to near-white while dragging (mirroring
-            // the fader cap's own drag-lit look), but on a knob that's small
-            // enough for the label text to fill most of the face, a full
-            // light/dark flip blew the label away entirely — user report:
-            // "ça s'allume en blanc, ça fait qu'on voit plus rien." A subtle
-            // lighten instead keeps the face dark enough that the label/tick/
-            // arc below don't need their own dragging-only color flip to stay
-            // readable — one visual state to reason about, not two.
-            const DRAG_LIGHTEN: f32 = 0.18;
-            let face_color = if state.dragging {
-                theme::blend(theme::SURFACE, Color::WHITE, DRAG_LIGHTEN)
+            let disc = Path::circle(center, radius.max(1.0));
+            let (face, rim) = if PAN {
+                if highlighted {
+                    (theme::SURFACE, theme::TEXT_SEC)
+                } else {
+                    (theme::BG_DEEP, theme::BORDER)
+                }
             } else {
-                theme::SURFACE
+                let face = if state.dragging {
+                    theme::blend(theme::SURFACE, Color::WHITE, 0.18)
+                } else {
+                    theme::SURFACE
+                };
+                (face, self.tint.unwrap_or(theme::BORDER))
             };
-            frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
-            let rim = match self.tint {
-                Some(c) => Color { a: c.a * dim, ..c },
-                None => Color { a: dim, ..theme::BORDER },
-            };
+            frame.fill(&disc, face);
             frame.stroke(
-                &Path::circle(center, radius.max(1.0)),
-                Stroke::default().with_color(rim).with_width(border_w),
+                &disc,
+                Stroke::default()
+                    .with_color(Color { a: rim.a * dim, ..rim })
+                    .with_width(if PAN { self.scale } else { border_w }),
             );
 
-            // The sweep as a ring around the disc: a track for the whole
-            // 270 degrees, so the knob reads against the card even when its
-            // face is as dark as the card (a bare dark disc vanished), and
-            // the value on top of it, from the centre for a knob with a
-            // centred default (pan, gain, width) and from the start for the
-            // rest (frequency, Q), as TotalMix draws them.
-            let ring_r = radius + 3.0 * self.scale;
-            let ring_w = 2.2 * self.scale;
+            // Pan has an inset sweep. The other knobs use an outer ring.
+            let ring_r = radius + if PAN { -4.0 } else { 3.0 } * self.scale;
+            let ring_w = if PAN { 3.5 } else { 2.2 } * self.scale;
             let arc = |from: f32, to: f32| {
                 Path::new(|b| {
                     b.arc(canvas::path::Arc {
@@ -353,7 +349,11 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     })
                 })
             };
-            let track = theme::blend(theme::BORDER, theme::TEXT_SEC, 0.25);
+            let track = if PAN {
+                theme::SURFACE_HI
+            } else {
+                theme::blend(theme::BORDER, theme::TEXT_SEC, 0.25)
+            };
             frame.stroke(
                 &arc(angle_of(0.0).0, angle_of(1.0).0),
                 Stroke::default()
@@ -368,33 +368,43 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     frame.stroke(
                         &arc(angle_of(lo).0, angle_of(hi).0),
                         Stroke::default()
-                            // One color for every untinted knob, whichever
-                            // end the arc starts from: the fader silver,
-                            // quieter than the white of a lit button.
-                            .with_color(self.tint.unwrap_or(theme::FADER))
+                            .with_color(if PAN && t < 0.5 {
+                                theme::YSIM
+                            } else if PAN {
+                                theme::STRIP_SOLO
+                            } else {
+                                self.tint.unwrap_or(theme::FADER)
+                            })
                             .with_width(ring_w)
-                            .with_line_cap(canvas::LineCap::Round),
+                            .with_line_cap(if PAN {
+                                canvas::LineCap::Butt
+                            } else {
+                                canvas::LineCap::Round
+                            }),
                     );
                 }
             }
 
-            // A tick at the current angle, on the rim of the face, so the
-            // position still reads when the value is at the centre or the
-            // start and the ring above has nothing to show.
-            let angle = angle_of(t).0;
-            let (pc, ps) = (angle.cos(), angle.sin());
-            frame.stroke(
-                &Path::line(
-                    iced::Point::new(center.x + pc * radius * 0.62, center.y + ps * radius * 0.62),
-                    iced::Point::new(center.x + pc * (radius - border_w), center.y + ps * (radius - border_w)),
-                ),
-                Stroke::default()
-                    .with_color(match self.tint {
-                        Some(c) => Color { a: c.a * dim, ..c },
-                        None => Color { a: dim, ..theme::TEXT_SEC },
-                    })
-                    .with_width(1.5 * self.scale),
-            );
+            if PAN {
+                // A fixed break at noon marks the origin of both pan directions.
+                frame.fill_rectangle(
+                    iced::Point::new(center.x - self.scale, center.y - ring_r - ring_w / 2.0),
+                    iced::Size::new(2.0 * self.scale, ring_w),
+                    face,
+                );
+            } else {
+                let angle = angle_of(t).0;
+                let radial = |r: f32| {
+                    iced::Point::new(center.x + angle.cos() * r, center.y + angle.sin() * r)
+                };
+                let tick = self.tint.unwrap_or(theme::TEXT_SEC);
+                frame.stroke(
+                    &Path::line(radial(radius * 0.62), radial(radius - border_w)),
+                    Stroke::default()
+                        .with_color(Color { a: tick.a * dim, ..tick })
+                        .with_width(1.5 * self.scale),
+                );
+            }
 
             // Value label, centered in the face — the knob doubles as its own
             // readout instead of a separate text element below it. A label
@@ -410,13 +420,18 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             } else {
                 center.y
             };
+            let label_size = if PAN && value_text.len() > 3 {
+                9.0
+            } else {
+                theme::TEXT_XS
+            };
             frame.fill_text(canvas::Text {
                 content: value_text.to_string(),
                 position: iced::Point::new(center.x, value_y),
                 color: Color { a: dim, ..theme::TEXT_PRIMARY },
                 // A tier above the ruler's micro text: at 8 px the value
                 // was the hardest thing on a strip to read.
-                size: (theme::TEXT_XS * self.scale).into(),
+                size: (label_size * self.scale).into(),
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 ..canvas::Text::default()
@@ -462,6 +477,16 @@ pub fn knob<'a, Message: 'a>(knob: Knob<Message>) -> Element<'a, Message>
 where
     Message: Clone,
 {
+    knob_canvas(knob)
+}
+
+pub fn pan<'a, Message: Clone + 'a>(knob: Knob<Message, true>) -> Element<'a, Message> {
+    knob_canvas(knob)
+}
+
+fn knob_canvas<'a, Message: Clone + 'a, const PAN: bool>(
+    knob: Knob<Message, PAN>,
+) -> Element<'a, Message> {
     let size = BOX_SIZE * knob.scale;
     Canvas::new(knob)
         .width(Length::Fixed(size))

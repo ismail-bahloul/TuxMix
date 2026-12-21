@@ -12,15 +12,13 @@
 //! (`fx_slider_to`).
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
-use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme;
 
 const DB_MIN: f32 = -65.0;
-/// The strip fader's cap (`fader::draw_cap`), scaled down to this thinner
-/// rail: same shape, same ridges.
-const CAP_W: f32 = 14.0;
-const CAP_H: f32 = 11.0;
+const CAP_W: f32 = 12.0;
+const CAP_H: f32 = 18.0;
 
 struct FxSlider<Message> {
     db: f32,
@@ -102,7 +100,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
 
     fn draw(
         &self,
-        state: &State,
+        _state: &State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -112,7 +110,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
         let s = self.scale;
         let cap_h = CAP_H * s;
         let cap_w = CAP_W * s;
-        let rail_w = super::fader::RAIL_W * s;
+        let rail_w = 4.0 * s;
         let x = bounds.width / 2.0;
         let t = ((self.db - DB_MIN) / (self.top - DB_MIN)).clamp(0.0, 1.0);
         let cap_y = (1.0 - t) * (bounds.height - cap_h);
@@ -127,28 +125,53 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
         frame.fill(&rail, theme::BG_DEEP);
         frame.stroke(
             &rail,
-            Stroke::default().with_width(1.0).with_color(theme::BORDER),
+            Stroke::default().with_width(s).with_color(theme::BORDER),
         );
         if t > 0.0 {
             let top = cap_y + cap_h / 2.0;
             let fill = Path::new(|b| {
                 b.rounded_rectangle(
-                    Point::new(x - rail_w / 2.0, top),
-                    Size::new(rail_w, (bounds.height - cap_h / 2.0 - top).max(0.0)),
+                    Point::new(x - s, top),
+                    Size::new(2.0 * s, (bounds.height - cap_h / 2.0 - top).max(0.0)),
                     (rail_w / 2.0).into(),
                 )
             });
-            frame.fill(&fill, theme::value_fill(theme::FADER));
+            frame.fill(&fill, Color::from_rgb8(0xd0, 0x85, 0x48));
         }
 
-        super::fader::draw_cap(
-            &mut frame,
-            x,
-            cap_y + cap_h / 2.0,
-            Size::new(cap_w, cap_h),
-            3.0 * s,
-            state.grab.is_some(),
-            s,
+        // A translucent grip lets the level rail show through below the index.
+        let left = x - cap_w / 2.0;
+        let cap = Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new(left + s, cap_y + s),
+                Size::new(cap_w - 2.0 * s, cap_h - 2.0 * s),
+                (2.5 * s).into(),
+            )
+        });
+        frame.fill(&cap, Color::from_rgba8(0x24, 0x2d, 0x33, 0.72));
+        frame.stroke(&cap, Stroke::default().with_color(theme::METER_WELL).with_width(2.5 * s));
+        frame.stroke(
+            &cap,
+            Stroke::default()
+                .with_color(Color::from_rgb8(0x85, 0x9d, 0xaa))
+                .with_width(s),
+        );
+
+        let center = cap_y + cap_h / 2.0;
+        let marker = if t > 0.0 {
+            theme::FX_AMBER
+        } else {
+            Color::from_rgb8(0x65, 0x77, 0x82)
+        };
+        frame.fill_rectangle(
+            Point::new(x - 3.5 * s, center - 2.0 * s),
+            Size::new(7.0 * s, 4.0 * s),
+            theme::METER_WELL,
+        );
+        frame.fill_rectangle(
+            Point::new(x - 2.5 * s, center - s),
+            Size::new(5.0 * s, 2.0 * s),
+            marker,
         );
         vec![frame.into_geometry()]
     }
