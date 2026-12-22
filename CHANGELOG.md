@@ -77,6 +77,9 @@
 - GUI: the wheel on an FX fader counts every notch when turned fast.
 - GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
   to the top.
+- GUI: Copy debug info no longer reports a loaded driver as missing when it
+  has no version number. The report includes the PipeWire profile, capture
+  and playback channels and the status of the host effects.
 
 ## 0.3.25 (2026-12-20)
 

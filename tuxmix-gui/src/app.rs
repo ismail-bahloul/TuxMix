@@ -1686,6 +1686,7 @@ pub enum Message {
     /// Copies what a bug report needs (versions, device, backend, desktop)
     /// to the clipboard.
     CopyDebugInfo,
+    DebugInfoReady(String),
     /// Opens the folder holding `gui.json`.
     OpenConfigFolder,
     ClockSourceSelected(String),
@@ -4143,6 +4144,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetOsc(_)
             | Message::SetOscDialect(_)
             | Message::CopyDebugInfo
+            | Message::DebugInfoReady(_)
             | Message::OpenConfigFolder
             | Message::Undo
             | Message::Redo
@@ -4577,8 +4579,23 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::CopyDebugInfo => {
+            let info = debug_info(state);
+            if state.device.is_mock() {
+                return update(state, Message::DebugInfoReady(info));
+            }
+            return Task::perform(
+                async move {
+                    let nodes = tokio::task::spawn_blocking(tuxmix_core::pw_meter::fx_diagnostics)
+                        .await
+                        .unwrap_or_else(|_| "query failed".into());
+                    format!("{info}\nPipeWire: {nodes}")
+                },
+                Message::DebugInfoReady,
+            );
+        }
+        Message::DebugInfoReady(info) => {
             state.notice = Some(("Debug info copied.".to_string(), Instant::now()));
-            return iced::clipboard::write(debug_info(state));
+            return iced::clipboard::write(info);
         }
         Message::OpenConfigFolder => {
             if let Some(dir) = crate::prefs::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -8168,6 +8185,67 @@ fn osc_default_config(dialect: osc::Dialect) -> OscConfig {
     }
 }
 
+// A module can be loaded without declaring MODULE_VERSION. Its srcversion
+// identifies a build, not a release number.
+fn driver_info(module: &std::path::Path) -> String {
+    match module.try_exists() {
+        Ok(false) => return "not loaded".into(),
+        Err(_) => return "could not check module".into(),
+        Ok(true) => {}
+    }
+    let attribute = |name| {
+        std::fs::read_to_string(module.join(name))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let mut info = attribute("version").unwrap_or_else(|| "loaded (version unknown)".into());
+    if let Some(build) = attribute("srcversion") {
+        info.push_str(&format!(", srcversion {build}"));
+    }
+    info
+}
+
+fn fx_debug_info(state: &TuxMix) -> String {
+    if !state.connected {
+        return "disconnected".into();
+    }
+    if state.device.is_mock() {
+        return "simulation (no audio)".into();
+    }
+    if !state.device.has_host_fx() {
+        return "no Host FX Switch (needs the Babyface kernel driver in proprietary mode)".into();
+    }
+    describe_fx(state)
+}
+
+fn describe_fx(state: &TuxMix) -> String {
+    let fx = &state.host_fx;
+    let on = |active| if active { "on" } else { "off" };
+    let mut info = format!(
+        "reverb {}, echo {}, Main FX mute {}",
+        on(fx.reverb.enabled),
+        on(fx.echo.enabled),
+        on(state.mute_fx.is_some())
+    );
+    if let Some(error) = &state.fx_status {
+        info.push_str(&format!(", {error}"));
+    } else if fx.active() {
+        info.push_str(if state.fx_runner.as_ref().and_then(|r| r.running()).is_some() {
+            ", filter started"
+        } else {
+            ", filter not started"
+        });
+    }
+    if let Some(stream) = state.card_stream {
+        info.push_str(&format!(", PCM {} Hz", stream.rate));
+        if stream.rate > 48_000 {
+            info.push_str(" (no FX bus above 48 kHz)");
+        }
+    }
+    info
+}
+
 /// What a bug report needs to start with, as plain lines to paste in an
 /// issue: TuxMix's version, the card and how it is driven, the kernel
 /// driver's version, and the desktop around the app (the tray included).
@@ -8193,11 +8271,10 @@ pub(crate) fn debug_info(state: &TuxMix) -> String {
         format!("Device: {} ({mode})", state.device.model_name()),
         format!("Backend: {}", state.device.backend_label()),
         format!(
-            "Driver: {}",
-            read("/sys/module/snd_usb_babyface_pro/version")
-                .map(|v| format!("snd-usb-babyface-pro {v}"))
-                .unwrap_or_else(|| "snd-usb-babyface-pro not loaded".to_string())
+            "Driver: snd-usb-babyface-pro {}",
+            driver_info(std::path::Path::new("/sys/module/snd_usb_babyface_pro"))
         ),
+        format!("Host FX: {}", fx_debug_info(state)),
         format!("Clock: {} Hz, {}", settings.sample_rate, settings.clock_source),
         format!(
             "Kernel: {}",
@@ -14185,6 +14262,36 @@ mod tests {
     }
 
     #[test]
+    fn fx_report_distinguishes_disabled_effects_from_a_failed_start() {
+        let mut state = new(true, None, None);
+        assert!(super::describe_fx(&state).starts_with("reverb off, echo off"));
+        state.host_fx.echo.enabled = true;
+        state.fx_status = Some("No FX channels".into());
+        state.card_stream = Some(tuxmix_core::pw_clock::CardStream {
+            rate: 96_000,
+            period: 256,
+            buffer: 1024,
+        });
+        let info = super::describe_fx(&state);
+        assert!(info.contains("echo on") && info.contains("No FX channels"));
+        assert!(info.contains("no FX bus above 48 kHz"));
+    }
+
+    #[test]
+    fn driver_without_a_release_number_is_still_loaded() {
+        let dir = std::env::temp_dir().join(format!("tuxmix-module-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(super::driver_info(&dir.join("absent")), "not loaded");
+        assert_eq!(super::driver_info(&dir), "loaded (version unknown)");
+        std::fs::write(dir.join("srcversion"), "ABC123\n").unwrap();
+        assert_eq!(super::driver_info(&dir), "loaded (version unknown), srcversion ABC123");
+        std::fs::write(dir.join("version"), "0.2.11\n").unwrap();
+        assert_eq!(super::driver_info(&dir), "0.2.11, srcversion ABC123");
+        assert_eq!(super::driver_info(&dir.join("version/child")), "could not check module");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn debug_info_names_the_version_the_card_and_the_backend() {
         let state = new(true, None, None);
         let info = super::debug_info(&state);
@@ -14192,6 +14299,7 @@ mod tests {
         assert!(info.contains("Backend: mock"), "{info}");
         assert!(info.contains("(simulated)"), "{info}");
         assert!(info.contains("Tray: "), "{info}");
+        assert!(info.contains("Host FX: simulation (no audio)"), "{info}");
     }
 
     #[test]

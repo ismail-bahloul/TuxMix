@@ -327,7 +327,7 @@ fn troubleshooting(scale: f32) -> Element<'static, Message> {
             .on_press(message)
     };
     column![
-        text("For a bug report: the versions, the card and the desktop, ready to paste.")
+        text("Copy the driver, PipeWire, FX and desktop details for a bug report.")
             .color(theme::TEXT_SEC)
             .size(theme::TEXT_XS * scale),
         row![
