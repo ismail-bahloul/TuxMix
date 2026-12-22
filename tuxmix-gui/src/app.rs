@@ -7501,7 +7501,7 @@ pub(crate) fn channel_hidden(state: &TuxMix, cid: ChannelId) -> bool {
 
 /// The role of output `cid` in the Control Room, `None` for the others. The
 /// Phones pair is the one picked in Settings; a pair with both roles is Main.
-fn control_room_name(state: &TuxMix, cid: ChannelId) -> Option<&'static str> {
+pub(crate) fn control_room_name(state: &TuxMix, cid: ChannelId) -> Option<&'static str> {
     let ChannelId::Output(i) = cid else { return None };
     if !state.device.protocol_features() {
         return None;

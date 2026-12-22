@@ -56,6 +56,10 @@
   buttons are a little wider.
 - GUI: the Control Room's buttons are larger and sorted in blocks, in the
   style of the strips' Mute and CUE.
+- Matrix: gains other than 0 dB are green figures on a faint green cell, as in
+  TotalMix FX, instead of grey. A dot beside a row's name shows its signal,
+  in place of the name turning green. Main and Phones 1 are named as in the
+  Mixer, and FX Return and Outputs light up under the pointer like other rows.
 
 ## 0.3.25 (2026-12-20)
 
