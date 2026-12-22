@@ -77,6 +77,8 @@
   channels. Only the left one reached the reverb and the echo. With a driver
   newer than 0.2.11 the pair also goes in as stereo, left and right, as in
   TotalMix FX; with an older one it stays mono.
+- GUI: a volume fader moves over its whole range. Its cap stopped near -63 dB
+  and just below +6 dB while the level still changed.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
 - GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
   to the top.
