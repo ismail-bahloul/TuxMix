@@ -8698,12 +8698,7 @@ fn settings_popover(
     };
     let switch = |label: &'static str, active: bool, action: Option<Message>, tip: &'static str| {
         let enabled = action.is_some();
-        let accent = if matches!(action, Some(Message::Phantom(..))) {
-            theme::PHANTOM
-        } else {
-            theme::STRIP_SOLO
-        };
-        let style = theme::strip_switch(active, false, accent, (4.0 * scale).into());
+        let style = theme::strip_switch(active, false, theme::ACCENT, (4.0 * scale).into());
         let content: Element<'_, Message> = if matches!(action, Some(Message::LoopbackChanged(..))) {
             row![strip::loopback_icon(active, scale), text(label).size(9.5 * scale)]
                 .spacing(2.0 * scale)
@@ -9161,9 +9156,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         let shape = iced::widget::canvas(crate::widgets::eq_shape::EqShape {
             band_type: b.band_type,
             color: if on {
-                theme::STRIP_INK
+                theme::FADER
             } else {
-                theme::TEXT_SEC
+                theme::blend(theme::BG_DEEP, theme::TEXT_SEC, 0.6)
             },
             scale,
         })
@@ -9174,7 +9169,7 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                 button(container(shape).center_x(Length::Fill))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                     .width(Length::Fill)
-                    .style(theme::strip_control(Some(theme::STRIP_INK)))
+                    .style(theme::strip_control(Some(theme::STRIP_INK), false))
                     .on_press(Message::Eq(cid, EqParam::BandType(band, next_type))),
                 full,
                 scale,

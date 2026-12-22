@@ -388,15 +388,7 @@ impl<Message, const STYLE: u8> canvas::Program<Message> for Knob<Message, STYLE>
                     frame.stroke(
                         &arc(angle_of(lo).0, angle_of(hi).0),
                         Stroke::default()
-                            .with_color(if pan && t < 0.5 {
-                                theme::YSIM
-                            } else if eq {
-                                self.tint.unwrap_or(theme::STRIP_INK)
-                            } else if pan || settings {
-                                theme::STRIP_SOLO
-                            } else {
-                                self.tint.unwrap_or(theme::FADER)
-                            })
+                            .with_color(self.tint.unwrap_or(theme::FADER))
                             .with_width(ring_w)
                             .with_line_cap(if pan || settings {
                                 canvas::LineCap::Butt

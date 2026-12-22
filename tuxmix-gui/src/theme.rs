@@ -20,6 +20,7 @@ use iced::{Background, Border, Color, Shadow};
 // 2026-12-01: an all-orange TotalMix accent was tried and dropped: with
 // every lit button, arc and selection in orange the mixer was loud and
 // read dated; white keeps it quiet and lets the few hues carry meaning.
+// A value (knob arc, fader rail) is silver whatever it controls.
 pub const BG_DEEP: Color = Color::from_rgb8(0x0e, 0x0e, 0x10);
 /// Card and control surface: the icon's tile black, lifted just enough
 /// to sit in UI range.
@@ -48,8 +49,6 @@ pub const ACCENT_DIM: Color = Color::from_rgb8(0x37, 0x38, 0x3e);
 pub const FADER: Color = Color::from_rgb8(0xc9, 0xcb, 0xd1);
 pub const MGREEN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 pub const MRED: Color = Color::from_rgb8(0xe5, 0x48, 0x4d);
-/// 48V lights like every other engaged toggle.
-pub const PHANTOM: Color = ACCENT;
 pub const GCONN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 /// Amber: attention without alarm - the Simulated / Class Compliant
 /// chip, solo, warnings that are not failures.
@@ -87,8 +86,8 @@ pub const TAG_LOOP: Color = YSIM;
 // FX fader fills its rail (in the cap's silver); the strip fader's
 // position is its cap.
 
-/// FX level marker above the off position.
-pub const FX_AMBER: Color = Color::from_rgb8(0xff, 0xad, 0x38);
+/// The part of a fader's rail under its cap.
+pub const RAIL_FILL: Color = Color::from_rgb8(0x74, 0x76, 0x7c);
 /// The grip lines on a fader cap: the lit centre line, the shaded others.
 pub const CAP_RIDGE_HI: Color = Color::from_rgba8(0xff, 0xff, 0xff, 0.65);
 pub const CAP_RIDGE_LO: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.25);
@@ -454,22 +453,18 @@ pub fn toggle_button(
     armed_toggle_button(active, false, active_color)
 }
 
-pub const STRIP_INK: Color = Color::from_rgb8(0x9b, 0xb5, 0xc2);
+/// Idle labels and readings on the strips and their panels: the icon's
+/// silver. Neutral, so that only a state brings a hue.
+pub const STRIP_INK: Color = Color::from_rgb8(0xb0, 0xb2, 0xb8);
 /// The four fader groups: the caps that move together and the group's
 /// button. TotalMix FX's group 1 is red; the other hues are ours, away from
-/// the cyan Mute and the orange Solo.
+/// the cyan Mute and the amber Solo.
 pub const FADER_GROUPS: [Color; 4] = [
     Color::from_rgb8(0xe5, 0x48, 0x4d),
     Color::from_rgb8(0x3d, 0x8b, 0xf6),
     Color::from_rgb8(0x3d, 0xc6, 0x7c),
     Color::from_rgb8(0xa8, 0x6c, 0xf0),
 ];
-/// The level under the cap of a strip's FX fader.
-pub const FX_FILL: Color = Color::from_rgb8(0xd0, 0x85, 0x48);
-/// The same for the reverb and echo volumes.
-pub const VOLUME_FILL: Color = Color::from_rgb8(0x65, 0x7f, 0x8d);
-/// The strip's orange Solo contrasts with the cyan Mute.
-pub const STRIP_SOLO: Color = Color::from_rgb8(0xff, 0x98, 0x57);
 
 /// Horizontal and stacked M/S pairs share one outline treatment. Preserve
 /// the dimmer armed state when the sidebar master suppresses a channel.
@@ -513,9 +508,11 @@ fn strip_label(status: button::Status) -> Color {
     }
 }
 
-/// The four strip controls share a flat idle state and a graphite hover.
+/// The strip's small controls share a flat idle state and a graphite hover.
+/// `lit` outlines one that is on (the EQ), as every lit button is.
 pub fn strip_control(
     active: Option<Color>,
+    lit: bool,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -526,8 +523,12 @@ pub fn strip_control(
         };
         button::Style {
             background: background.map(Background::Color),
-            text_color: active.unwrap_or(if hovered { TEXT_PRIMARY } else { FADER }),
-            border: iced::border::rounded(RADIUS_SM),
+            text_color: active.unwrap_or(if hovered { TEXT_PRIMARY } else { STRIP_INK }),
+            border: Border {
+                color: if lit { ACCENT } else { Color::TRANSPARENT },
+                width: if lit { 1.0 } else { 0.0 },
+                radius: RADIUS_SM.into(),
+            },
             snap: false,
             ..button::Style::default()
         }

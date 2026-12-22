@@ -15,19 +15,19 @@
 ### Changed
 - GUI: the Mixer's scrollbars have thinner thumbs with the same click and
   drag areas.
-- GUI: FX faders use a dark grip with an amber level marker that turns grey at minimum.
+- GUI: FX faders use a dark grip with a white level marker that turns grey at minimum.
 - GUI: volume faders have a taller, ribbed grip with a dark centre mark.
-  A thin blue-grey line beneath the grip shows the level and brightens on
+  A thin grey line beneath the grip shows the level and brightens on
   selected strips.
 - GUI: faders and meters share a revised dB scale with intermediate ticks
-  and coloured marks at +3 and -3 dB. The scale extends to -80 dB.
+  and marks at +3 and -3 dB. The scale extends to -80 dB.
   Matrix gain drags follow the same curve.
 - GUI: meters are slim bars with the scale figures overlaid on them, a
   peak-hold tick and a stereo pair drawn as two bars. Green gives way to
   amber above -6 dBFS; the red mark is kept for clipping.
 - GUI: a strip's bus selector spans the full width of its footer, and the
-  gain readout drops the "dB" suffix. Mute lights cyan and Solo orange,
-  the pan knob shows its position as a coloured arc, and the settings and
+  gain readout drops the "dB" suffix. Mute lights cyan and Solo amber,
+  the pan knob shows its position as a silver arc, and the settings and
   EQ buttons share one flat style.
 - GUI: strips are narrower and closer together, and the peak readout shows
   tenths of a dB under Mute and Solo. Collapsed strips are narrower too and
@@ -51,7 +51,7 @@
 - GUI: faders that move together in a fader group have a coloured cap, one
   colour per group. The group's button in the side panel has the same one.
 - GUI: the reverb and echo knobs look like the EQ's, and their volume is a
-  shorter fader with a blue-grey rail. Their switch and type list sit in
+  shorter fader with a grey rail. Their switch and type list sit in
   lighter bands at the top of the card. The effects and the Control Room's
   buttons are a little wider.
 - GUI: the Control Room's buttons are larger and sorted in blocks, in the

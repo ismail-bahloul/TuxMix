@@ -25,8 +25,6 @@ struct FxSlider<Message> {
     /// The top of the travel, dB.
     top: f32,
     scale: f32,
-    /// The colour of the rail under the cap.
-    fill: Color,
     on_change: Box<dyn Fn(f32) -> Message>,
     on_reset: Message,
 }
@@ -137,7 +135,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                     (rail_w / 2.0).into(),
                 )
             });
-            frame.fill(&fill, self.fill);
+            frame.fill(&fill, theme::RAIL_FILL);
         }
 
         // A translucent grip lets the level rail show through below the index.
@@ -149,20 +147,20 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                 (2.5 * s).into(),
             )
         });
-        frame.fill(&cap, Color::from_rgba8(0x24, 0x2d, 0x33, 0.72));
+        frame.fill(&cap, Color { a: 0.72, ..theme::SURFACE_HI });
         frame.stroke(&cap, Stroke::default().with_color(theme::METER_WELL).with_width(2.5 * s));
         frame.stroke(
             &cap,
             Stroke::default()
-                .with_color(Color::from_rgb8(0x85, 0x9d, 0xaa))
+                .with_color(theme::TEXT_SEC)
                 .with_width(s),
         );
 
         let center = cap_y + cap_h / 2.0;
         let marker = if t > 0.0 {
-            theme::FX_AMBER
+            theme::ACCENT
         } else {
-            Color::from_rgb8(0x65, 0x77, 0x82)
+            theme::RAIL_FILL
         };
         frame.fill_rectangle(
             Point::new(x - 3.5 * s, center - 2.0 * s),
@@ -202,19 +200,16 @@ pub fn fx_slider<'a, Message: Clone + 'a>(
     on_change: impl Fn(f32) -> Message + 'static,
     on_reset: Message,
 ) -> Element<'a, Message> {
-    fx_slider_to(db, 0.0, width, height, scale, theme::FX_FILL, on_change, on_reset)
+    fx_slider_to(db, 0.0, width, height, scale, on_change, on_reset)
 }
 
-/// `fx_slider` with its travel going up to `top` dB instead of 0 and its
-/// rail in `fill`.
-#[allow(clippy::too_many_arguments)]
+/// `fx_slider` with its travel going up to `top` dB instead of 0.
 pub fn fx_slider_to<'a, Message: Clone + 'a>(
     db: f32,
     top: f32,
     width: f32,
     height: f32,
     scale: f32,
-    fill: Color,
     on_change: impl Fn(f32) -> Message + 'static,
     on_reset: Message,
 ) -> Element<'a, Message> {
@@ -222,7 +217,6 @@ pub fn fx_slider_to<'a, Message: Clone + 'a>(
         db,
         top,
         scale,
-        fill,
         on_change: Box::new(on_change),
         on_reset,
     })
@@ -236,7 +230,7 @@ mod tests {
     use super::*;
 
     fn slider(db: f32) -> FxSlider<()> {
-        FxSlider { db, top: 0.0, scale: 1.0, fill: theme::FX_FILL, on_change: Box::new(|_| ()), on_reset: () }
+        FxSlider { db, top: 0.0, scale: 1.0, on_change: Box::new(|_| ()), on_reset: () }
     }
 
     #[test]

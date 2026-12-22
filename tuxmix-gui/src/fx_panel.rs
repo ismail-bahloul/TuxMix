@@ -212,7 +212,6 @@ fn effect_body<'a>(
             VOLUME_W * scale,
             two_rows - labels - 2.0 * theme::SPACE_TIGHT * scale,
             scale,
-            theme::VOLUME_FILL,
             move |v| Message::HostFx(on_volume(v)),
             Message::HostFx(on_volume(default_volume)),
         ),

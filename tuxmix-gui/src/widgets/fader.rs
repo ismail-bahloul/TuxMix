@@ -907,7 +907,6 @@ const CAP_W: f32 = 15.0;
 const CAP_H: f32 = 28.0;
 const CAP_RADIUS: f32 = 3.0;
 const TICK_GAP: f32 = 4.0;
-const UNITY_INK: Color = Color::from_rgb8(0x9c, 0xb9, 0xc6);
 
 #[allow(clippy::too_many_arguments)]
 fn draw_track(
@@ -960,9 +959,9 @@ fn draw_track(
     let bottom = r.y + r.height - rail_w / 2.0;
     if cap_y + half_cap < bottom {
         let color = if selected {
-            Color::from_rgb8(0x7a, 0x8f, 0x99)
+            theme::TEXT_SEC
         } else {
-            Color::from_rgb8(0x59, 0x6c, 0x78)
+            theme::RAIL_FILL
         };
         frame.fill_rectangle(
             Point::new(cx - fill_w / 2.0, cap_y),
@@ -975,7 +974,7 @@ fn draw_track(
     let gap = TICK_GAP * scale;
     let mark = Size::new(8.0 * scale, (1.25 * scale).max(1.0));
     for x in [cx - gap - mark.width, cx + gap] {
-        frame.fill_rectangle(Point::new(x, ref_y - mark.height / 2.0), mark, UNITY_INK);
+        frame.fill_rectangle(Point::new(x, ref_y - mark.height / 2.0), mark, theme::FADER);
     }
 
     draw_volume_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, tint, scale);
@@ -1054,8 +1053,8 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
                 color,
             );
         };
-        tick(3.0, 4.0, theme::MRED);
-        tick(-3.0, 4.0, theme::MGREEN);
+        tick(3.0, 4.0, ink);
+        tick(-3.0, 4.0, ink);
         for db in [-6.0, -10.0, -20.0, -40.0, -60.0] {
             tick(db, 6.0, ink);
         }

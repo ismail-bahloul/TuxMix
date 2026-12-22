@@ -280,11 +280,11 @@ impl canvas::Program<Message> for StripIcon {
         let scale = bounds.height / SIDE_BTN_H;
         let point = |x: f32, y: f32| center + Vector::new(x * scale, y * scale);
         let color = match self {
-            Self::Loopback { active: true } => theme::STRIP_SOLO,
+            Self::Loopback { active: true } => theme::ACCENT,
             Self::Loopback { active: false } => theme::STRIP_INK,
             Self::Gear { open: true } => theme::TEXT_PRIMARY,
             _ if cursor.is_over(bounds) => theme::TEXT_PRIMARY,
-            _ => theme::FADER,
+            _ => theme::STRIP_INK,
         };
         let stroke = Stroke::default()
             .with_color(color)
@@ -564,7 +564,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             ("CUE", theme::TEXT_MICRO, p.cue, false, theme::ACCENT,
                 Message::CueChanged(cid, !p.cue), "Cue: hear this output alone")
         } else {
-            ("S", theme::TEXT_SM, p.solo, p.solo_armed, theme::STRIP_SOLO,
+            ("S", theme::TEXT_SM, p.solo, p.solo_armed, theme::SOLO_COLOR,
                 Message::Solo(cid, !p.solo), if p.solo_armed { "Solo (held by S)" } else { "Solo" })
         };
         hint(
@@ -583,7 +583,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .padding(0)
             .width(Length::Fill)
             .height(GAIN_ROW_H * scale)
-            .style(theme::strip_control(None))
+            .style(theme::strip_control(None, false))
             .on_press(Message::ToggleCollapse(cid)),
         "Expand",
         scale,
@@ -771,7 +771,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .style(theme::strip_switch(
                 p.solo,
                 p.solo_armed,
-                theme::STRIP_SOLO,
+                theme::SOLO_COLOR,
                 iced::border::right(theme::RADIUS_SM),
             ))
             .on_press(Message::Solo(cid, !p.solo)),
@@ -1061,13 +1061,13 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
         ));
     }
-    let control = |content: Element<'a, Message>, active, message, label: &'static str| {
+    let control = |content: Element<'a, Message>, active, lit, message, label: &'static str| {
         hint(
             button(content)
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
-                .style(theme::strip_control(active))
+                .style(theme::strip_control(active, lit))
                 .on_press(message),
             label,
             scale,
@@ -1088,7 +1088,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 .padding(0)
                 .width(SIDE_BTN_W * scale)
                 .height(SIDE_BTN_H * scale)
-                .style(theme::strip_switch(open || p.trim != 0.0, false, theme::FX_AMBER, (2.0 * scale).into()))
+                .style(theme::strip_switch(open || p.trim != 0.0, false, theme::ACCENT, (2.0 * scale).into()))
                 .on_press_maybe(p.has_trim.then_some(Message::ToggleFlyout(cid, FlyoutKind::Trim))),
             tip,
             scale,
@@ -1099,21 +1099,18 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         icon_col = icon_col.push(control(
             icon(StripIcon::Gear { open }),
             open.then_some(theme::TEXT_PRIMARY),
+            false,
             Message::ToggleFlyout(cid, FlyoutKind::Settings),
             if open { "Hide settings" } else { "Settings" },
         ));
     }
     if p.has_eq && p.protocol_features {
         let open = p.open_flyout == Some(FlyoutKind::Eq);
-        // Opening the editor alone must not suggest the EQ is processing.
-        let color = if p.eq_enabled {
-            Some(theme::MGREEN)
-        } else {
-            open.then_some(theme::TEXT_PRIMARY)
-        };
         icon_col = icon_col.push(control(
             centered_label("EQ", 9.0 * scale),
-            color,
+            (open || p.eq_enabled).then_some(theme::TEXT_PRIMARY),
+            // Only an EQ that is processing is outlined, not an open editor.
+            p.eq_enabled,
             Message::ToggleFlyout(cid, FlyoutKind::Eq),
             if open { "Hide EQ" } else { "EQ" },
         ));
