@@ -14,7 +14,7 @@
 //! Drag a band handle to set its frequency and gain at the same time,
 //! scroll over a handle to change its Q, and double-click a handle to
 //! reset that band. The low-cut handle at the bottom edge moves the
-//! cutoff; its slope stays in the buttons below the plot.
+//! cutoff; the slope knob sits below the plot.
 
 use std::f32::consts::PI;
 use std::time::Instant;
@@ -23,19 +23,16 @@ use iced::advanced::text as advanced_text;
 use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
 use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
-use tuxmix_core::channel::{EqBand, EqBandType, ChannelEq};
+use tuxmix_core::channel::{ChannelEq, EqBand, EqBandType};
 
 use super::fader::{DOUBLE_CLICK, SCROLL_IDLE};
 use crate::theme;
 
-/// Plot height at scale 1.
-/// 64 until the EQ on/off button moved onto the plot (`eq_popover`): the
-/// row it freed went to the curve.
-const PLOT_H: f32 = 82.0;
-pub(crate) const MARGIN_LEFT: f32 = 26.0;
-pub(crate) const MARGIN_RIGHT: f32 = 6.0;
-pub(crate) const MARGIN_TOP: f32 = 6.0;
-const MARGIN_BOTTOM: f32 = 14.0;
+// The plot takes the height remaining above the fixed-size controls.
+const MARGIN_LEFT: f32 = 1.0;
+const MARGIN_RIGHT: f32 = 1.0;
+const MARGIN_TOP: f32 = 2.0;
+const MARGIN_BOTTOM: f32 = 11.0;
 
 const DB_MIN: f32 = -24.0;
 const DB_MAX: f32 = 24.0;
@@ -75,7 +72,7 @@ pub fn eq_plot<'a, Message: 'a>(
         actions,
     })
     .width(iced::Length::Fill)
-    .height(iced::Length::Fixed(PLOT_H * scale))
+    .height(iced::Length::Fill)
     .into()
 }
 
@@ -117,7 +114,9 @@ impl<Message> EqPlot<Message> {
     }
 
     fn band_handle(&self, band: &EqBand, plot: Rectangle) -> Point {
-        let r = HANDLE_R * self.scale;
+        let r = (HANDLE_R * self.scale)
+            .min(plot.width * 0.49)
+            .min(plot.height * 0.49);
         Point::new(
             freq_to_x(band.freq_hz as f32, plot).clamp(plot.x + r, plot.x + plot.width - r),
             db_to_y(band.gain_db.clamp(DB_MIN, DB_MAX), plot)
@@ -126,7 +125,7 @@ impl<Message> EqPlot<Message> {
     }
 
     fn low_cut_handle(&self, plot: Rectangle) -> Point {
-        let r = LOW_CUT_HANDLE_R * self.scale;
+        let r = (LOW_CUT_HANDLE_R * self.scale).min(plot.width * 0.49);
         Point::new(
             freq_to_x(self.eq.low_cut_freq_hz as f32, plot)
                 .clamp(plot.x + r, plot.x + plot.width - r),
@@ -284,7 +283,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let scale = self.scale;
@@ -313,9 +312,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 },
             );
         }
-        for f in [
-            20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
-        ] {
+        for f in [100.0, 1_000.0, 10_000.0] {
             let x = freq_to_x(f, plot);
             frame.stroke(
                 &Path::line(Point::new(x, plot.y), Point::new(x, plot.y + plot.height)),
@@ -329,77 +326,81 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             self.sample_rate as f32
         };
 
-        // Individual band shapes first, dimmed, so it is obvious which
-        // handle is responsible for which part of the combined curve.
-        for (i, band) in self.eq.bands.iter().enumerate() {
-            if band.band_type == EqBandType::Off {
-                continue;
-            }
-            let points = response_points(plot, |f| band_db(band, f, rate));
-            frame.stroke(
-                &path_from(&points),
-                Stroke::default()
-                    .with_color(Color {
-                        a: 0.28,
-                        ..self.handle_color(state, i)
-                    })
-                    .with_width(scale),
-            );
-        }
-
-        if self.eq.low_cut_on() {
+        let editing = state.drag.is_some() || cursor.is_over(bounds);
+        if editing && self.eq.low_cut_on() && plot.width > 2.0 * LOW_CUT_HANDLE_R * scale {
             draw_low_cut(&mut frame, &self.eq, plot, scale, state.drag);
         }
 
         let points = response_points(plot, |f| response_db(&self.eq, f, rate));
-        let color = if self.eq.enabled {
-            theme::ACCENT
-        } else {
-            theme::TEXT_SEC
-        };
-        frame.stroke(
-            &path_from(&points),
-            Stroke::default().with_color(color).with_width(1.6 * scale),
-        );
-
+        // Colour the combined response by the nearest active band on the
+        // logarithmic axis. Band centres can cross as the user drags them.
+        let mut centres = Vec::with_capacity(3);
         for (i, band) in self.eq.bands.iter().enumerate() {
-            if band.band_type == EqBandType::Off {
-                continue;
+            if band.band_type != EqBandType::Off {
+                centres.push((freq_to_x(band.freq_hz as f32, plot), theme::EQ_BAND[i]));
             }
-            let point = self.band_handle(band, plot);
-            let active = state.drag == Some(Drag::Band(i));
-            let handle_color = self.handle_color(state, i);
-            let radius = if active {
-                (HANDLE_R + 1.0) * scale
-            } else {
-                HANDLE_R * scale
-            };
-            frame.fill(&Path::circle(point, radius), theme::BG_DEEP);
-            frame.stroke(
-                &Path::circle(point, radius),
-                Stroke::default()
-                    .with_color(handle_color)
-                    .with_width(if active { 1.8 } else { 1.3 } * scale),
-            );
-            if active {
-                frame.stroke(
-                    &Path::circle(point, radius + 2.0 * scale),
-                    Stroke::default()
-                        .with_color(theme::ACCENT)
-                        .with_width(scale),
-                );
-            }
-            frame.fill_text(Text {
-                content: (i + 1).to_string(),
-                position: point,
-                color: handle_color,
-                size: (theme::TEXT_MICRO * scale).into(),
-                align_x: advanced_text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
+        }
+        centres.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if centres.is_empty() {
+            centres.push((plot.x, theme::STRIP_INK));
+        }
+        let mut start = 0;
+        for (i, &(x, color)) in centres.iter().enumerate() {
+            let end = centres.get(i + 1).map_or(CURVE_POINTS, |next| {
+                let split = (x + next.0) * 0.5;
+                points.partition_point(|p| p.x < split).min(CURVE_POINTS)
             });
+            frame.stroke(
+                &path_from(&points[start..=end]),
+                Stroke::default()
+                    .with_color(Color {
+                        a: if self.eq.enabled { 1.0 } else { 0.65 },
+                        ..color
+                    })
+                    .with_width(if self.eq.enabled { 1.5 } else { 1.0 } * scale),
+            );
+            start = end;
         }
 
+        if editing {
+            for (i, band) in self.eq.bands.iter().enumerate() {
+                if band.band_type == EqBandType::Off {
+                    continue;
+                }
+                let point = self.band_handle(band, plot);
+                let active = state.drag == Some(Drag::Band(i));
+                let handle_color = theme::EQ_BAND[i];
+                let radius = if active {
+                    (HANDLE_R + 1.0) * scale
+                } else {
+                    HANDLE_R * scale
+                };
+                frame.fill(&Path::circle(point, radius), theme::BG_DEEP);
+                frame.stroke(
+                    &Path::circle(point, radius),
+                    Stroke::default()
+                        .with_color(handle_color)
+                        .with_width(if active { 1.8 } else { 1.3 } * scale),
+                );
+                if active {
+                    frame.stroke(
+                        &Path::circle(point, radius + 2.0 * scale),
+                        Stroke::default()
+                            .with_color(theme::ACCENT)
+                            .with_width(scale),
+                    );
+                }
+                frame.fill_text(Text {
+                    content: (i + 1).to_string(),
+                    position: point,
+                    color: handle_color,
+                    size: (theme::TEXT_MICRO * scale).into(),
+                    align_x: advanced_text::Alignment::Center,
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Text::default()
+                });
+            }
+        }
         // The labels borrow the frame mutably; scope them so the frame is
         // free again for `into_geometry` below.
         {
@@ -414,41 +415,12 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     ..Text::default()
                 });
             };
-            label(
-                "+24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y),
-                advanced_text::Alignment::Right,
-                iced::alignment::Vertical::Top,
-            );
-            label(
-                "0".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, db_to_y(0.0, plot)),
-                advanced_text::Alignment::Right,
-                iced::alignment::Vertical::Center,
-            );
-            label(
-                "-24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y + plot.height),
-                advanced_text::Alignment::Right,
-                iced::alignment::Vertical::Bottom,
-            );
-            for f in [20.0, 100.0, 1_000.0, 10_000.0, 20_000.0] {
+            for f in [100.0, 1_000.0, 10_000.0] {
                 label(
                     freq_label(f).into(),
                     Point::new(freq_to_x(f, plot), plot.y + plot.height + 2.0 * scale),
                     advanced_text::Alignment::Center,
                     iced::alignment::Vertical::Top,
-                );
-            }
-            if !self.eq.enabled {
-                label(
-                    "BYPASS".into(),
-                    Point::new(
-                        plot.x + plot.width - 2.0 * scale,
-                        plot.y + plot.height - 2.0 * scale,
-                    ),
-                    advanced_text::Alignment::Right,
-                    iced::alignment::Vertical::Bottom,
                 );
             }
             if let Some(target) = state.drag {
@@ -508,12 +480,6 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
     }
 }
 
-impl<Message> EqPlot<Message> {
-    fn handle_color(&self, _state: &State, band: usize) -> Color {
-        theme::EQ_BAND[band.min(theme::EQ_BAND.len() - 1)]
-    }
-}
-
 fn band_at(plot: Rectangle, pos: Point) -> (u16, f32) {
     let t = ((pos.x - plot.x) / plot.width.max(1.0)).clamp(0.0, 1.0);
     let freq = F_MIN * (F_MAX / F_MIN).powf(t);
@@ -555,7 +521,13 @@ fn path_from(points: &[Point]) -> Path {
     })
 }
 
-fn draw_low_cut(frame: &mut Frame, eq: &ChannelEq, plot: Rectangle, scale: f32, drag: Option<Drag>) {
+fn draw_low_cut(
+    frame: &mut Frame,
+    eq: &ChannelEq,
+    plot: Rectangle,
+    scale: f32,
+    drag: Option<Drag>,
+) {
     let x = freq_to_x(eq.low_cut_freq_hz as f32, plot).clamp(
         plot.x + LOW_CUT_HANDLE_R * scale,
         plot.x + plot.width - LOW_CUT_HANDLE_R * scale,
@@ -713,7 +685,7 @@ mod tests {
         F_MIN,
     };
     use iced::{Point, Rectangle, Size};
-    use tuxmix_core::channel::{EqBand, EqBandType, ChannelEq};
+    use tuxmix_core::channel::{ChannelEq, EqBand, EqBandType};
 
     fn bell(gain_db: f32) -> ChannelEq {
         let mut eq = ChannelEq::default();
