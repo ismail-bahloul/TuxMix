@@ -94,6 +94,10 @@ fn fx_send_name(src: usize) -> String {
     format!("{} FX Send", BF_SOURCES[src])
 }
 
+/// The driver's switches that send an analog input pair to the effects as
+/// stereo, by input pair (kernel drivers after 0.2.11).
+const FX_SEND_STEREO: [&str; 2] = ["AN1/2 FX Send Stereo", "AN3/4 FX Send Stereo"];
+
 /// The driver's width control for a strip: one per stereo source, so none
 /// for the four analog inputs.
 fn width_control(channel: ChannelId) -> Option<String> {
@@ -3028,6 +3032,20 @@ impl RmeDevice for BabyfacePro {
             .map_or(FX_LEVEL_OFF_DB, |raw| self.fx_levels.shown(&name, raw, FX_SEND_TOP))
     }
 
+    fn sync_fx_send_links(&mut self) -> Result<(), Error> {
+        for (pair, name) in FX_SEND_STEREO.into_iter().enumerate() {
+            let linked = self.input_pair_linked(pair) as i32;
+            // Not there with an older driver: the pair stays in the middle.
+            let Some(selem) = self.mixer.find_selem(name, 0) else {
+                continue;
+            };
+            if selem.get_playback_switch(SelemChannelId::mono())? != linked {
+                selem.put_switch(SelemChannelId::mono(), linked)?;
+            }
+        }
+        Ok(())
+    }
+
     fn set_fx_return(&mut self, pair: usize, db: f32) -> Result<(), Error> {
         self.require_proprietary("FX return")?;
         let name = fx_return_name(pair)
@@ -3218,6 +3236,7 @@ impl RmeDevice for BabyfacePro {
         // proprietary driver) may legitimately not exist depending on
         // which kernel driver mode is loaded. A missing optional control
         // shouldn't abort the rest of the scene load.
+        let _ = self.sync_fx_send_links();
         let _ = self.set_ms_proc(self.settings.ms_proc);
         let _ = self.set_an12(self.settings.an12);
         if self.settings.width != 0.0 {

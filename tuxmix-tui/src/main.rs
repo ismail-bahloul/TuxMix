@@ -209,6 +209,9 @@ impl RmeDevice for DeviceHandle {
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_cue(idx, on))
     }
+    fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, sync_fx_send_links())
+    }
     fn set_input_link(&mut self, linked: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_input_link(linked))
     }
@@ -741,6 +744,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("auto scene load failed: {e:?}");
             }
             loaded_json = Some(json);
+        }
+        if let Err(e) = device.sync_fx_send_links() {
+            eprintln!("FX sends of linked pairs: {e:?}");
         }
     }
     enable_raw_mode()?;
