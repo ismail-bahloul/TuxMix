@@ -14,6 +14,7 @@
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
+use super::fader::SCROLL_IDLE;
 use crate::theme;
 
 const DB_MIN: f32 = -65.0;
@@ -34,6 +35,10 @@ struct State {
     /// Where a drag started: the cursor's height and the level then.
     grab: Option<(f32, f32)>,
     last_click: Option<std::time::Instant>,
+    /// The level the wheel is at, and since when. Several notches can come
+    /// before the strip is redrawn: each one counts from the last, not from
+    /// the level still on screen.
+    scroll: Option<(f32, std::time::Instant)>,
 }
 
 impl<Message> FxSlider<Message> {
@@ -43,6 +48,17 @@ impl<Message> FxSlider<Message> {
         let span = (height - CAP_H * self.scale).max(1.0);
         let level = (from - dy / span * (self.top - DB_MIN)).clamp(DB_MIN, self.top);
         (level * 10.0).round() / 10.0
+    }
+
+    /// The level `notches` of the wheel away, up being positive.
+    fn scrolled(&self, state: &mut State, notches: f32, now: std::time::Instant) -> f32 {
+        let from = match state.scroll {
+            Some((db, last)) if now.duration_since(last) <= SCROLL_IDLE => db,
+            _ => self.db,
+        };
+        let db = (from + 0.1 * notches).clamp(DB_MIN, self.top);
+        state.scroll = Some((db, now));
+        db
     }
 }
 
@@ -64,6 +80,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                     .last_click
                     .is_some_and(|t| now.duration_since(t) < super::fader::DOUBLE_CLICK);
                 state.last_click = Some(now);
+                state.scroll = None;
                 if double {
                     state.grab = None;
                     return Some(canvas::Action::publish(self.on_reset.clone()).and_capture());
@@ -84,13 +101,16 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_over(bounds)?;
-                let dy = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => *y,
+                // One event can hold several notches of a fast wheel. A touchpad
+                // counts in pixels, 20 to a notch as on the knobs.
+                let notches = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / 20.0,
                 };
-                if dy == 0.0 {
+                if notches == 0.0 {
                     return None;
                 }
-                let db = (self.db + 0.1 * dy.signum()).clamp(DB_MIN, self.top);
+                let db = self.scrolled(state, notches, std::time::Instant::now());
                 Some(canvas::Action::publish((self.on_change)(db)).and_capture())
             }
             _ => None,
@@ -246,5 +266,23 @@ mod tests {
         // A few pixels down lowers it a little.
         let d = s.dragged(-10.0, 4.0, 56.0);
         assert!(d < -10.0 && d > -20.0, "{d}");
+    }
+
+    /// Notches that come faster than the strip is redrawn all count.
+    #[test]
+    fn a_fast_wheel_loses_no_notch() {
+        use std::time::{Duration, Instant};
+        let (s, mut state, t) = (slider(-10.0), State::default(), Instant::now());
+        let mut db = 0.0;
+        for i in 0..20 {
+            db = s.scrolled(&mut state, 1.0, t + Duration::from_millis(5 * i));
+        }
+        assert!((db + 8.0).abs() < 0.01, "{db}");
+        // Three notches in one event count as three.
+        db = s.scrolled(&mut state, 3.0, t + Duration::from_millis(100));
+        assert!((db + 7.7).abs() < 0.01, "{db}");
+        // After a pause, it starts from the level shown again.
+        let later = t + Duration::from_secs(2);
+        assert!((s.scrolled(&mut state, -1.0, later) + 10.1).abs() < 0.01);
     }
 }

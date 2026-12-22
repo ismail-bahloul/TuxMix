@@ -68,6 +68,12 @@
   selectors too.
 - GUI: the Settings window is taller, and shows its General page whole.
 
+### Fixed
+- Kernel driver: the FX send of a linked AN 1/2 or AN 3/4 pair is set on both
+  channels. Only the left one reached the reverb and the echo. They still go
+  in as mono: the driver sends each analog input to both sides.
+- GUI: the wheel on an FX fader counts every notch when turned fast.
+
 ## 0.3.25 (2026-12-20)
 
 ### Added

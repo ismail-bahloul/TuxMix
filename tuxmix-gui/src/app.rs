@@ -385,6 +385,24 @@ fn fx_level(db: f32) -> f32 {
     (db.clamp(tuxmix_core::device::FX_LEVEL_OFF_DB, 0.0) * 10.0).round() / 10.0
 }
 
+/// Sets a strip's FX send. The card has one per analog input, so a linked
+/// pair sets both: the right channel would not reach the effects.
+fn set_fx_send_level(state: &mut TuxMix, cid: ChannelId, db: f32) {
+    let db = fx_level(db);
+    let other = match cid {
+        ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
+            Some(ChannelId::Input(i ^ 1))
+        }
+        _ => None,
+    };
+    for cid in std::iter::once(cid).chain(other) {
+        if let Err(e) = state.device.set_fx_send_of(cid, db) {
+            fail(state, "set_fx_send", &e);
+            return;
+        }
+    }
+}
+
 /// Sets output pair `pair`'s FX return. Under Mute FX the Main's return
 /// stays off, and this sets the level it goes back to.
 fn set_fx_return_level(state: &mut TuxMix, pair: usize, db: f32) {
@@ -4891,6 +4909,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 ChannelId::Playback(i) => state.device.set_playback_linked(i / 2, linked),
                 ChannelId::Output(i) => state.device.set_output_linked(i / 2, linked),
             };
+            // One strip now: the right channel takes the send it shows.
+            if let (ChannelId::Input(i), true) = (cid, linked) {
+                let (left, right) = (ChannelId::Input(i & !1), ChannelId::Input(i | 1));
+                let db = state.device.fx_send_of(left);
+                if state.device.has_fx_levels() && state.device.fx_send_of(right) != db {
+                    set_fx_send_level(state, left, db);
+                }
+            }
         }
         Message::PitchChanged(v) => {
             if let Err(e) = state.device.set_pitch(v) {
@@ -4922,14 +4948,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "set_width_of", &e);
             }
         }
-        Message::FxSendChanged(cid, db) => {
-            if let Err(e) = state
-                .device
-                .set_fx_send_of(cid, fx_level(db))
-            {
-                fail(state, "set_fx_send", &e);
-            }
-        }
+        Message::FxSendChanged(cid, db) => set_fx_send_level(state, cid, db),
         Message::FxReturnChanged(pair, db) => set_fx_return_level(state, pair, db),
         Message::MatrixFxReturn(pair, v) => {
             let off = tuxmix_core::device::FX_LEVEL_OFF_DB;
@@ -13829,6 +13848,23 @@ mod tests {
         let order = super::mixer_output_pairs(&state);
         assert_eq!(order.last(), Some(&0));
         assert_eq!(order.iter().filter(|&&p| p == 0).count(), 1);
+    }
+
+    #[test]
+    fn a_linked_input_pair_sends_both_channels_to_the_effects() {
+        let (l, r) = (ChannelId::Input(2), ChannelId::Input(3));
+        let mut state = new(true, None, None);
+        let sends = |s: &TuxMix| (s.device.fx_send_of(l), s.device.fx_send_of(r));
+        let _ = update(&mut state, Message::StereoLinkChanged(l, true));
+        let _ = update(&mut state, Message::FxSendChanged(l, -12.0));
+        assert_eq!(sends(&state), (-12.0, -12.0));
+        // Split, each has its own.
+        let _ = update(&mut state, Message::StereoLinkChanged(l, false));
+        let _ = update(&mut state, Message::FxSendChanged(r, -30.0));
+        assert_eq!(sends(&state), (-12.0, -30.0));
+        // Linked again, both follow the level the strip shows.
+        let _ = update(&mut state, Message::StereoLinkChanged(l, true));
+        assert_eq!(sends(&state), (-12.0, -12.0));
     }
 
     #[test]
