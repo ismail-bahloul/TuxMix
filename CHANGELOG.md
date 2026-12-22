@@ -20,7 +20,7 @@
   A thin grey line beneath the grip shows the level and brightens on
   selected strips.
 - GUI: faders and meters share a revised dB scale with intermediate ticks
-  and marks at +3 and -3 dB. The scale extends to -80 dB.
+  and coloured marks at +3 and -3 dB. The scale extends to -80 dB.
   Matrix gain drags follow the same curve.
 - GUI: meters are slim bars with the scale figures overlaid on them, a
   peak-hold tick and a stereo pair drawn as two bars. Green gives way to

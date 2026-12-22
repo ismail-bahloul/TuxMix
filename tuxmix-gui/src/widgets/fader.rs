@@ -1053,8 +1053,8 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
                 color,
             );
         };
-        tick(3.0, 4.0, ink);
-        tick(-3.0, 4.0, ink);
+        tick(3.0, 4.0, theme::MRED);
+        tick(-3.0, 4.0, theme::MGREEN);
         for db in [-6.0, -10.0, -20.0, -40.0, -60.0] {
             tick(db, 6.0, ink);
         }
