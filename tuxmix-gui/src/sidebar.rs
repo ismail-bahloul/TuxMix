@@ -11,8 +11,6 @@
 //! panel's "all/submix"); on 2026-10-20 each was checked against RME's
 //! Control Strip documentation, this app and the kernel driver, and either
 //! made real (`F`, "2 rows", `DIM`) or removed (see `GUI-NOTES.md`).
-//!
-//! Set TUXMIX_PANEL to classic, modern or compact to compare the other layouts.
 
 use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Color, Element, Length};
@@ -21,32 +19,6 @@ use tuxmix_core::{ChannelId, RmeDevice};
 
 use crate::app::{Message, TuxMix};
 use crate::theme;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    Classic,
-    Modern,
-    Compact,
-    Narrow,
-}
-
-impl Layout {
-    fn slim(self) -> bool {
-        matches!(self, Self::Classic | Self::Narrow)
-    }
-
-    fn themed_card(self) -> bool {
-        matches!(self, Self::Compact | Self::Narrow)
-    }
-}
-
-static LAYOUT: std::sync::LazyLock<Layout> =
-    std::sync::LazyLock::new(|| match std::env::var("TUXMIX_PANEL").as_deref() {
-        Ok("classic") => Layout::Classic,
-        Ok("compact") => Layout::Compact,
-        Ok("modern") => Layout::Modern,
-        _ => Layout::Narrow,
-    });
 
 pub const DEFAULT_WIDTH: f32 = MIN_WIDTH;
 pub const MIN_WIDTH: f32 = 134.0;
@@ -287,18 +259,12 @@ fn resize_strip(scale: f32) -> Element<'static, Message> {
 fn panel<'a>(
     header: Element<'a, Message>,
     body: iced::widget::Column<'a, Message>,
-    options: bool,
     scale: f32,
 ) -> Element<'a, Message> {
-    let bg = match (*LAYOUT == Layout::Classic, options) {
-        (true, true) => Color::from_rgb8(0x20, 0xc8, 0xe4),
-        (true, false) => Color::from_rgb8(0x13, 0x17, 0x1a),
-        _ => theme::SURFACE,
-    };
     container(column![header, container(body).padding(3.0 * scale)])
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(bg.into()),
+            background: Some(theme::SURFACE.into()),
             border: iced::Border::default().rounded(4.0 * scale),
             ..Default::default()
         })
@@ -333,96 +299,50 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .strip_suffix(" (mock)")
         .unwrap_or(state.device.model_name());
     let settings = state.device.settings();
-    if LAYOUT.themed_card() {
-        let narrow = state.sidebar_width < 152.0;
-        let name = row![
-            text("●").size(theme::TEXT_XS * scale).color(status_color),
-            text(display_name)
-                .size(
-                    if narrow {
-                        theme::TEXT_XS
-                    } else {
-                        theme::TEXT_SM
-                    } * scale
-                )
-                .color(theme::TEXT_PRIMARY)
-                .wrapping(iced::advanced::text::Wrapping::None),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center);
-        let details = column![
-            name,
-            text(status_label)
-                .size(theme::TEXT_XS * scale)
-                .color(status_color),
-            text(clock_line(state, &settings.clock_source))
-                .size(theme::TEXT_XS * scale)
-                .color(theme::TEXT_SEC),
-        ]
-        .spacing(theme::SPACE_HAIRLINE * scale);
-        let device = button(details)
-            .padding([
-                theme::SPACE_SM * scale,
-                if narrow { 3.0 } else { theme::SPACE_MD } * scale,
-            ])
-            .width(Length::Fill)
-            .clip(true)
-            .style(theme::slot_button(state.show_device_panel))
-            .on_press(Message::ToggleDevicePanel);
-        return container(
-            row![
-                hint(device, format!("{display_name} · Device settings"), scale),
-                device_settings_button(state.show_device_panel, scale),
-            ]
-            .align_y(iced::Alignment::Center),
-        )
+    let narrow = state.sidebar_width < 152.0;
+    let name = row![
+        text("●").size(theme::TEXT_XS * scale).color(status_color),
+        text(display_name)
+            .size(
+                if narrow {
+                    theme::TEXT_XS
+                } else {
+                    theme::TEXT_SM
+                } * scale
+            )
+            .color(theme::TEXT_PRIMARY)
+            .wrapping(iced::advanced::text::Wrapping::None),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center);
+    let details = column![
+        name,
+        text(status_label)
+            .size(theme::TEXT_XS * scale)
+            .color(status_color),
+        text(clock_line(state, &settings.clock_source))
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC),
+    ]
+    .spacing(theme::SPACE_HAIRLINE * scale);
+    let device = button(details)
+        .padding([
+            theme::SPACE_SM * scale,
+            if narrow { 3.0 } else { theme::SPACE_MD } * scale,
+        ])
         .width(Length::Fill)
-        .style(theme::chip)
-        .into();
-    }
-    let device = button(
+        .clip(true)
+        .style(theme::slot_button(state.show_device_panel))
+        .on_press(Message::ToggleDevicePanel);
+    container(
         row![
-            text("●").size(9.0 * scale).color(status_color),
-            text(display_name)
-                .size(10.0 * scale)
-                .wrapping(iced::advanced::text::Wrapping::None),
+            hint(device, format!("{display_name} · Device settings"), scale),
+            device_settings_button(state.show_device_panel, scale),
         ]
-        .spacing(3.0 * scale)
         .align_y(iced::Alignment::Center),
     )
-    .padding([3.0 * scale, 2.0 * scale])
     .width(Length::Fill)
-    .style(theme::slot_button(state.show_device_panel))
-    .on_press(Message::ToggleDevicePanel)
-    .clip(true);
-    column![
-        row![
-            hint(
-                device,
-                format!("{display_name} · {status_label} · Device settings"),
-                scale
-            ),
-            device_settings_button(state.show_device_panel, scale)
-        ]
-        .align_y(iced::Alignment::Center),
-        row![
-            text(match status_label {
-                "Simulated" => "SIM",
-                "Class Compliant" => "CC",
-                "Proprietary" => "Pro",
-                other => other,
-            })
-            .size(9.0 * scale)
-            .color(status_color),
-            text(clock_line(state, &settings.clock_source))
-                .size(9.0 * scale)
-                .color(theme::TEXT_SEC),
-        ]
-        .spacing(5.0 * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .align_x(iced::Alignment::Center)
-    .width(Length::Fill)
+    .style(theme::chip)
     .into()
 }
 
@@ -666,42 +586,23 @@ fn hint<'a>(
 }
 
 fn panel_header(section: Panel, open: bool, scale: f32) -> Element<'static, Message> {
-    let (label, rgb, accent) = match section {
-        Panel::Options => ("options", (32, 201, 230), theme::MUTE_COLOR),
-        Panel::Snapshots => ("snapshots", (233, 157, 88), theme::YSIM),
-        Panel::Groups => ("groups", (108, 172, 224), theme::ROLE_PLAYBACK),
-        Panel::Layout => ("mixer layout", (133, 201, 129), theme::ROLE_OUTPUT),
+    let (label, tint) = match section {
+        Panel::Options => ("options", theme::MUTE_COLOR),
+        Panel::Snapshots => ("snapshots", theme::YSIM),
+        Panel::Groups => ("groups", theme::ROLE_PLAYBACK),
+        Panel::Layout => ("mixer layout", theme::ROLE_OUTPUT),
     };
-    let tint = if LAYOUT.themed_card() {
-        accent
-    } else {
-        Color::from_rgb8(rgb.0, rgb.1, rgb.2)
-    };
-    let bg = if *LAYOUT == Layout::Classic {
-        match section {
-            Panel::Options => Color::from_rgb8(30, 45, 50),
-            Panel::Snapshots => Color::from_rgb8(111, 77, 50),
-            Panel::Groups => Color::from_rgb8(47, 70, 87),
-            Panel::Layout => Color::from_rgb8(68, 96, 65),
-        }
-    } else {
-        theme::blend(theme::SURFACE, tint, 0.12)
-    };
-    let label = if LAYOUT.slim() {
-        label.to_owned()
-    } else {
-        label.to_uppercase()
-    };
-    let mut name = text(label).size(10.0 * scale).width(Length::Fill);
-    if LAYOUT.slim() {
-        name = name.center();
-    }
+    let bg = theme::blend(theme::SURFACE, tint, 0.12);
+    let name = text(label)
+        .size(10.0 * scale)
+        .width(Length::Fill)
+        .center();
     button(
         row![name, text(if open { "−" } else { "+" }).size(12.0 * scale)]
             .align_y(iced::Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([if LAYOUT.slim() { 1.0 } else { 3.0 } * scale, 6.0 * scale])
+    .padding([1.0 * scale, 6.0 * scale])
     .style(move |_, status| button::Style {
         background: Some(
             theme::blend(
@@ -715,11 +616,7 @@ fn panel_header(section: Panel, open: bool, scale: f32) -> Element<'static, Mess
             )
             .into(),
         ),
-        text_color: if *LAYOUT == Layout::Classic {
-            Color::from_rgb8(204, 214, 219)
-        } else {
-            theme::blend(tint, Color::WHITE, 0.24)
-        },
+        text_color: theme::blend(tint, Color::WHITE, 0.24),
         border: iced::Border::default().rounded(3.0 * scale),
         ..Default::default()
     })
@@ -728,63 +625,19 @@ fn panel_header(section: Panel, open: bool, scale: f32) -> Element<'static, Mess
 }
 
 fn options_row<'a>(
-    stacked: bool,
     caption: &'a str,
     control: Element<'a, Message>,
     scale: f32,
 ) -> Element<'a, Message> {
-    let label = text(caption).size(10.0 * scale);
-    if stacked {
-        column![
-            label
-                .color(if *LAYOUT == Layout::Classic {
-                    theme::BG_DEEP
-                } else {
-                    theme::TEXT_SEC
-                })
-                .width(Length::Fill)
-                .center(),
-            control
-        ]
-        .into()
-    } else {
-        row![label.color(theme::TEXT_SEC).width(38.0 * scale), control]
-            .align_y(iced::Alignment::Center)
+    column![
+        text(caption)
+            .size(10.0 * scale)
+            .color(theme::TEXT_SEC)
             .width(Length::Fill)
-            .into()
-    }
-}
-
-fn option_cell(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let mut style = theme::segment_cell(active)(theme, status);
-        if *LAYOUT == Layout::Classic {
-            style.background = Some(
-                Color::from_rgba(
-                    0.0,
-                    0.1,
-                    0.15,
-                    if active || status == button::Status::Hovered {
-                        0.34
-                    } else {
-                        0.1
-                    },
-                )
-                .into(),
-            );
-            style.text_color = if status == button::Status::Disabled {
-                Color {
-                    a: 0.62,
-                    ..theme::BG_DEEP
-                }
-            } else if active {
-                Color::WHITE
-            } else {
-                theme::BG_DEEP
-            };
-        }
-        style
-    }
+            .center(),
+        control
+    ]
+    .into()
 }
 
 fn segmented_row<'a>(
@@ -799,13 +652,13 @@ fn segmented_row<'a>(
         button(text(left_label).size(theme::TEXT_XS * scale).center())
             .padding([2.0 * scale, 0.0])
             .width(Length::Fill)
-            .style(option_cell(left_active))
+            .style(theme::segment_cell(left_active))
             .on_press_maybe(on_left)
             .into(),
         button(text(right_label).size(theme::TEXT_XS * scale).center())
             .padding([2.0 * scale, 0.0])
             .width(Length::Fill)
-            .style(option_cell(!left_active))
+            .style(theme::segment_cell(!left_active))
             .on_press_maybe(on_right)
             .into(),
         scale,
@@ -821,20 +674,14 @@ fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Elem
             button(text(*label).size(theme::TEXT_XS * scale).center())
                 .padding([2.0 * scale, 0.0])
                 .width(Length::Fill)
-                .style(option_cell(*lit))
+                .style(theme::segment_cell(*lit))
                 .on_press_maybe(msg.clone()),
         );
     }
     container(r)
         .padding(1.0 * scale)
         .width(Length::Fill)
-        .style(|t| {
-            if *LAYOUT == Layout::Classic {
-                container::Style::default()
-            } else {
-                theme::segment_track(t)
-            }
-        })
+        .style(theme::segment_track)
         .into()
 }
 
@@ -847,13 +694,7 @@ fn segment_track<'a>(
     container(row![left, right].spacing(theme::SPACE_HAIRLINE * scale))
         .padding(1.0 * scale)
         .width(Length::Fill)
-        .style(|t| {
-            if *LAYOUT == Layout::Classic {
-                container::Style::default()
-            } else {
-                theme::segment_track(t)
-            }
-        })
+        .style(theme::segment_track)
         .into()
 }
 
@@ -867,130 +708,92 @@ fn slot_list<'a>(
     on_press: fn(u8) -> Message,
     scale: f32,
 ) -> Element<'a, Message> {
-    let compact = *LAYOUT == Layout::Compact;
-    let slim = LAYOUT.slim();
-    let size = if slim || compact {
-        theme::TEXT_XS
-    } else {
-        theme::TEXT_SM
-    } * scale;
-    let pad = [
-        if slim {
-            1.0
-        } else if compact {
-            3.0
-        } else {
-            2.0
-        } * scale,
-        theme::SPACE_SM * scale,
-    ];
+    let size = theme::TEXT_XS * scale;
+    let pad = [scale, theme::SPACE_SM * scale];
     let mut grid = column![];
-    let columns = if compact { 2 } else { 1 };
-    for first in (1..=count).step_by(columns) {
-        let mut line = row![].spacing(theme::SPACE_TIGHT * scale);
-        for n in first..=(first + columns as u8 - 1).min(count) {
-            let is_active = active == Some(n as usize);
-            // An empty slot is still clickable (selecting it is how you
-            // pick where "store" writes), but it reads as empty. Dimmer
-            // than a stored slot, yet clearly above the 0.4 of a disabled
-            // control, which it used to be mistaken for.
-            let is_stored = stored.get((n - 1) as usize).copied().unwrap_or(false);
-            let name_color = if is_stored || is_active {
-                None
-            } else {
-                Some(Color {
-                    a: 0.85,
-                    ..theme::TEXT_SEC
-                })
-            };
-            // The selected slot, modified since it was recalled or stored,
-            // carries a dot next to its name.
-            let label: Element<'a, Message> = if is_active && dirty {
-                row![
-                    text(format!("{prefix} {n}"))
-                        .size(size)
-                        .color_maybe(name_color),
-                    text("\u{25CF}")
-                        .size(theme::TEXT_MICRO * scale)
-                        .color(theme::ACCENT),
-                ]
-                .spacing(theme::SPACE_SM * scale)
-                .align_y(iced::Alignment::Center)
-                .into()
-            } else {
+    for n in 1..=count {
+        let is_active = active == Some(n as usize);
+        // An empty slot is still clickable (selecting it is how you
+        // pick where "store" writes), but it reads as empty. Dimmer
+        // than a stored slot, yet clearly above the 0.4 of a disabled
+        // control, which it used to be mistaken for.
+        let is_stored = stored.get((n - 1) as usize).copied().unwrap_or(false);
+        let name_color = if is_stored || is_active {
+            None
+        } else {
+            Some(Color {
+                a: 0.85,
+                ..theme::TEXT_SEC
+            })
+        };
+        // The selected slot, modified since it was recalled or stored,
+        // carries a dot next to its name.
+        let label: Element<'a, Message> = if is_active && dirty {
+            row![
                 text(format!("{prefix} {n}"))
                     .size(size)
-                    .color_maybe(name_color)
-                    .into()
-            };
-            let tip = if is_stored {
-                format!("Recall {prefix} {n}")
-            } else {
-                "Empty: select it, then store".to_string()
-            };
-            // TotalMix's slot: a small LED before the name, lit for the
-            // slot in use, half-lit for one that holds something, dark when
-            // empty; no box around the name, only a fill under the cursor.
-            let led = container(iced::widget::Space::new())
-                .width(Length::Fixed(
-                    if slim {
-                        25.0
-                    } else if compact {
-                        12.0
+                    .color_maybe(name_color),
+                text("\u{25CF}")
+                    .size(theme::TEXT_MICRO * scale)
+                    .color(theme::ACCENT),
+            ]
+            .spacing(theme::SPACE_SM * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
+        } else {
+            text(format!("{prefix} {n}"))
+                .size(size)
+                .color_maybe(name_color)
+                .into()
+        };
+        let tip = if is_stored {
+            format!("Recall {prefix} {n}")
+        } else {
+            "Empty: select it, then store".to_string()
+        };
+        // TotalMix's slot: a small LED before the name, lit for the
+        // slot in use, half-lit for one that holds something, dark when
+        // empty; no box around the name, only a fill under the cursor.
+        let led = container(iced::widget::Space::new())
+            .width(Length::Fixed(25.0 * scale))
+            .height(Length::Fixed(11.0 * scale))
+            .style(move |t| {
+                let mut led = theme::slot_led(is_active, is_stored)(t);
+                let color = if !is_active {
+                    theme::BORDER
+                } else if prefix == "Mix" {
+                    theme::YSIM
+                } else {
+                    theme::ROLE_OUTPUT
+                };
+                led.border.color = color;
+                led.background = Some(
+                    if is_active {
+                        theme::blend(theme::BG_DEEP, color, 0.34)
+                    } else if is_stored {
+                        theme::TEXT_SEC
                     } else {
-                        14.0
-                    } * scale,
-                ))
-                .height(Length::Fixed(if slim { 11.0 } else { 7.0 } * scale))
-                .style(move |t| {
-                    let mut led = theme::slot_led(is_active, is_stored)(t);
-                    if slim {
-                        let color = if *LAYOUT == Layout::Narrow {
-                            if is_active {
-                                if prefix == "Mix" {
-                                    theme::YSIM
-                                } else {
-                                    theme::ROLE_OUTPUT
-                                }
-                            } else {
-                                theme::BORDER
-                            }
-                        } else if is_active {
-                            Color::from_rgb8(235, 143, 74)
-                        } else {
-                            Color::from_rgb8(40, 47, 51)
-                        };
-                        led.border.color = color;
-                        led.background = Some(
-                            if is_active {
-                                theme::blend(theme::BG_DEEP, color, 0.34)
-                            } else if is_stored {
-                                theme::TEXT_SEC
-                            } else {
-                                color
-                            }
-                            .into(),
-                        );
+                        color
                     }
-                    led
-                });
-            line = line.push(iced::widget::tooltip(
-                button(
-                    row![led, label]
-                        .spacing(theme::SPACE_SM * scale)
-                        .align_y(iced::Alignment::Center),
-                )
+                    .into(),
+                );
+                led
+            });
+        grid = grid.push(iced::widget::tooltip(
+            button(
+                row![led, label]
+                    .spacing(theme::SPACE_SM * scale)
+                    .align_y(iced::Alignment::Center),
+            )
+            .padding(pad)
+            .width(Length::Fill)
+            .style(theme::slot_button(is_active))
+            .on_press(on_press(n)),
+            container(text(tip).size(size))
                 .padding(pad)
-                .width(Length::Fill)
-                .style(theme::slot_button(is_active))
-                .on_press(on_press(n)),
-                container(text(tip).size(size))
-                    .padding(pad)
-                    .style(theme::chip),
-                iced::widget::tooltip::Position::Bottom,
-            ));
-        }
-        grid = grid.push(line);
+                .style(theme::chip),
+            iced::widget::tooltip::Position::Bottom,
+        ));
     }
     grid.width(Length::Fill).into()
 }
@@ -1038,12 +841,9 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill);
 
-    let stacked = LAYOUT.slim() || state.sidebar_width < 152.0;
     use crate::app::RowMode;
     body = body.push(options_row(
-        stacked,
-        // "rows" as the caption keeps the three cells one word each: in
-        // a 210 px column "3 rows" / "2 rows" wrapped onto two lines.
+        // "rows" as the caption keeps the three cells one word each.
         "rows",
         segmented(
             &[
@@ -1077,7 +877,6 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         scale,
     );
     body = body.push(options_row(
-        stacked,
         "names",
         if has_labels {
             names
@@ -1091,7 +890,6 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     // the EQ. Only with a driver that can switch it.
     if state.device.meter_post_fx().is_some() {
         body = body.push(options_row(
-            stacked,
             "meters",
             segmented_row(
                 "pre fx",
@@ -1108,7 +906,6 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
     if state.device.rms_levels().is_some() {
         body = body.push(options_row(
-            stacked,
             "level",
             segmented_row(
                 "peak",
@@ -1122,7 +919,7 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         ));
     }
 
-    panel(header, body, true, scale)
+    panel(header, body, scale)
 }
 
 const SNAPSHOT_COUNT: u8 = 8;
@@ -1171,7 +968,7 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .on_press(Message::ToggleResetMix),
     );
 
-    panel(header, body, false, scale)
+    panel(header, body, scale)
 }
 
 /// Real — 4 groups, membership from the existing multi-select
@@ -1287,7 +1084,7 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_TIGHT * scale),
     );
 
-    panel(header, body, false, scale)
+    panel(header, body, scale)
 }
 
 const LAYOUT_COUNT: u8 = 6;
@@ -1341,5 +1138,5 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .on_press(Message::ToggleChannelLayout),
     );
 
-    panel(header, body, false, scale)
+    panel(header, body, scale)
 }

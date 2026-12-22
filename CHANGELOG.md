@@ -37,7 +37,7 @@
   loopback are now only in this panel.
 - GUI: the EQ panel is more compact, with its presets above the curve and a
   knob for the low cut's slope.
-- GUI: the output strip of the selected submix is highlighted.
+- GUI: the name of the selected submix's output strip is highlighted.
 - GUI: the output pair picked as Phones is shown as Phones 1 beside Main in
   the Control Room, and cannot be hidden.
 - GUI: strips no longer print MIC, INST, PB or OUT after their name.
