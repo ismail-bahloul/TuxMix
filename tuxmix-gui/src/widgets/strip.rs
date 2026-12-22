@@ -28,7 +28,7 @@ pub(crate) const STRIP_W: f32 = 80.0;
 pub(crate) const STRIP_GAP: f32 = 2.0;
 const SIDE_PADDING: f32 = 5.0;
 const GAIN_ROW_H: f32 = 18.0;
-const FOOTER_H: f32 = 22.0;
+pub const FOOTER_H: f32 = 22.0;
 /// Leave room for the selected card's border at every zoom.
 const CARD_INSET: f32 = 2.0;
 /// The numeric peak readout's row above the meter, at scale 1.
@@ -245,6 +245,9 @@ pub struct StripParams<'a> {
     /// Offers collapsing (the minus button, a double-click on the card).
     /// Off in the Quick view, whose two strips are meant to be large.
     pub can_collapse: bool,
+    /// Keeps the footer row, with the bus selector on inputs and playback.
+    /// Off in the Quick view, where the destination has its own picker.
+    pub has_footer: bool,
     pub scale: f32,
     /// Extra fader height in pixels, on top of `FADER_H * scale`. The
     /// mixer view sets it so the strips fill the window's height, as
@@ -1213,15 +1216,16 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     } else {
         iced::widget::Space::new().into()
     };
-    let footer = container(footer)
-        .center_x(Length::Fill)
-        .center_y(FOOTER_H * scale);
     let content = column![
         body,
         gain,
         iced::widget::Space::new().height(theme::SPACE_MD * scale),
-        footer,
     ]
+    .push(p.has_footer.then(|| {
+        container(footer)
+            .center_x(Length::Fill)
+            .center_y(FOOTER_H * scale)
+    }))
     .spacing(theme::SPACE_HAIRLINE)
     .width(Length::Fill);
 

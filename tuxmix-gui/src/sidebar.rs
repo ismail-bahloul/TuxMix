@@ -19,8 +19,7 @@
 //!
 //! * The device chip is the anchor: the only boxed, `TEXT_MD` element.
 //! * Panel headers carry the structure — accent tick + uppercase label +
-//!   trailing rule, the vocabulary `app.rs::section_header` already uses
-//!   in the mixer — and each panel's content is indented under them.
+//!   trailing rule — and each panel's content is indented under them.
 //! * Full-strength `ACCENT` is reserved for things that are actually on
 //!   (`theme::toggle_button`: the M/S pair, a group link). "Which side a
 //!   switch points at" and "which slot is selected" use the dim
@@ -679,12 +678,11 @@ fn hint<'a>(
     .into()
 }
 
-/// One panel's header — the sidebar's only structure. The same
-/// vocabulary as `app.rs::section_header` (accent tick, label, rule
-/// trailing right) at sidebar scale, with a collapse chevron at the end. This replaced a boxed chip: four
-/// identical bordered headers stacked in one column gave the panels
-/// exactly the weight of the controls inside them, so neither read as
-/// either.
+/// One panel's header — the sidebar's only structure: an accent tick, a
+/// label and a rule trailing right, with a collapse chevron at the end. This
+/// replaced a boxed chip: four identical bordered headers stacked in one
+/// column gave the panels exactly the weight of the controls inside them, so
+/// neither read as either.
 fn panel_header(label: &str, open: bool, on_toggle: Message, scale: f32) -> Element<'_, Message> {
     // The whole header is the toggle, the way collapsible sections work
     // in editors and design tools: the old "−"/"+" was a 10px target at

@@ -60,6 +60,9 @@
   TotalMix FX, instead of grey. A dot beside a row's name shows its signal,
   in place of the name turning green. Main and Phones 1 are named as in the
   Mixer, and FX Return and Outputs light up under the pointer like other rows.
+- Quick: larger strips, without the title or the source strip's bus selector,
+  which the Destination list already covers. The destination is no longer
+  highlighted, as it is always the selected submix.
 
 ## 0.3.25 (2026-12-20)
 

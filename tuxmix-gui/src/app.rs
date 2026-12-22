@@ -4580,10 +4580,13 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 View::Mixer => View::Matrix,
                 View::Matrix => View::Quick,
             };
+            close_route_flyout(state);
         }
         Message::SetView(v) => {
             state.view = v;
             state.matrix_hover = None;
+            // A bus selector left open would still be there in the Mixer.
+            close_route_flyout(state);
         }
         // Picking a scale sizes the strips by it, as TotalMix's "Set Scale
         // to" does, until the fit button turns the window fit back on.
@@ -7869,27 +7872,6 @@ fn latency_readout(state: &TuxMix, clock: PwClock) -> Element<'_, Message> {
 /// level with the sidebar's device card, which opens it.
 const POPOVER_TOP: f32 = theme::TOP_BAR_H;
 
-/// The Quick view's section label, with an accent
-/// tick and a rule trailing off to the right, instead of bare gray text that
-/// blends into the background.
-fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
-    row![
-        container(
-            iced::widget::Space::new()
-                .width(3.0 * scale)
-                .height(12.0 * scale)
-        )
-        .style(theme::accent_bar),
-        text(label)
-            .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
-        iced::widget::rule::horizontal(1),
-    ]
-    .spacing(theme::SPACE_LG)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
-
 /// A page's frame: the root background and padding, filling the window,
 /// and the click on empty space that clears the selection.
 fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -8348,6 +8330,7 @@ fn strip_params<'a>(
         collapsed: state.collapsed.contains(&cid),
         collapse_anim: state.collapse_anim.get(&cid).copied(),
         can_collapse: true,
+        has_footer: true,
         scale: state.ui_scale,
         fader_extra: 0.0,
         selected: state.selected.contains(&cid),
@@ -10440,7 +10423,7 @@ const QUICK_MANUAL_MULT: f32 = 1.8;
 /// source and one destination that matter are large, easy targets, so they
 /// take all the room there is, in height and in width (the two strips, the
 /// panel either has open, and the gaps, which all grow with the strips).
-/// The header and the captions are sized by the scale, `scale`; once a
+/// The hint and the captions are sized by the scale, `scale`; once a
 /// scale is picked (`strips_fit` off) the strips take it too, see
 /// `quick_view`.
 fn quick_fit(size: iced::Size, scale: f32, panels_unit: f32) -> f32 {
@@ -10458,13 +10441,13 @@ fn quick_fit(size: iced::Size, scale: f32, panels_unit: f32) -> f32 {
 /// The width, at strip scale 1, of the panel `cid`'s Quick block has open
 /// beside its strip (see `quick_block`), or 0 with none.
 fn quick_panel_unit(state: &TuxMix, cid: ChannelId) -> f32 {
-    use strip::FlyoutKind::{Eq, Route, Settings, Trim};
+    use strip::FlyoutKind::{Eq, Settings, Trim};
     let open = |k| state.flyout_open.contains(&(cid, k));
     if open(Settings) {
         SETTINGS_PANEL_W
     } else if open(Eq) {
         strip::EQ_FLYOUT_W
-    } else if open(Trim) || open(Route) {
+    } else if open(Trim) {
         strip::FLYOUT_W
     } else {
         0.0
@@ -10472,15 +10455,15 @@ fn quick_panel_unit(state: &TuxMix, cid: ChannelId) -> f32 {
 }
 
 /// The Quick content's height, split between the part sized by the zoom
-/// (the header, the captions: `QUICK_CHROME` at zoom 1) and the part the
+/// (the hint, the captions: `QUICK_CHROME` at zoom 1) and the part the
 /// two strips and their pickers take per unit of strip scale. Deliberately
 /// a little high: erring high leaves a few pixels free, while erring low
 /// would size a group that does not fit and clip it off at both ends.
-const QUICK_CHROME: f32 = 110.0;
-const QUICK_STRIP_UNIT: f32 = STRIP_CARD_H + 6.0;
+const QUICK_CHROME: f32 = 86.0;
+const QUICK_STRIP_UNIT: f32 = STRIP_CARD_H - strip::FOOTER_H + 6.0;
 
 /// A Quick block: the picker over the strip, with the panel the strip has
-/// open (Settings, EQ, Trim or the route list) to the strip's right. The
+/// open (Settings, EQ or Trim) to the strip's right. The
 /// panel is drawn at the strips' own scale and fills the strip's height, so
 /// it stays proportional to them; the picker keeps the strip's width.
 fn quick_block<'a>(
@@ -10492,7 +10475,7 @@ fn quick_block<'a>(
     strip_w: f32,
     big_scale: f32,
 ) -> Element<'a, Message> {
-    use strip::FlyoutKind::{Eq, Route, Settings, Trim};
+    use strip::FlyoutKind::{Eq, Settings, Trim};
     let open = |k| state.flyout_open.contains(&(cid, k));
     let panel = if open(Settings) {
         let w = SETTINGS_PANEL_W * big_scale;
@@ -10503,9 +10486,6 @@ fn quick_block<'a>(
     } else if open(Trim) {
         let w = strip::FLYOUT_W * big_scale;
         Some((trim_popover(state, cid, w, big_scale), w))
-    } else if open(Route) {
-        let w = strip::FLYOUT_W * big_scale;
-        Some((route_popover(state, w, big_scale), w))
     } else {
         None
     };
@@ -10616,6 +10596,10 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             p.collapsed = false;
             p.collapse_anim = None;
             p.can_collapse = false;
+            // The picker above chooses the bus, for both strips.
+            p.has_footer = false;
+            // Always the submix here, so the highlight would say nothing.
+            p.active_submix = false;
         }
         // Named and metered as the Mixer's output strip is: a linked pair
         // is one "AN1/2" bus with both channels' meters, not its left half.
@@ -10666,7 +10650,6 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             .align_y(iced::Alignment::Center);
 
         column![
-            section_header("QUICK CONTROL", scale),
             text("Choose a source and a destination, then set how loud the source is there. Tab switches to the Mixer.")
                 .color(theme::TEXT_SEC)
                 .size(theme::TEXT_XS * scale),
@@ -10682,7 +10665,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
     // single sentence instead of a page of controls; the scrolling page the
     // other views use is the fallback for small windows and a zoomed-in UI.
     // Centered *horizontally* only: centering it vertically too left a dead
-    // band between the top bar and the QUICK CONTROL header that read as a
+    // band between the top bar and the view's first line that read as a
     // layout bug (asked to be removed, 2026-10-16). The height is per unit
     // of `scale`, so it grows with the zoom the same way the content it
     // measures does.
@@ -13500,6 +13483,20 @@ mod tests {
         assert_eq!(prefs_of(&state).engine_force_quantum, Some(0));
     }
 
+    /// The Quick view has no bus selector to close the Mixer's with.
+    #[test]
+    fn changing_view_closes_the_bus_selector() {
+        let route = (ChannelId::Input(0), strip::FlyoutKind::Route);
+        for leave in [Message::TabPressed, Message::SetView(super::View::Quick)] {
+            let mut state = new(true, None, None);
+            state.view = super::View::Mixer;
+            let _ = update(&mut state, Message::ToggleFlyout(route.0, route.1));
+            assert!(state.flyout_open.contains(&route));
+            let _ = update(&mut state, leave);
+            assert!(!state.flyout_open.contains(&route));
+        }
+    }
+
     #[test]
     fn quick_strips_fill_the_view() {
         use super::quick_fit;
@@ -13513,7 +13510,7 @@ mod tests {
         let narrow = quick_fit(Size::new(500.0, 2000.0), 1.0, 0.0);
         assert!(narrow < tall, "{narrow}");
         assert!(quick_fit(Size::new(500.0, 2000.0), 1.0, strip::EQ_FLYOUT_W) < narrow);
-        // A larger interface makes the header taller, which the strips
+        // A larger interface makes the captions taller, which the strips
         // give back, but does not grow them.
         assert!(quick_fit(Size::new(3000.0, 1000.0), 1.5, 0.0) < tall);
     }
