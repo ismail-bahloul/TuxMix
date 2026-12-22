@@ -80,6 +80,8 @@ TotalMix FX.
   channels. Only the left one reached the reverb and the echo. With driver
   0.2.12 or newer the pair also goes in as stereo, left and right, as in
   TotalMix FX; with an older one it stays mono.
+  The echo keeps the two sides apart; TuxMix's reverb mixes its input to
+  mono, so its tail stays centred.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
 - GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
   to the top.
