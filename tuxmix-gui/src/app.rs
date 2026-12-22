@@ -43,6 +43,34 @@ pub(crate) fn out_label(state: &TuxMix, pair: usize) -> &'static str {
     state.device.profile().pair_label(pair)
 }
 
+/// The submix buses as the bus selectors list them: the user's name for the
+/// output, else `out_label`. Picked by pair and not by name, since two
+/// outputs can carry the same one.
+fn bus_choices(state: &TuxMix) -> Vec<ExtChoice> {
+    (0..state.device.output_pair_count())
+        .map(|pair| ExtChoice {
+            pair: Some(pair),
+            label: bus_label(state, pair, BUS_LABEL_MAX),
+        })
+        .collect()
+}
+
+/// The longest name a list of buses shows whole, and the foot of a strip,
+/// which is narrower. The name the user gives has no limit of its own.
+const BUS_LABEL_MAX: usize = 14;
+const BUS_LABEL_STRIP_MAX: usize = 10;
+
+fn bus_label(state: &TuxMix, pair: usize, max: usize) -> String {
+    let Some(name) = user_label(state, ChannelId::Output(pair * 2)) else {
+        return out_label(state, pair).to_string();
+    };
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let short: String = name.chars().take(max - 1).collect();
+    format!("{}\u{2026}", short.trim_end())
+}
+
 /// The output pair the Control Room shows as Main: the one picked with
 /// "assign" (`TuxMix::main_out`), else the device profile's (PH3/4 on the
 /// Babyface Pro). `None` when the unit has no Main at all.
@@ -564,8 +592,8 @@ fn takeover_on(state: &TuxMix, kind: Takeover) -> bool {
     state.takeover.as_ref().is_some_and(|t| t.kind == kind)
 }
 
-/// One entry of the device panel's "ext. input" list: an input pair, or
-/// none.
+/// One entry of a list of channel pairs (the device panel's "Ext. input",
+/// the Submix field), or none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtChoice {
     pub pair: Option<usize>,
@@ -6868,7 +6896,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             };
         let mut output_knobs = row![
             knob_cell(
-                "pitch",
+                "Pitch",
                 knob(Knob {
                     tint: None,
                     value: settings.pitch_percent,
@@ -6888,7 +6916,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         // in the settings panel of each stereo strip instead.
         if state.device.has_width() {
             output_knobs = output_knobs.push(knob_cell(
-                "width",
+                "Width",
                 knob(Knob {
                     tint: None,
                     value: settings.width,
@@ -6967,7 +6995,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             let inputs = state.device.inputs();
             let mut choices = vec![ExtChoice {
                 pair: None,
-                label: "none".to_string(),
+                label: "None".to_string(),
             }];
             for pair in 0..inputs.len() / 2 {
                 choices.push(ExtChoice {
@@ -6990,7 +7018,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             let outputs = |skip: Option<usize>| {
                 std::iter::once(ExtChoice {
                     pair: None,
-                    label: "none".to_string(),
+                    label: "None".to_string(),
                 })
                 .chain(
                     (0..state.device.output_pair_count())
@@ -7014,7 +7042,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                 };
             let main_b = list(outputs(main), state.main_b, Message::SetMainB);
             let phones = list(outputs(None), state.phones, Message::SetPhones);
-            // "none" stands for the Main here.
+            // `None` stands for the Main here.
             let cue_choices = vec![
                 ExtChoice {
                     pair: None,
@@ -7032,7 +7060,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             // Mixer Settings > Talkback > Input: one input channel.
             let talk_choices: Vec<ExtChoice> = std::iter::once(ExtChoice {
                 pair: None,
-                label: "none".to_string(),
+                label: "None".to_string(),
             })
             .chain(inputs.iter().enumerate().map(|(i, c)| ExtChoice {
                 pair: Some(i),
@@ -7046,7 +7074,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             );
             let room_knobs = row![
                 knob_cell(
-                    "ext. gain",
+                    "Ext. gain",
                     knob(Knob {
                         tint: None,
                         value: state.ext_gain_db,
@@ -7064,7 +7092,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                     }),
                 ),
                 knob_cell(
-                    "talkback",
+                    "Talkback",
                     knob(Knob {
                         tint: None,
                         value: state.talkback_dim_db,
@@ -8003,15 +8031,11 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // no reason to keep two separate homes for one feature.
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
-    let labels = state.device.profile().pair_labels();
-    let submix = pick_list(
-        labels.clone(),
-        Some(out_label(state, state.sel_out)),
-        move |label| {
-            let idx = labels.iter().position(|l| *l == label).unwrap_or(0);
-            Message::SelectOutput(idx)
-        },
-    )
+    let buses = bus_choices(state);
+    let current = buses.get(state.sel_out).cloned();
+    let submix = pick_list(buses, current, |c: ExtChoice| {
+        Message::SelectOutput(c.pair.unwrap_or(0))
+    })
     .style(theme::pick_list)
     .menu_style(theme::menu)
     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -8272,7 +8296,7 @@ fn strip_params<'a>(
     let base = strip::StripParams {
         cid,
         output_idx,
-        out_label: out_label(state, output_idx),
+        out_label: bus_label(state, output_idx, BUS_LABEL_STRIP_MAX),
         // The three per-kind literals below spread this one, so the
         // capability is read once. See `RmeDevice::protocol_features`.
         protocol_features: state.device.protocol_features(),
@@ -8591,9 +8615,9 @@ fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
 /// `.clip(true)` keeps the list from spilling out past it mid-animation.
 fn route_popover(state: &TuxMix, width: f32, scale: f32) -> Element<'_, Message> {
     let mut list = column![].spacing(theme::SPACE_TIGHT);
-    for (idx, label) in state.device.profile().pair_labels().iter().enumerate() {
+    for idx in 0..state.device.output_pair_count() {
         list = list.push(
-            button(text(*label).size(theme::TEXT_SM * scale))
+            button(text(bus_label(state, idx, BUS_LABEL_MAX)).size(theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 // The bus a strip routes to is a position, not an "on"
@@ -9337,10 +9361,19 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             .align_y(iced::Alignment::Center),
         )
         .padding([2.0 * scale, 0.0])
-        .style(|_| container::background(theme::BG_DEEP)),
+        .style(|_| {
+            container::background(theme::BG_DEEP)
+                .border(iced::border::rounded(iced::border::bottom_right(theme::RADIUS_MD - 1.0)))
+        }),
     );
 
     container(col)
+        // Off the panel's hairline, which the low cut's darker band hid.
+        .padding(iced::Padding {
+            right: 1.0,
+            bottom: 1.0,
+            ..iced::Padding::ZERO
+        })
         .width(Length::Fixed(width))
         .height(Length::Fill)
         .style(theme::flyout_panel)
@@ -10533,34 +10566,25 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
     // (the centered form needs the available size, which a `Length::Fill`
     // cannot provide inside the page's scrollable), so it only captures
     // owned or copyable data and clones what it needs per call.
-    // The destination picker lists the submix buses by the same names the
-    // rest of the UI uses for them (a user label on an output strip
-    // included), and selecting one is exactly the top bar's Submix field.
-    let dest_labels: Vec<String> = (0..state.device.output_pair_count())
-        .map(|i| {
-            user_label(state, ChannelId::Output(i * 2))
-                .unwrap_or(out_label(state, i))
-                .to_string()
-        })
-        .collect();
+    // The destination picker is the top bar's Submix field again.
+    let buses = bus_choices(state);
 
     let build_content = move |big_scale: f32| -> Element<'_, Message> {
         let labels_for_pick = labels.clone();
         let cids = cids.clone();
         let strip_w = strip::STRIP_W * big_scale;
-        fn styled<'p>(
-            p: iced::widget::PickList<'p, String, Vec<String>, String, Message>,
+        fn styled<'p, T: ToString + PartialEq + Clone + 'p>(
+            p: iced::widget::PickList<'p, T, Vec<T>, T, Message>,
             scale: f32,
             width: f32,
-        ) -> iced::widget::PickList<'p, String, Vec<String>, String, Message> {
+        ) -> iced::widget::PickList<'p, T, Vec<T>, T, Message> {
             p.style(theme::pick_list)
                 .menu_style(theme::menu)
                 .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
                 .text_size(theme::TEXT_MD * scale)
                 .width(Length::Fixed(width))
         }
-        let picker_style = |p| styled(p, scale, strip_w);
-        let source_picker = picker_style(
+        let source_picker = styled(
             pick_list(labels.clone(), current.clone(), move |label| {
                 let idx = labels_for_pick
                     .iter()
@@ -10569,16 +10593,18 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
                 Message::QuickChannelSelected(cids[idx])
             })
             .placeholder("select..."),
+            scale,
+            strip_w,
         );
-        let dest_for_pick = dest_labels.clone();
-        let dest_picker = picker_style(pick_list(
-            dest_labels.clone(),
-            dest_labels.get(sel_out).cloned(),
-            move |label| {
-                let idx = dest_for_pick.iter().position(|l| *l == label).unwrap_or(0);
-                Message::SelectOutput(idx)
-            },
-        ));
+        let dest_picker = styled(
+            pick_list(
+                buses.clone(),
+                buses.get(sel_out).cloned(),
+                |c: ExtChoice| Message::SelectOutput(c.pair.unwrap_or(0)),
+            ),
+            scale,
+            strip_w,
+        );
 
         // `sel_out` indexes the 6 *submix pairs* (the profile's pair labels), but
         // `device.outputs()` is a flat list of individual physical
@@ -10602,7 +10628,8 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             p.active_submix = false;
         }
         // Named and metered as the Mixer's output strip is: a linked pair
-        // is one "AN1/2" bus with both channels' meters, not its left half.
+        // is one bus ("Main", "AS1/2") with both channels' meters, not its
+        // left half.
         if state.device.output_linked(sel_out) {
             let l = sel_out * 2;
             if let Some(right) = state.device.outputs().get(l + 1) {
@@ -10611,6 +10638,9 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             dest_params.meter2 = state.output_meters.get(l + 1).map(MeterAnim::frame);
             dest_params.clip2 = state.output_meters.get(l + 1).is_some_and(|m| m.clipped);
             dest_params.meter2_available = output_meter_available(state, l + 1);
+            if let Some(role) = control_room_name(state, dest_cid) {
+                dest_params.name = role.to_string();
+            }
         }
 
         // Each block is caption, picker, strip: the picker sits on the
@@ -13481,6 +13511,21 @@ mod tests {
         assert_eq!(state.engine.unwrap().effective_quantum(), 128, "simulated");
         assert_eq!(state.engine_force_quantum, 0, "remembered choice untouched");
         assert_eq!(prefs_of(&state).engine_force_quantum, Some(0));
+    }
+
+    /// Two outputs with one name stay two entries, each picking its own bus.
+    #[test]
+    fn renamed_outputs_keep_their_name_and_their_bus_in_the_submix_list() {
+        let mut state = new(true, None, None);
+        state.labels.insert(ChannelId::Output(0), "Monitors".into());
+        state.labels.insert(ChannelId::Output(4), "Monitors".into());
+        state.labels.insert(ChannelId::Output(6), "Headphones upstairs".into());
+        let buses = super::bus_choices(&state);
+        assert_eq!(buses[0].label, "Monitors");
+        assert_eq!(buses[1].label, "PH3/4");
+        assert_eq!(buses[3].label, "Headphones up\u{2026}");
+        assert_eq!((buses[0].pair, buses[2].pair), (Some(0), Some(2)));
+        assert_ne!(buses[0], buses[2]);
     }
 
     /// The Quick view has no bus selector to close the Mixer's with.

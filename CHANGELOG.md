@@ -62,7 +62,11 @@
   Mixer, and FX Return and Outputs light up under the pointer like other rows.
 - Quick: larger strips, without the title or the source strip's bus selector,
   which the Destination list already covers. The destination is no longer
-  highlighted, as it is always the selected submix.
+  highlighted, as it is always the selected submix, and is named Main or
+  Phones 1 as in the Mixer.
+- GUI: a renamed output has its own name in the Submix field and the bus
+  selectors too.
+- GUI: the Settings window is taller, and shows its General page whole.
 
 ## 0.3.25 (2026-12-20)
 

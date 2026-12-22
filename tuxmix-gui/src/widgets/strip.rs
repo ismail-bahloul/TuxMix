@@ -139,8 +139,8 @@ impl CollapseAnim {
 pub struct StripParams<'a> {
     pub cid: ChannelId,
     pub output_idx: usize,
-    /// The bus name of `output_idx` ("AN1/2"), from the device profile.
-    pub out_label: &'static str,
+    /// The bus name of `output_idx` ("AN1/2"), or the user's.
+    pub out_label: String,
     /// Whether the connection this strip is drawn for can drive RME's own
     /// protocol (see `RmeDevice::protocol_features`). False on the
     /// class-compliant personality, where EQ, Trim, Phase, Split and
@@ -1188,8 +1188,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     }
     let footer: Element<'_, Message> = if !matches!(cid, ChannelId::Output(_)) {
         let arrow_width = 12.0 * scale;
+        // Slightly smaller for a long name, as on a collapsed strip.
+        let size = (85.0 / p.out_label.chars().count().max(1) as f32)
+            .clamp(theme::TEXT_MICRO, theme::TEXT_XS);
         let label = text(p.out_label)
-            .size(theme::TEXT_XS * scale)
+            .size(size * scale)
             .wrapping(advanced_text::Wrapping::None)
             .width(Length::Fill)
             .align_x(alignment::Horizontal::Center);
@@ -1197,7 +1200,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             button(
                 row![
                     iced::widget::Space::new().width(arrow_width),
-                    label,
+                    // Clipped: a name in wide letters stops at the arrow.
+                    container(label).width(Length::Fill).clip(true),
                     Canvas::new(StripIcon::Chevron)
                         .width(arrow_width)
                         .height(SIDE_BTN_H * scale),
