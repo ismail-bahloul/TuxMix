@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-22)
+
+The three views, the effects and the Control Room have been redrawn, closer to
+TotalMix FX.
 
 ### Added
 - GUI: Settings > General can keep the levels and mutes of Main, Main B and
@@ -74,9 +77,11 @@
 
 ### Fixed
 - Kernel driver: the FX send of a linked AN 1/2 or AN 3/4 pair is set on both
-  channels. Only the left one reached the reverb and the echo. With a driver
-  newer than 0.2.11 the pair also goes in as stereo, left and right, as in
+  channels. Only the left one reached the reverb and the echo. With driver
+  0.2.12 or newer the pair also goes in as stereo, left and right, as in
   TotalMix FX; with an older one it stays mono.
+  The echo keeps the two sides apart; TuxMix's reverb mixes its input to
+  mono, so its tail stays centred.
 - GUI: a volume fader moves over its whole range. Its cap stopped near -63 dB
   and just below +6 dB while the level still changed.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
