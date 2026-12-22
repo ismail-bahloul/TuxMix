@@ -19,10 +19,12 @@ use crate::theme;
 
 const DB_MIN: f32 = -65.0;
 const CAP_W: f32 = 12.0;
-const CAP_H: f32 = 18.0;
+const PANEL_CAP_H: f32 = 18.0;
+const STRIP_CAP_H: f32 = 20.0;
 
 struct FxSlider<Message> {
     db: f32,
+    strip: bool,
     /// The top of the travel, dB.
     top: f32,
     scale: f32,
@@ -42,10 +44,14 @@ struct State {
 }
 
 impl<Message> FxSlider<Message> {
+    fn cap_height(&self) -> f32 {
+        self.scale * if self.strip { STRIP_CAP_H } else { PANEL_CAP_H }
+    }
+
     /// The level after dragging `dy` pixels (down is positive) from `from`
     /// dB, on a slider `height` pixels tall: the cap moves with the cursor.
     fn dragged(&self, from: f32, dy: f32, height: f32) -> f32 {
-        let span = (height - CAP_H * self.scale).max(1.0);
+        let span = (height - self.cap_height()).max(1.0);
         let level = (from - dy / span * (self.top - DB_MIN)).clamp(DB_MIN, self.top);
         (level * 10.0).round() / 10.0
     }
@@ -130,7 +136,9 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let s = self.scale;
-        let cap_h = CAP_H * s;
+        let cap_h = self.cap_height();
+        // Strip rails line up with the main fader. Panel rails end at the grip centre.
+        let inset = if self.strip { 0.0 } else { cap_h / 2.0 };
         let cap_w = CAP_W * s;
         let rail_w = 4.0 * s;
         let x = bounds.width / 2.0;
@@ -139,8 +147,8 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
 
         let rail = Path::new(|b| {
             b.rounded_rectangle(
-                Point::new(x - rail_w / 2.0, cap_h / 2.0),
-                Size::new(rail_w, (bounds.height - cap_h).max(0.0)),
+                Point::new(x - rail_w / 2.0, inset),
+                Size::new(rail_w, (bounds.height - 2.0 * inset).max(0.0)),
                 (rail_w / 2.0).into(),
             )
         });
@@ -154,7 +162,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
             let fill = Path::new(|b| {
                 b.rounded_rectangle(
                     Point::new(x - s, top),
-                    Size::new(2.0 * s, (bounds.height - cap_h / 2.0 - top).max(0.0)),
+                    Size::new(2.0 * s, (bounds.height - inset - top).max(0.0)),
                     (rail_w / 2.0).into(),
                 )
             });
@@ -223,7 +231,17 @@ pub fn fx_slider<'a, Message: Clone + 'a>(
     on_change: impl Fn(f32) -> Message + 'static,
     on_reset: Message,
 ) -> Element<'a, Message> {
-    fx_slider_to(db, 0.0, width, height, scale, on_change, on_reset)
+    Canvas::new(FxSlider {
+        db,
+        strip: true,
+        top: 0.0,
+        scale,
+        on_change: Box::new(on_change),
+        on_reset,
+    })
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(height))
+    .into()
 }
 
 /// `fx_slider` with its travel going up to `top` dB instead of 0.
@@ -238,6 +256,7 @@ pub fn fx_slider_to<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     Canvas::new(FxSlider {
         db,
+        strip: false,
         top,
         scale,
         on_change: Box::new(on_change),
@@ -253,7 +272,18 @@ mod tests {
     use super::*;
 
     fn slider(db: f32) -> FxSlider<()> {
-        FxSlider { db, top: 0.0, scale: 1.0, on_change: Box::new(|_| ()), on_reset: () }
+        FxSlider { db, strip: true, top: 0.0, scale: 1.0, on_change: Box::new(|_| ()), on_reset: () }
+    }
+
+    #[test]
+    fn strip_drag_tracks_the_grip_at_double_zoom() {
+        let mut s = slider(0.0);
+        s.scale = 2.0;
+        assert_eq!(s.cap_height(), 40.0);
+        assert_eq!(s.dragged(0.0, 48.0, 136.0), -32.5);
+        assert_eq!(s.dragged(0.0, 96.0, 136.0), DB_MIN);
+        s.strip = false;
+        assert_eq!(s.cap_height(), 36.0);
     }
 
     #[test]
@@ -262,7 +292,7 @@ mod tests {
         // No movement, no change: a click does not jump.
         assert_eq!(s.dragged(-10.0, 0.0, 56.0), -10.0);
         // The whole travel down takes it from the top to the floor.
-        let span = 56.0 - CAP_H;
+        let span = 56.0 - STRIP_CAP_H;
         assert_eq!(s.dragged(0.0, span, 56.0), DB_MIN);
         // Up past the top stops there.
         assert_eq!(s.dragged(-10.0, -500.0, 56.0), 0.0);
@@ -276,6 +306,7 @@ mod tests {
         use iced::widget::canvas::Program;
         let s = FxSlider {
             db: -30.0,
+            strip: true,
             top: 0.0,
             scale: 1.0,
             on_change: Box::new(|db| db),

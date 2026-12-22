@@ -29,14 +29,16 @@ pub(crate) const STRIP_GAP: f32 = 2.0;
 const SIDE_PADDING: f32 = 5.0;
 const GAIN_ROW_H: f32 = 18.0;
 pub const FOOTER_H: f32 = 22.0;
-/// Leave room for the selected card's border at every zoom.
+/// Leave room for the card border at every zoom.
 const CARD_INSET: f32 = 2.0;
 /// The numeric peak readout's row above the meter, at scale 1.
 pub(crate) const PEAK_ROW_H: f32 = 24.0;
 /// Space between the bottom of the fader's travel and the dB readout.
 const FADER_BOTTOM_GAP: f32 = 5.0;
 /// Height of the thin FX fader in a strip's right column.
-const FX_SLIDER_H: f32 = 56.0;
+const FX_SLIDER_H: f32 = 68.0;
+/// Extra breathing room before the first button when the row is tall enough.
+const FX_BUTTON_GAP: f32 = 8.0;
 /// The shortest the FX fader gets when the strip's fader is shortened:
 /// shorter, and it is too small to grab without catching it by mistake.
 const FX_SLIDER_MIN_H: f32 = 32.0;
@@ -256,7 +258,6 @@ pub struct StripParams<'a> {
     /// level with its neighbours' faders.
     pub fader_extra: f32,
     pub selected: bool,
-    pub hovered: bool,
 }
 
 enum StripIcon {
@@ -393,6 +394,7 @@ pub(crate) fn hint<'a>(
 struct RotatedLabel {
     text: String,
     size: f32,
+    color: Color,
 }
 
 impl<Message> canvas::Program<Message> for RotatedLabel {
@@ -420,7 +422,7 @@ impl<Message> canvas::Program<Message> for RotatedLabel {
             frame.fill_text(canvas::Text {
                 content: self.text.clone(),
                 position: Point::ORIGIN,
-                color: theme::TEXT_PRIMARY,
+                color: self.color,
                 size: self.size.into(),
                 align_x: advanced_text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
@@ -431,9 +433,9 @@ impl<Message> canvas::Program<Message> for RotatedLabel {
     }
 }
 
-fn rotated_label<'a, Msg: 'a + Clone>(text: String, size: f32) -> Element<'a, Msg> {
+fn rotated_label<'a, Msg: 'a + Clone>(text: String, size: f32, color: Color) -> Element<'a, Msg> {
     // Fills what its band leaves it (see `collapsed_strip`).
-    Canvas::new(RotatedLabel { text, size })
+    Canvas::new(RotatedLabel { text, size, color })
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -601,7 +603,10 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // over the top of the band, so the meters stay on the row's grid.
     let name = short_label(&p.name);
     let size = (104.0 / name.chars().count().max(1) as f32).clamp(8.0, theme::TEXT_MD);
-    let label = rotated_label(name.to_string(), size * scale);
+    let color = if p.active_submix { theme::ROLE_OUTPUT } else { theme::TEXT_PRIMARY };
+    let label = container(rotated_label(name.to_string(), size * scale, color))
+        .style(theme::strip_name(p.selected))
+        .into();
     let label: Element<'a, Message> = match p.tag_color {
         Some(color) => iced::widget::stack![
             label,
@@ -664,7 +669,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     mouse_area(
         container(rows)
-            .style(theme::strip_panel(p.active_submix, p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
+            .style(theme::strip_panel(joined_panel(p.open_flyout), p.tag_color))
             .padding(iced::Padding {
                 top: theme::SPACE_SM * scale,
                 left: CARD_INSET,
@@ -676,8 +681,6 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     )
     .on_press(Message::StripClicked(cid))
     .on_double_click(Message::ToggleCollapse(cid))
-    .on_enter(Message::StripHovered(Some(cid)))
-    .on_exit(Message::StripHovered(None))
     .into()
 }
 
@@ -737,15 +740,16 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // (see `app.rs::settings_popover`) — 48V/PAD/Sensitivity/Gain are
     // just the input-only additions to the same panel.
     let has_settings = true;
-    let header = header_row(
+    let header = container(header_row(
         cid,
         &p.name,
         p.type_tag,
-        p.tag_color,
+        if p.active_submix { Some(theme::ROLE_OUTPUT) } else { p.tag_color },
         p.renaming,
         p.rename_buf,
         scale,
-    );
+    ))
+    .style(theme::strip_name(p.selected));
 
     let mute_btn = hint(
         button(switch_label("M", theme::TEXT_SM * scale))
@@ -1048,7 +1052,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 Message::FxSendChanged(cid, off),
             ),
         };
-        icon_col = icon_col.push(hint(
+        let extra_gap = (room(gap) - fx_slider_h).clamp(0.0, FX_BUTTON_GAP * scale);
+        let slider = hint(
             fx_slider(
                 db,
                 SIDE_BTN_W * scale,
@@ -1062,7 +1067,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 _ => "FX send (double-click: off)",
             },
             scale,
-        ));
+        );
+        icon_col = icon_col.push(container(slider).padding(iced::Padding {
+            bottom: extra_gap,
+            ..Default::default()
+        }));
     }
     let control = |content: Element<'a, Message>, active, lit, message, label: &'static str| {
         hint(
@@ -1243,7 +1252,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // strip then apply to the whole selection at once.
     let card = mouse_area(
         container(content)
-            .style(theme::strip_panel(p.active_submix, p.selected, p.hovered, joined, p.tag_color))
+            .style(theme::strip_panel(joined, p.tag_color))
             .padding(iced::Padding {
                 bottom: CARD_INSET,
                 left: CARD_INSET,
@@ -1253,9 +1262,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .width(Length::Fixed(w * scale))
             .clip(true),
     )
-    .on_press(Message::StripClicked(cid))
-    .on_enter(Message::StripHovered(Some(cid)))
-    .on_exit(Message::StripHovered(None));
+    .on_press(Message::StripClicked(cid));
     if p.can_collapse {
         card.on_double_click(Message::ToggleCollapse(cid)).into()
     } else {

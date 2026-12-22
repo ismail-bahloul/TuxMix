@@ -10,7 +10,7 @@ use iced::{Background, Border, Color, Shadow};
 
 // Identity: the app icon is a black tile with a silver mark, so the UI
 // is graphite surfaces, silver text and white for anything that is "on"
-// (lit toggles, the selected strip, the active view, the section ticks).
+// (lit toggles, the active view, the section ticks).
 // Hue is information, never decoration, and each hue keeps the meaning
 // TotalMix FX gives it, so a TotalMix user scans the mixer the same way:
 // cyan = mute, amber = solo and attention (simulated, the meter's -6 dB
@@ -37,7 +37,7 @@ pub const TEXT_PRIMARY: Color = Color::from_rgb8(0xf2, 0xf3, 0xf5);
 /// The mark's own silver (`#b4b4b4` in the icon's gradient), dimmed one
 /// step: labels, secondary text, inactive controls.
 pub const TEXT_SEC: Color = Color::from_rgb8(0xa3, 0xa5, 0xab);
-/// "Engaged": every lit toggle, the selected strip's border, the section
+/// "Engaged": every lit toggle, the section
 /// ticks, the active view. It is the icon's own white, so the loudest
 /// state on screen is always the same color as the mark.
 pub const ACCENT: Color = Color::from_rgb8(0xf2, 0xf3, 0xf5);
@@ -329,25 +329,11 @@ pub(crate) fn blend(base: Color, tint: Color, amount: f32) -> Color {
     }
 }
 
-/// A strip's card — same as `panel`, but with an accent-colored border
-/// when part of the active multi-selection (Ctrl/Shift+click), so grouped
-/// mute/solo/collapse actions have a clear "this is what I'm about to
-/// affect" indicator. Every card has the same background: a per-type
-/// tint (even at 3 %) made an INST card read brown next to its row.
-/// `hovered` is ignored whenever `selected` is true — a strip that's part
-/// of the active multi-selection already has the loudest border in the
-/// row; a hover glow on top of that would just be visual noise competing
-/// with itself. Plain `container::Style` closures don't get a `Status` the
-/// way `button`'s do, so this hover state has to be tracked explicitly
-/// (`TuxMix::hovered_strip`, driven by `mouse_area::on_enter`/`on_exit` in
-/// `widgets/strip.rs`) rather than read off the widget itself.
+/// Keep the strip surface stable while hovering or switching submixes.
 /// `joined` squares the right-hand corners, where an opened panel
 /// (`flyout_panel`) is attached. `tag` is the strip's colour from the
 /// Channel Layout: as in TotalMix, it tints the whole card and its border.
 pub fn strip_panel(
-    active_submix: bool,
-    selected: bool,
-    hovered: bool,
     joined: bool,
     tag: Option<Color>,
 ) -> impl Fn(&iced::Theme) -> container::Style {
@@ -357,39 +343,19 @@ pub fn strip_panel(
             base.background = Some(Background::Color(blend(SURFACE, tag, 0.16)));
             base.border.color = blend(BORDER, tag, 0.7);
         }
-        if active_submix {
-            let surface = tag.map_or(SURFACE, |color| blend(SURFACE, color, 0.16));
-            base.background = Some(Background::Color(blend(surface, STRIP_INK, 0.22)));
-        }
         if joined {
             base.border.radius = iced::border::Radius::new(0.0).left(RADIUS_MD);
         }
-        if selected {
-            container::Style {
-                border: Border {
-                    color: ACCENT,
-                    width: 2.0,
-                    ..base.border
-                },
-                ..base
-            }
-        } else if hovered {
-            container::Style {
-                border: Border {
-                    color: FADER,
-                    width: 1.0,
-                    ..base.border
-                },
-                shadow: Shadow {
-                    color: Color { a: 0.12, ..ACCENT },
-                    offset: iced::Vector::new(0.0, 0.0),
-                    blur_radius: 10.0,
-                },
-                ..base
-            }
-        } else {
-            base
-        }
+        base
+    }
+}
+
+/// Keep Ctrl/Shift groups visible where the user selects them.
+pub fn strip_name(selected: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: selected.then_some(Background::Color(ACCENT_DIM)),
+        border: iced::Border::default().rounded(RADIUS_SM),
+        ..Default::default()
     }
 }
 
@@ -758,47 +724,6 @@ pub fn segment_cell(active: bool) -> impl Fn(&iced::Theme, button::Status) -> bu
 }
 
 
-/// A collapsible section header (`sidebar::panel_header`): no fill at all,
-/// even under the cursor, since a hover box around a whole header row
-/// would outweigh the panel it heads. Hover only brightens the chevron;
-/// the tick, label and rule keep their own colors.
-pub fn header_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
-    button::Style {
-        background: None,
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => TEXT_PRIMARY,
-            _ => TEXT_SEC,
-        },
-        border: Border::default(),
-        shadow: Shadow::default(),
-        snap: false,
-    }
-}
-
-/// The sidebar's device chip as a button: the `chip` look at rest, the
-/// field-style ring under the cursor and while the popover it opens is up.
-pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let background = match status {
-            button::Status::Pressed => blend(BG_DEEP, Color::BLACK, PRESS_DARKEN),
-            button::Status::Hovered => blend(BG_DEEP, SURFACE_HI, 0.5),
-            _ => BG_DEEP,
-        };
-        button::Style {
-            background: Some(Background::Color(background)),
-            text_color: TEXT_PRIMARY,
-            border: Border {
-                color: if open || hovered { FADER } else { BORDER },
-                width: 1.0,
-                radius: RADIUS_MD.into(),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
-    }
-}
-
 /// Edge controls on the strip share a flat fill with the card's outline.
 pub fn strip_edge(open: bool, radius: iced::border::Radius) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
@@ -849,12 +774,6 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// The small white tick to the left of a section header label.
-pub fn accent_bar(_theme: &iced::Theme) -> container::Style {
-    tinted_bar(ACCENT)
-}
-
-/// `accent_bar` in a role colour (the right-hand panels' headers).
 pub fn tinted_bar(color: Color) -> container::Style {
     container::Style {
         background: Some(Background::Color(color)),
@@ -1092,10 +1011,6 @@ pub fn band_switch(
         ..base
     }
 }
-
-/// A snapshot / layout slot's LED, at scale 1.
-pub const SLOT_LED_W: f32 = 12.0;
-pub const SLOT_LED_H: f32 = 7.0;
 
 /// The LED in front of a snapshot or layout slot, as in TotalMix: lit
 /// white for the slot in use, a dim fill for one that holds something,

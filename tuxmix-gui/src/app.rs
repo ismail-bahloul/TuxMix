@@ -1639,10 +1639,6 @@ pub enum Message {
     /// Plain click on genuinely empty page background clears the
     /// selection — see `page_frame()`.
     ClearSelection,
-    /// The cursor just entered (`Some`) or left (`None`) a strip's card —
-    /// drives the hover border/glow. See `TuxMix::hovered_strip`.
-    StripHovered(Option<ChannelId>),
-
     /// The OSC worker (see `osc.rs`) just started — carries the sender
     /// used to push outgoing feedback packets back out over UDP. Only
     /// fires if `--osc` was passed; `state.osc_tx` stays `None` otherwise.
@@ -2127,12 +2123,6 @@ pub struct TuxMix {
     /// point (letting you grow/shrink a range interactively) the way
     /// Explorer/Finder do.
     pub select_anchor: Option<ChannelId>,
-    /// Which strip the cursor is currently over, if any — drives the hover
-    /// border/glow in `theme::strip_panel`. Plain `container::Style`
-    /// closures don't get a hover `Status` the way `button`'s do, so this
-    /// has to be tracked explicitly via `mouse_area::on_enter`/`on_exit`
-    /// (see `widgets/strip.rs`) rather than read off the widget itself.
-    pub hovered_strip: Option<ChannelId>,
     /// Port config for the OSC control surface — `None` unless `--osc` was
     /// passed, in which case `subscription()` starts the worker.
     pub osc_config: Option<OscConfig>,
@@ -2656,7 +2646,6 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         pending_resize_width: None,
         selected: HashSet::new(),
         select_anchor: None,
-        hovered_strip: None,
         osc_on: osc_config.is_some(),
         osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
@@ -4130,7 +4119,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EditChanged(_)
             | Message::StripClicked(_)
             | Message::ClearSelection
-            | Message::StripHovered(_)
             | Message::OscReady(_)
             | Message::OscLog(_)
             | Message::ToggleOscLog
@@ -5146,7 +5134,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.selected.clear();
             state.select_anchor = None;
         }
-        Message::StripHovered(h) => state.hovered_strip = h,
         Message::EditStart(cid, buf) => {
             state.editing = Some(cid);
             state.edit_buf = buf;
@@ -7994,11 +7981,15 @@ fn top_bar_fit(width: f32, scale: f32, osc: bool) -> TopBarFit {
     }
 }
 
-/// The top bar, laid out for the width it actually gets (beside the
-/// sidebar, whatever the window), at the fixed height the sidebar's title
-/// row lines up with.
+/// Keep the edge tab against the divider even when the tools scroll.
 fn top_bar(state: &TuxMix) -> Element<'_, Message> {
-    container(responsive(move |size| top_bar_at(state, size.width)))
+    container(row![
+        container(responsive(move |size| top_bar_at(state, size.width)))
+            .width(Length::Fill)
+            .height(Length::Fill),
+        sidebar::panel_toggle(state.sidebar_open, state.ui_scale),
+    ].align_y(iced::Alignment::Center))
+        .style(theme::top_bar)
         .height(Length::Fixed(theme::TOP_BAR_H * state.ui_scale))
         .width(Length::Fill)
         .into()
@@ -8133,10 +8124,6 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // The app's own settings (background, autostart, meters...): reachable
     // from the tray menu and Ctrl+, too, but a window without a tray had no
     // way to them that could be seen.
-    // A tool, not a fourth view: the view tabs' style made it read as one,
-    // though it opens a window. The gear alone, the usual sign for an
-    // app's settings; the device card uses another sign ("•••") for the
-    // card's own panel, so the two are never mistaken for one another.
     bar = bar.push(
         iced::widget::tooltip(
             iced::widget::button(text("\u{2699}").size(theme::TEXT_LG * scale).center())
@@ -8155,10 +8142,6 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
         .gap(4.0 * scale),
     );
 
-    // A fixed height (`theme::TOP_BAR_H`, see `top_bar`) the sidebar's
-    // title row is aligned to: the bar spans the mixer's width only, and
-    // the sidebar runs the window's full height beside it, its title on
-    // the same line.
     let pad = if tight { theme::SPACE_SM } else { theme::SPACE_XXL } * scale;
     let bar: Element<'_, Message> = if fit == TopBarFit::Scroll {
         // No visible scrollbar: it would sit on the tabs. The wheel and a
@@ -8377,7 +8360,6 @@ fn strip_params<'a>(
         scale: state.ui_scale,
         fader_extra: 0.0,
         selected: state.selected.contains(&cid),
-        hovered: state.hovered_strip == Some(cid),
     };
 
     match cid {
@@ -11585,10 +11567,10 @@ mod tests {
     fn ui_only_messages_do_not_grow_the_undo_stack() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::Tick);
-        let _ = update(&mut state, Message::StripHovered(Some(ChannelId::Input(0))));
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(2)));
         assert!(
             state.undo_stack.is_empty(),
-            "Tick/hover are UI-only and shouldn't be undoable steps"
+            "Tick/submix changes are UI-only and shouldn't be undoable steps"
         );
     }
 
@@ -13278,7 +13260,7 @@ mod tests {
         apply_prefs(
             &mut state,
             crate::prefs::Prefs {
-                sidebar_width: Some(170.0),
+                sidebar_width: Some(sidebar::MIN_WIDTH - 2.0),
                 ..Default::default()
             },
         );
