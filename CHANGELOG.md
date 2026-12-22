@@ -54,8 +54,9 @@
   shorter fader with a grey rail. Their switch and type list sit in
   lighter bands at the top of the card. The effects and the Control Room's
   buttons are a little wider.
-- GUI: the Control Room's buttons are larger and sorted in blocks, in the
-  style of the strips' Mute and CUE.
+- GUI: the Control Room's buttons are sorted in four blocks, as in TotalMix
+  FX. "assign" opens the choice of Main Out, Main Out B, Phones 1 and Cue in
+  their place. Store shows the level it holds for Recall.
 - Matrix: gains other than 0 dB are green figures on a faint green cell, as in
   TotalMix FX, instead of grey. A dot beside a row's name shows its signal,
   in place of the name turning green. Main and Phones 1 are named as in the

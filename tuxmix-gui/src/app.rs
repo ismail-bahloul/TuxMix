@@ -1729,6 +1729,8 @@ pub enum Message {
     DimToggle,
     /// Control Room: flips Main Mono (`RmeDevice::set_main_mono`).
     MonoToggle,
+    /// Swap the monitor controls for the output assignment selectors.
+    ToggleRoomAssign,
     /// Control Room "assign": the output pair the Main stands for.
     SetMainOut(usize),
     /// Control Room: the Main's FX return off, and back (`set_mute_fx`).
@@ -1991,6 +1993,7 @@ pub struct TuxMix {
     /// The Main volume stored for Recall. Host-side, as in TotalMix: the
     /// unit has no register for it (`PROTOCOL.md`, cap_dim.pcap).
     pub main_recall: Option<f32>,
+    room_assign: bool,
     /// The output pair picked as Main ("assign"), `None` for the
     /// profile's. Saved in the prefs.
     pub main_out: Option<usize>,
@@ -2603,6 +2606,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         main_recall: None,
+        room_assign: false,
         main_out: None,
         soft_dim: None,
         soft_cue: None,
@@ -4078,6 +4082,7 @@ fn is_undoable(message: &Message) -> bool {
     !matches!(
         message,
         Message::Tick
+            | Message::ToggleRoomAssign
             | Message::StoreRecall
             | Message::SetView(_)
             | Message::QuickChannelSelected(_)
@@ -4712,6 +4717,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.rename_buf.clear();
             } else if state.editing.is_some() {
                 state.editing = None;
+            } else if state.view == View::Mixer {
+                state.room_assign = false;
             }
         }
         Message::Mute(cid, m) => {
@@ -5598,6 +5605,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.show_reset_mix = false;
             apply_reset_mix(state, kind);
         }
+        Message::ToggleRoomAssign => state.room_assign = !state.room_assign,
         Message::StoreRecall => {
             state.main_recall = main_pair(state)
                 .and_then(|pair| state.device.outputs().get(pair * 2))
@@ -7021,21 +7029,6 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             // TotalMix's assign menu: Main Out B and Phones 1, then where
             // a CUE plays.
             let main = main_pair(state);
-            let outputs = |skip: Option<usize>| {
-                std::iter::once(ExtChoice {
-                    pair: None,
-                    label: "None".to_string(),
-                })
-                .chain(
-                    (0..state.device.output_pair_count())
-                        .filter(move |&p| Some(p) != skip)
-                        .map(|p| ExtChoice {
-                            pair: Some(p),
-                            label: out_label(state, p).to_string(),
-                        }),
-                )
-                .collect::<Vec<_>>()
-            };
             let list =
                 |choices: Vec<ExtChoice>, now: Option<usize>, on: fn(Option<usize>) -> Message| {
                     let current = choices.iter().find(|c| c.pair == now).cloned();
@@ -7046,21 +7039,11 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                         .text_size(theme::TEXT_MD * scale)
                         .width(Length::Fill)
                 };
-            let main_b = list(outputs(main), state.main_b, Message::SetMainB);
-            let phones = list(outputs(None), state.phones, Message::SetPhones);
+            let main_b = list(monitor_choices(state, main), state.main_b, Message::SetMainB);
+            let phones = list(monitor_choices(state, None), state.phones, Message::SetPhones);
             // `None` stands for the Main here.
-            let cue_choices = vec![
-                ExtChoice {
-                    pair: None,
-                    label: "Main".to_string(),
-                },
-                ExtChoice {
-                    pair: Some(0),
-                    label: "Phones".to_string(),
-                },
-            ];
             let cue_now = state.cue_to_phones.then_some(0);
-            let cue_to = list(cue_choices, cue_now, |p| {
+            let cue_to = list(cue_choices(), cue_now, |p| {
                 Message::SetCueToPhones(p.is_some())
             });
             // Mixer Settings > Talkback > Input: one input channel.
@@ -10264,127 +10247,295 @@ fn fx_card_room(scale: f32) -> f32 {
     fx_card_width(scale) + theme::SPACE_XXL * scale
 }
 
-/// The buttons beside Main: assign, Dim, Recall, Mono, Mute FX, then Store.
-/// Mute FX turns the Main's FX return off and back, as TotalMix FX 2.10
-/// does (a capture of it on a Babyface Pro FS, 2026-12-05).
-///
-/// `stretch` makes the card as tall as the Main strip beside it. A row that
-/// scrolls sideways cannot offer that: iced's horizontal `scrollable` lays
-/// its content out with the page's unbounded height and forgets that the
-/// page compresses `Fill` to its siblings, so a `Fill` height there comes out
-/// infinite (and its scrollbar, drawn at that height, off screen, which
-/// the software renderer cannot even build). Such a row gets the card at its
-/// natural height instead.
-fn control_room_buttons(
-    state: &TuxMix,
-    width: f32,
-    stretch: bool,
-    scale: f32,
-) -> Element<'_, Message> {
-    let cell = move |label: &'static str| {
-        button(
-            container(text(label).size(theme::TEXT_XS * scale))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-        )
-        .padding(0)
-        .width(Length::Fill)
-        .height(18.0 * scale)
+/// Output assignments shared by Device settings and the mixer's Assign panel.
+fn monitor_choices(state: &TuxMix, skip: Option<usize>) -> Vec<ExtChoice> {
+    std::iter::once(ExtChoice {
+        pair: None,
+        label: "None".into(),
+    })
+    .chain(
+        (0..state.device.output_pair_count())
+            .filter(|&p| Some(p) != skip)
+            .map(|pair| ExtChoice {
+                pair: Some(pair),
+                label: out_label(state, pair).into(),
+            }),
+    )
+    .collect()
+}
+
+fn cue_choices() -> Vec<ExtChoice> {
+    vec![
+        ExtChoice {
+            pair: None,
+            label: "Main".into(),
+        },
+        ExtChoice {
+            pair: Some(0),
+            label: "Phones".into(),
+        },
+    ]
+}
+
+/// Assign replaces the controls in place, keeping the Main and Phones strips visible.
+fn room_assignments(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    let list = |choices: Vec<ExtChoice>, now, on: fn(Option<usize>) -> Message| {
+        let current = choices.iter().find(|c| c.pair == now).cloned();
+        pick_list(choices, current, move |c: ExtChoice| on(c.pair))
+            .style(theme::pick_list)
+            .menu_style(theme::menu)
+            .padding([2.0 * scale, 4.0 * scale])
+            .text_size(theme::TEXT_XS * scale)
+            .width(Length::Fill)
     };
-    // The same look as M and CUE on the Main strip beside them.
-    let lit = |on: bool| {
-        theme::strip_switch(on, false, theme::ACCENT, (theme::RADIUS_SM * scale).into())
-    };
-    // The unit's Main Mono only acts on the profile's Main.
-    let has_mono = state.device.has_main_mono() && main_is_native(state);
-    // TotalMix's "assign > Main Out": which output pair the Main is.
+    let main = main_pair(state);
     let choices: Vec<MainChoice> = (0..state.device.output_pair_count())
         .map(|pair| MainChoice {
             pair,
             label: out_label(state, pair),
         })
         .collect();
-    let current = main_pair(state).and_then(|p| choices.get(p).copied());
-    // No tooltip: it would sit over the list as it opens.
-    let assign = pick_list(choices, current, |c: MainChoice| {
+    let current = main.and_then(|p| choices.get(p).copied());
+    let out = pick_list(choices, current, |c: MainChoice| {
         Message::SetMainOut(c.pair)
     })
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+    .padding([2.0 * scale, 4.0 * scale])
     .text_size(theme::TEXT_XS * scale)
     .width(Length::Fill);
-    // TotalMix's blocks: what the Main is, its level, what it plays, then
-    // talkback. Store only sets what Recall goes back to, and comes last.
-    let blocks: [Vec<Element<'_, Message>>; 5] = [
-        vec![assign.into()],
-        vec![
-            cell("dim")
-                .style(lit(dim_engaged(state)))
-                .on_press(Message::DimToggle)
-                .into(),
-            cell("recall")
-                .style(lit(false))
-                .on_press_maybe(state.main_recall.map(|_| Message::RecallMain))
-                .into(),
-            // Dimmed, not pressable, on a driver without a Main Mono
-            // Switch, or with the Main away from the profile's pair.
-            cell("mono")
-                .style(lit(state.device.settings().main_mono && has_mono))
-                .on_press_maybe(has_mono.then_some(Message::MonoToggle))
-                .into(),
-        ],
-        vec![
-            // Pressable once a Main Out B is assigned in the device panel.
-            cell("speaker B")
-                .style(lit(state.speaker_b.is_some()))
-                .on_press_maybe(state.main_b.map(|_| Message::SpeakerBToggle))
-                .into(),
-            // Pressable once an input pair is picked in the device panel.
-            cell("ext. input")
-                .style(lit(takeover_on(state, Takeover::ExtInput)))
-                .on_press_maybe(state.ext_input.map(|_| Message::ExtInputToggle))
-                .into(),
-            // Only where the driver has FX returns.
-            cell("mute FX")
-                .style(lit(state.mute_fx.is_some()))
-                .on_press_maybe(
-                    state
-                        .device
-                        .has_fx_levels()
-                        .then_some(Message::MuteFxToggle),
-                )
-                .into(),
-        ],
-        // Pressable once a talkback input is picked in the device panel, as
-        // TotalMix's does nothing without one.
-        vec![cell("talkback")
-            .style(lit(takeover_on(state, Takeover::Talkback)))
-            .on_press_maybe(state.talkback_input.map(|_| Message::TalkbackToggle))
-            .into()],
-        vec![cell("store").style(lit(false)).on_press(Message::StoreRecall).into()],
-    ];
-    // A stretched card shares its spare height between the blocks.
-    let (gap, height) = if stretch {
-        (Length::Fill, Length::Fill)
-    } else {
-        (Length::Fixed(theme::SPACE_SM * scale), Length::Shrink)
+    let label = |s: &'static str| {
+        text(s)
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC)
+            .center()
+            .width(Length::Fill)
     };
-    let mut content = column![].height(height);
-    for (i, block) in blocks.into_iter().enumerate() {
-        if i > 0 {
-            content = content
-                .push(iced::widget::Space::new().height(gap))
-                .push(iced::widget::rule::horizontal(1))
-                .push(iced::widget::Space::new().height(gap));
+    column![
+        column![label("Main Out"), out],
+        column![
+            label("Main Out B"),
+            list(
+                monitor_choices(state, main),
+                state.main_b,
+                Message::SetMainB
+            )
+        ],
+        column![
+            label("Phones 1"),
+            list(
+                monitor_choices(state, None),
+                state.phones,
+                Message::SetPhones
+            )
+        ],
+        column![
+            label("Cue to"),
+            list(cue_choices(), state.cue_to_phones.then_some(0), |p| {
+                Message::SetCueToPhones(p.is_some())
+            })
+        ],
+    ]
+    .spacing(theme::SPACE_LG * scale)
+    .padding(theme::SPACE_SM * scale)
+    .into()
+}
+
+/// Four sections follow the Babyface mixer. Only a pinned card can use
+/// vertical Fill: a horizontally scrolling row offers unbounded height.
+fn control_room_buttons(
+    state: &TuxMix,
+    width: f32,
+    stretch: bool,
+    scale: f32,
+) -> Element<'_, Message> {
+    use crate::widgets::source_icon::{self, Source, SourceIcon};
+    let cell = |label: &'static str, on: bool, action: Option<Message>, tip: &'static str| {
+        let mut content = row![].spacing(3.0 * scale).align_y(iced::Alignment::Center);
+        if label == "talkback" {
+            content = content.push(
+                iced::widget::canvas(SourceIcon {
+                    source: Source::Mic,
+                    color: if on { theme::TEXT_PRIMARY } else { theme::TEXT_SEC },
+                    scale,
+                })
+                .width(source_icon::ICON_W * scale)
+                .height(source_icon::ICON_H * scale),
+            );
         }
-        content = content.push(column(block).spacing(theme::SPACE_SM * scale));
+        let content = content.push(text(label).size(theme::TEXT_XS * scale));
+        strip::hint(
+            button(
+                container(content)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .height(20.0 * scale)
+            .style(theme::strip_switch(
+                on,
+                false,
+                theme::ACCENT,
+                (4.0 * scale).into(),
+            ))
+            .on_press_maybe(action),
+            tip,
+            scale,
+        )
+    };
+    let assign = button(
+        text(if state.room_assign {
+            "done  ▴"
+        } else {
+            "assign  ▾"
+        })
+        .size(theme::TEXT_XS * scale)
+        .center()
+        .width(Length::Fill),
+    )
+    .padding(0)
+    .height(19.0 * scale)
+    .width(Length::Fill)
+    .style(theme::strip_switch(
+        false,
+        false,
+        theme::ACCENT,
+        100.0.into(),
+    ))
+    .on_press(Message::ToggleRoomAssign);
+    let mut body = column![container(assign).padding([11.0 * scale, 9.0 * scale])];
+    let height = if stretch {
+        Length::Fill
+    } else {
+        Length::Shrink
+    };
+    let divider = || {
+        container(
+            iced::widget::Space::new()
+                .height(2.0 * scale)
+                .width(Length::Fill),
+        )
+        .style(|_| container::Style {
+            background: Some(theme::BG_DEEP.into()),
+            ..Default::default()
+        })
+    };
+    if state.room_assign {
+        body = body.push(divider()).push(room_assignments(state, scale));
+    } else {
+        let mono = state.device.has_main_mono() && main_is_native(state);
+        let levels = column![
+            cell(
+                "dim",
+                dim_engaged(state),
+                Some(Message::DimToggle),
+                "Dim Main"
+            ),
+            cell(
+                "recall",
+                false,
+                state.main_recall.map(|_| Message::RecallMain),
+                if state.main_recall.is_some() {
+                    "Recall the stored Main level"
+                } else {
+                    "Store a Main level first"
+                }
+            ),
+            cell(
+                "mono",
+                mono && state.device.settings().main_mono,
+                mono.then_some(Message::MonoToggle),
+                if mono {
+                    "Sum Main to mono"
+                } else {
+                    "Mono requires the device's native Main output"
+                }
+            ),
+        ];
+        let sources = column![
+            cell(
+                "speaker B",
+                state.speaker_b.is_some(),
+                state.main_b.map(|_| Message::SpeakerBToggle),
+                if state.main_b.is_some() {
+                    "Switch speakers"
+                } else {
+                    "Assign Main Out B first"
+                }
+            ),
+            cell(
+                "ext. input",
+                takeover_on(state, Takeover::ExtInput),
+                state.ext_input.map(|_| Message::ExtInputToggle),
+                if state.ext_input.is_some() {
+                    "Monitor external input"
+                } else {
+                    "Choose Ext. input in Device settings"
+                }
+            ),
+            cell(
+                "mute FX",
+                state.mute_fx.is_some(),
+                state
+                    .device
+                    .has_fx_levels()
+                    .then_some(Message::MuteFxToggle),
+                "Mute the Main effects return"
+            ),
+        ];
+        for group in [levels, sources] {
+            body = body.push(divider()).push(
+                container(group.spacing(10.0 * scale))
+                    .padding([6.0 * scale, 10.0 * scale])
+                    .width(Length::Fill)
+                    .center_y(if stretch {
+                        Length::FillPortion(3)
+                    } else {
+                        Length::Shrink
+                    }),
+            );
+        }
+        let talk = cell(
+            "talkback",
+            takeover_on(state, Takeover::Talkback),
+            state.talkback_input.map(|_| Message::TalkbackToggle),
+            if state.talkback_input.is_some() {
+                "Talk to Phones"
+            } else {
+                "Choose Talkback in Device settings"
+            },
+        );
+        let store_label = state
+            .main_recall
+            .map_or_else(|| "store".to_owned(), |v| format!("store · {}", db_text(v)));
+        let store = strip::hint(
+            button(
+                text(store_label)
+                    .size(theme::TEXT_XS * scale)
+                    .center()
+                    .width(Length::Fill),
+            )
+            .padding(2.0 * scale)
+            .style(theme::ghost_button)
+            .on_press(Message::StoreRecall),
+            "Store the current Main level for Recall",
+            scale,
+        );
+        let footer = column![talk, iced::widget::Space::new().height(height), store]
+            .padding([6.0 * scale, 7.0 * scale])
+            .spacing(3.0 * scale)
+            .height(if stretch {
+                Length::FillPortion(2)
+            } else {
+                Length::Shrink
+            });
+        body = body.push(divider()).push(footer);
     }
-    container(content)
-        .padding(theme::SPACE_MD * scale)
-        .width(Length::Fixed(width))
+    container(body.height(height))
+        .width(width)
         .height(height)
-        .style(theme::side_panel)
+        .style(theme::panel)
         .into()
 }
 
@@ -12138,6 +12289,25 @@ mod tests {
         let _ = update(&mut state, Message::SetMainOut(0));
         assert!(state.mute_fx.is_none());
         assert_eq!(state.device.fx_return(main), -6.0);
+    }
+
+    #[test]
+    fn control_room_assignment_panel_only_changes_the_view() {
+        let mut state = new(true, None, None);
+        state.view = super::View::Mixer;
+        let main = super::main_pair(&state);
+        assert!(!state.room_assign);
+        let _ = update(&mut state, Message::ToggleRoomAssign);
+        assert!(state.room_assign);
+        assert!(!super::changes_prefs(&Message::ToggleRoomAssign));
+        assert!(!is_undoable(&Message::ToggleRoomAssign));
+        let choices = super::monitor_choices(&state, main);
+        assert_eq!(choices.len(), state.device.output_pair_count());
+        assert_eq!(choices[0].pair, None);
+        assert!(choices.iter().all(|c| c.pair != main));
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.room_assign);
+        assert_eq!(super::main_pair(&state), main);
     }
 
     /// "assign" moves the Main to another output pair, and back.
