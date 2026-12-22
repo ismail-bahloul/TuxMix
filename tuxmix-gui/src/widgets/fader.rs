@@ -542,6 +542,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
             draw_meter(
                 &mut frame,
                 meter_rect,
+                METER_W * self.scale,
                 self.meter,
                 self.scale,
                 (self.meter_available, self.clip),
@@ -694,11 +695,23 @@ const FILL_ALPHA: f32 = 0.92;
 fn draw_meter(
     frame: &mut Frame,
     r: Rectangle,
+    track_width: f32,
     level: MeterFrame,
     scale: f32,
     (available, clip): (bool, bool),
     right: Option<(MeterFrame, bool, bool)>,
 ) {
+    // A linked meter shares one background. Keep it through peak hold,
+    // including when only the right channel carries signal.
+    let live = |m: MeterFrame, valid| valid && m.value.max(m.peak) > SIGNAL_LEVEL;
+    if live(level, available) || right.is_some_and(|(m, valid, _)| live(m, valid)) {
+        let origin = Point::new(r.center_x() - track_width / 2.0, r.y);
+        let size = Size::new(track_width, r.height);
+        frame.fill(
+            &Path::new(|b| b.rounded_rectangle(origin, size, (2.0 * scale).into())),
+            theme::METER_TRACK,
+        );
+    }
     let Some((level2, available2, clip2)) = right else {
         let width = MONO_METER_W * scale;
         let mono = Rectangle {
@@ -735,22 +748,6 @@ fn draw_meter_bar(
     let radius = (METER_RADIUS * scale).min(fill_w / 2.0);
     let clip_h = CLIP_H * scale;
 
-    // Background/fill are measured against the *full* `r`, exactly like
-    // `draw_ruler`'s ticks and the fader cap next to it — previously
-    // this track was inset by the clip-LED's reserved strip, so a
-    // signal's fill top landed a few px below its own ruler gridline at
-    // every dB value, worst right at 0 dBFS (fixed as its own residual,
-    // right after the linear-vs-tapered curve fix below fixed the
-    // *shape* of that same mismatch). The clip LED is drawn last (see
-    // below) and fully opaque, so it still reads as a distinct control
-    // sitting on top of the meter, not blended into it — it just no
-    // longer reserves its own dead strip that the fill could never
-    // reach.
-    frame.fill(
-        &Path::new(|b| b.rounded_rectangle(r.position(), r.size(), radius.into())),
-        theme::BG_DEEP,
-    );
-
     if !available {
         // A handful of short dashes down the middle of the track, in a
         // dim neutral gray — reads as "N/A" without needing text layout
@@ -772,6 +769,10 @@ fn draw_meter_bar(
                 theme::METER_NA,
             );
         }
+        return;
+    }
+
+    if !clipping && l.max(level.peak) <= SIGNAL_LEVEL {
         return;
     }
 
@@ -1179,17 +1180,12 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let bar_w = 14.0 * self.scale;
-        frame.fill(
-            &Path::new(|b| b.rounded_rectangle(
-                Point::ORIGIN, bounds.size(), (3.0 * self.scale).into(),
-            )),
-            theme::BG_DEEP,
-        );
         let bar_x = ((bounds.width - bar_w) / 2.0).max(0.0);
         let meter_rect = Rectangle::new(Point::new(bar_x, 0.0), Size::new(bar_w, bounds.height));
         draw_meter(
             &mut frame,
             meter_rect,
+            bounds.width,
             self.level,
             self.scale,
             (self.available, self.clip),

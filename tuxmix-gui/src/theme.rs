@@ -93,7 +93,9 @@ pub const CAP_RIDGE_HI: Color = Color::from_rgba8(0xff, 0xff, 0xff, 0.65);
 pub const CAP_RIDGE_LO: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.25);
 
 // ── Meters ───────────────────────────────────────────────────────────
-/// The well a level meter is drawn in, darker than `BG_DEEP`.
+/// Subtle recess behind a live meter. Silent meters show the strip itself.
+pub const METER_TRACK: Color = Color::from_rgb8(0x16, 0x17, 0x1a);
+/// Deep shadows on the fader cap and its centre line.
 pub const METER_WELL: Color = Color::from_rgb8(0x08, 0x08, 0x0a);
 /// The dashes of a meter with no level data on this backend.
 pub const METER_NA: Color = Color::from_rgb8(0x3a, 0x3a, 0x3e);
