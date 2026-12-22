@@ -73,6 +73,8 @@
   channels. Only the left one reached the reverb and the echo. They still go
   in as mono: the driver sends each analog input to both sides.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
+- GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
+  to the top.
 
 ## 0.3.25 (2026-12-20)
 

@@ -88,9 +88,12 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                 state.grab = Some((pos.y, self.db.clamp(DB_MIN, self.top)));
                 Some(canvas::Action::capture())
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let (y0, from) = state.grab?;
-                let db = self.dragged(from, position.y - y0, bounds.height);
+                // Not the event's own position: in a scrolled page, only the
+                // cursor is moved along with the strips.
+                let y = cursor.land().position()?.y;
+                let db = self.dragged(from, y - y0, bounds.height);
                 Some(canvas::Action::publish((self.on_change)(db)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -266,6 +269,33 @@ mod tests {
         // A few pixels down lowers it a little.
         let d = s.dragged(-10.0, 4.0, 56.0);
         assert!(d < -10.0 && d > -20.0, "{d}");
+    }
+
+    #[test]
+    fn a_drag_in_a_scrolled_page_does_not_jump() {
+        use iced::widget::canvas::Program;
+        let s = FxSlider {
+            db: -30.0,
+            top: 0.0,
+            scale: 1.0,
+            on_change: Box::new(|db| db),
+            on_reset: 0.0,
+        };
+        let mut state = State::default();
+        // The page is scrolled by 300: the window's 100 is the page's 400.
+        let bounds = Rectangle::new(Point::new(0.0, 380.0), Size::new(18.0, 56.0));
+        let at = |y: f32| mouse::Cursor::Available(Point::new(9.0, y + 300.0));
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let _ = s.update(&mut state, &press, bounds, at(100.0));
+        let moved = canvas::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(9.0, 99.0),
+        });
+        // Off the strip too, where the cursor is levitating.
+        for cursor in [at(99.0), at(99.0).levitate()] {
+            let action = s.update(&mut state, &moved, bounds, cursor).unwrap();
+            let db = action.into_inner().0.unwrap();
+            assert!(db > -30.0 && db < -27.0, "{db}");
+        }
     }
 
     /// Notches that come faster than the strip is redrawn all count.
