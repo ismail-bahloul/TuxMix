@@ -71,8 +71,9 @@
 
 ### Fixed
 - Kernel driver: the FX send of a linked AN 1/2 or AN 3/4 pair is set on both
-  channels. Only the left one reached the reverb and the echo. They still go
-  in as mono: the driver sends each analog input to both sides.
+  channels. Only the left one reached the reverb and the echo. With a driver
+  newer than 0.2.11 the pair also goes in as stereo, left and right, as in
+  TotalMix FX; with an older one it stays mono.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
 - GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
   to the top.

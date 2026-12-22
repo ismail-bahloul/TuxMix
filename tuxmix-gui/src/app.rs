@@ -1024,6 +1024,9 @@ impl RmeDevice for DeviceHandle {
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_phase(idx, invert))
     }
+    fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, sync_fx_send_links())
+    }
     fn has_fx_levels(&self) -> bool {
         delegate!(self, has_fx_levels())
     }
@@ -4373,6 +4376,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if !restoring {
                     sync_main_out(state);
                     sync_meter_post_fx(state);
+                    // A card that is going away fails here and is seen
+                    // as gone just below.
+                    let _ = state.device.sync_fx_send_links();
                 }
                 state.connected = state.device.is_connected();
                 if !state.connected && !state.explicit_mock {
