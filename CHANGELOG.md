@@ -27,8 +27,35 @@
   amber above -6 dBFS; the red mark is kept for clipping.
 - GUI: a strip's bus selector spans the full width of its footer, and the
   gain readout drops the "dB" suffix. Mute lights cyan and Solo orange,
-  the pan knob shows its position as a coloured arc, and the trim, phase,
-  settings and EQ buttons share one flat style.
+  the pan knob shows its position as a coloured arc, and the settings and
+  EQ buttons share one flat style.
+- GUI: strips are narrower and closer together, and the peak readout shows
+  tenths of a dB under Mute and Solo. Collapsed strips are narrower too and
+  keep CUE on the outputs.
+- GUI: the settings panel of a strip follows the channel's type, as in
+  TotalMix FX. Controls TuxMix cannot drive are greyed out. Phase invert and
+  loopback are now only in this panel.
+- GUI: the EQ panel is more compact, with its presets above the curve and a
+  knob for the low cut's slope.
+- GUI: the output strip of the selected submix is highlighted.
+- GUI: the output pair picked as Phones is shown as Phones 1 beside Main in
+  the Control Room, and cannot be hidden.
+- GUI: strips no longer print MIC, INST, PB or OUT after their name.
+- GUI: the T button shows on every input and playback strip, greyed out
+  where trim is not available. Only AN 1 to 4 have it.
+- GUI: FX sends and returns are set in tenths of a dB instead of whole dB,
+  and sent that way over OSC.
+- GUI: the reference level of a linked instrument pair (AN 3/4) is set on both
+  inputs at once.
+- GUI: the side panel is narrower by default.
+- GUI: faders that move together in a fader group have a coloured cap, one
+  colour per group. The group's button in the side panel has the same one.
+- GUI: the reverb and echo knobs look like the EQ's, and their volume is a
+  shorter fader with a blue-grey rail. Their switch and type list sit in
+  lighter bands at the top of the card. The effects and the Control Room's
+  buttons are a little wider.
+- GUI: the Control Room's buttons are larger and sorted in blocks, in the
+  style of the strips' Mute and CUE.
 
 ## 0.3.25 (2026-12-20)
 

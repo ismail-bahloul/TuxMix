@@ -39,19 +39,9 @@ use tuxmix_core::{ChannelId, RmeDevice};
 use crate::app::{Message, TuxMix};
 use crate::theme;
 
-/// Default sidebar width (at `scale == 1.0`), used until the user drags
-/// the resize strip — wide enough for the longest label in the Options
-/// panel ("solo/pfl mode") without wrapping. Its rows act as a
-/// self-contained readout, so this is a starting point rather than
-/// something the layout negotiates with the mixer.
-pub const DEFAULT_WIDTH: f32 = 210.0;
-/// Bounds on `TuxMix::sidebar_width`. The floor is where the Options
-/// rows still fit: measured, "custom" and "original" overlap at 170, just
-/// fit at 190 with "original" touching its edge, and are comfortable from
-/// 200. The floor used to be 170, which let a drag (or a saved width)
-/// leave the segments printed over each other. The ceiling is where the
-/// mixer's own strips stop having room to spare on a 1920px window.
-pub const MIN_WIDTH: f32 = 200.0;
+/// Logical width before resizing. The minimum keeps room for both name options.
+pub const DEFAULT_WIDTH: f32 = 178.0;
+pub const MIN_WIDTH: f32 = 172.0;
 pub const MAX_WIDTH: f32 = 420.0;
 /// Width of the collapsed rail: the panel toggle plus its padding, so
 /// collapsing reclaims most of the width for the mixer while the button
@@ -65,7 +55,7 @@ const TOGGLE_H: f32 = 22.0;
 /// Left indent of a panel's *content*, so it sits under the panel header's
 /// label rather than under its accent tick — the one bit of inset the
 /// column has, and what makes a panel read as one block.
-const CONTENT_INDENT: f32 = theme::SPACE_LG;
+const CONTENT_INDENT: f32 = theme::SPACE_TIGHT;
 
 /// A left-only padding of `left` (iced 0.14's `Padding` has no
 /// four-element array conversion, only `[vertical, horizontal]`).
@@ -78,9 +68,8 @@ const fn indent(left: f32) -> iced::Padding {
     }
 }
 
-/// Width of the Options panel's caption column. Sized for the longest
-/// caption the reference uses there ("solo/pfl mode") at `TEXT_XS`.
-const OPTIONS_LABEL_W: f32 = 76.0;
+/// Options captions share a short column to leave the switches readable.
+const OPTIONS_LABEL_W: f32 = 44.0;
 
 /// Which sidebar panel a `Message::ToggleSidebarPanel` collapses/expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -455,7 +444,7 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                         .size(theme::TEXT_XS * scale)
                         .color(status_color),
                     text(display_name)
-                        .size(theme::TEXT_MD * scale)
+                        .size(theme::TEXT_SM * scale)
                         .color(theme::TEXT_PRIMARY)
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
@@ -962,7 +951,7 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     body = body.push(options_row(
         // "rows" as the caption keeps the three cells one word each: in
         // a 210 px column "3 rows" / "2 rows" wrapped onto two lines.
-        Some("mixer rows"),
+        Some("rows"),
         segmented(
             &[
                 ("auto", RowMode::Auto),
@@ -1161,19 +1150,20 @@ fn groups_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         // Cells reflect the group's real link state regardless of edit
         // mode — only the "edit" button itself (below) shows whether a
         // click here will assign a fresh membership or just flip a link.
-        let cell = |lit: bool, label: String, link: GroupLink| -> Element<'_, Message> {
+        let cell = |lit: bool, color, label: String, link: GroupLink| -> Element<'_, Message> {
             button(text(label).size(theme::TEXT_XS * scale).center())
                 .padding(theme::SPACE_TIGHT * scale)
                 .width(Length::Fill)
-                .style(theme::toggle_button(lit, theme::ACCENT))
+                .style(theme::toggle_button(lit, color))
                 .on_press(Message::GroupLinkToggle(i, link))
                 .into()
         };
         body = body.push(
             row![
-                cell(g.mute_linked, format!("M{}", i + 1), GroupLink::Mute),
-                cell(g.solo_linked, format!("S{}", i + 1), GroupLink::Solo),
-                cell(g.fader_linked, format!("{}", i + 1), GroupLink::Fader),
+                cell(g.mute_linked, theme::ACCENT, format!("M{}", i + 1), GroupLink::Mute),
+                cell(g.solo_linked, theme::ACCENT, format!("S{}", i + 1), GroupLink::Solo),
+                // The colour its members' fader caps take.
+                cell(g.fader_linked, theme::FADER_GROUPS[i], format!("{}", i + 1), GroupLink::Fader),
             ]
             .spacing(theme::SPACE_TIGHT * scale),
         );

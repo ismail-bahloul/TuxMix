@@ -24,22 +24,15 @@ use crate::widgets::source_icon::{self, Source, SourceIcon};
 /// adaptive scale (see `app::recompute_ui_scale`) resizes strips the same
 /// way it resizes text.
 pub(crate) const FADER_H: f32 = 170.0;
-/// Widened from the original 80 — with `Fader::layout_x` centering a
-/// `[track][ruler][meter]` group inside the fader canvas *and* a side
-/// icon column (gear/EQ/collapse, see `full_strip`) claiming space in
-/// the same row, 80 wasn't wide enough for both: the group overflowed
-/// into the icon column's space, clipping the ruler's two-digit ticks
-/// under the buttons (confirmed via a live screenshot). 96 gave ~5px of
-/// headroom at `scale == 1.0` after both claims; 88, with the fader track
-/// narrowed from 26 to 22 (`fader::TRACK_W`), keeps a little and brings
-/// the strips closer to TotalMix's density (its strips are ~72 px).
-pub(crate) const STRIP_W: f32 = 88.0;
+pub(crate) const STRIP_W: f32 = 80.0;
+pub(crate) const STRIP_GAP: f32 = 2.0;
+const SIDE_PADDING: f32 = 5.0;
 const GAIN_ROW_H: f32 = 18.0;
 const FOOTER_H: f32 = 22.0;
 /// Leave room for the selected card's border at every zoom.
 const CARD_INSET: f32 = 2.0;
 /// The numeric peak readout's row above the meter, at scale 1.
-const PEAK_ROW_H: f32 = 12.0;
+pub(crate) const PEAK_ROW_H: f32 = 24.0;
 /// Space between the bottom of the fader's travel and the dB readout.
 const FADER_BOTTOM_GAP: f32 = 5.0;
 /// Height of the thin FX fader in a strip's right column.
@@ -59,25 +52,8 @@ const TOP_BAND_H: f32 =
 /// Hairline spacings a full strip has above its fader (header, pan, M/S,
 /// peak row, fader: four gaps); the collapsed top band adds them itself.
 const TOP_BAND_GAPS: f32 = 4.0;
-/// Collapsed strips are a glance-only readout: name, Mute/Solo (kept
-/// live — see this function's own doc comment), and a VU meter; no
-/// fader, no pan, no route. Width is set by the header (name + expand
-/// button), not the meter, which is narrower than that on its own.
-/// Deliberately the same `COLLAPSED_W` for every channel kind, output
-/// strips included — collapsing is opting *out* of emphasis, so there's
-/// nothing to differentiate here.
-///
-/// Narrowed from `60` after comparing against a live TotalMix screenshot
-/// at pixel level (`Screenshot 2026-08-30 124715.png`): real collapsed
-/// strips there measure ~29px against ~75px full strips — a ~0.39 ratio,
-/// well under half, not the ~0.6 ours had. `44` keeps that same ratio
-/// against the current (wider) `STRIP_W` while still leaving room for
-/// the existing `vu_meter` widget's own fixed `METER_RULER_W` (30) plus
-/// padding without clipping it — matching TotalMix's exact ~0.39 would
-/// need a narrower meter widget too, not attempted this pass.
-pub(crate) const COLLAPSED_W: f32 = 44.0;
-
-const ICON_BTN_H: f32 = 14.0;
+/// A collapsed strip fits a 24 px control column with 3 px gutters.
+pub(crate) const COLLAPSED_W: f32 = 30.0;
 
 /// The T / Ø / gear / EQ column beside the fader.
 const SIDE_BTN_W: f32 = 18.0;
@@ -93,7 +69,7 @@ pub(crate) const FLYOUT_W: f32 = 140.0;
 /// Width (at `scale == 1.0`) of the EQ flyout — wide enough for the
 /// three-column band matrix (type/gain/freq/Q) plus its row labels, and
 /// the response plot above it.
-pub(crate) const EQ_FLYOUT_W: f32 = 248.0;
+pub(crate) const EQ_FLYOUT_W: f32 = 182.0;
 
 /// Which flyout (at most one, and only one per strip) is open — the gear
 /// icon opens `Settings` (48V/PAD/Sensitivity, moved out of the strip's
@@ -222,17 +198,13 @@ pub struct StripParams<'a> {
     /// Whether the EQ is currently engaged — lights up the trigger button
     /// even when its flyout isn't open, like the 48V/PAD toggles.
     pub eq_enabled: bool,
-    /// Whether this channel has a Trim control — every hardware input
-    /// (analog and digital alike, unlike `has_gain`), `false` for
-    /// Playback/Output (see `full_strip`'s "T" button doc comment for
-    /// why Playback doesn't get one despite TotalMix showing it there).
+    /// Hardware trim is only writable on supported inputs.
     pub has_trim: bool,
-    /// Current trim value in dB (-65..+6) — see `InputChannel::trim`.
     pub trim: f32,
-    /// Whether this input has a Phase Ø invert switch, see
-    /// `DeviceProfile::input_has_phase`.
-    pub has_phase: bool,
-    pub phase: bool,
+    /// Destination of the submix, independent of multi-selection.
+    pub active_submix: bool,
+    /// The fader group this strip moves with, `None` outside any.
+    pub fader_group: Option<usize>,
     /// Output-only: `OutputChannel::loopback`.
     pub loopback: bool,
     /// Whether this channel's pair is currently a linked stereo bus
@@ -286,7 +258,7 @@ pub struct StripParams<'a> {
 
 enum StripIcon {
     Chevron,
-    Phase { inverted: bool },
+    Loopback { active: bool },
     Gear { open: bool },
 }
 
@@ -308,7 +280,8 @@ impl canvas::Program<Message> for StripIcon {
         let scale = bounds.height / SIDE_BTN_H;
         let point = |x: f32, y: f32| center + Vector::new(x * scale, y * scale);
         let color = match self {
-            Self::Phase { inverted: true } => theme::ROLE_PLAYBACK,
+            Self::Loopback { active: true } => theme::STRIP_SOLO,
+            Self::Loopback { active: false } => theme::STRIP_INK,
             Self::Gear { open: true } => theme::TEXT_PRIMARY,
             _ if cursor.is_over(bounds) => theme::TEXT_PRIMARY,
             _ => theme::FADER,
@@ -318,6 +291,19 @@ impl canvas::Program<Message> for StripIcon {
             .with_width(1.05 * scale)
             .with_line_cap(LineCap::Round);
         match self {
+            Self::Loopback { .. } => {
+                let ring = Path::new(|path| {
+                    path.arc(canvas::path::Arc {
+                        center,
+                        radius: 3.8 * scale,
+                        start_angle: iced::Radians(-0.2),
+                        end_angle: iced::Radians(5.3),
+                    });
+                    path.line_to(point(2.0, -4.8));
+                });
+                frame.stroke(&ring, stroke);
+                frame.fill(&Path::circle(center, 1.8 * scale), color);
+            }
             Self::Chevron => {
                 let chevron = Path::new(|path| {
                     path.move_to(point(-2.6, -1.3));
@@ -325,10 +311,6 @@ impl canvas::Program<Message> for StripIcon {
                     path.line_to(point(2.6, -1.3));
                 });
                 frame.stroke(&chevron, stroke);
-            }
-            Self::Phase { .. } => {
-                frame.stroke(&Path::circle(center, 3.8 * scale), stroke);
-                frame.stroke(&Path::line(point(-3.3, 4.5), point(3.3, -4.5)), stroke);
             }
             Self::Gear { .. } => {
                 let ring = stroke.with_width(1.65 * scale);
@@ -511,27 +493,28 @@ fn header_row<'a>(
     // matching `.wrapping(None)` added to every other `text()` in
     // `full_strip` below for the same reason.
     let mut header = row![].spacing(theme::SPACE_HAIRLINE);
-    let mut name_text = text(short_label(name).to_string())
-        .size(theme::TEXT_MD * scale)
+    let label = short_label(name);
+    let tag = type_tag.filter(|(tag, _)| {
+        !label
+            .get(..tag.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(tag))
+    });
+    // Leave room for the type tag on long names such as ADAT7/8 OUT.
+    let compact = tag.is_some() && label.chars().count() >= 7;
+    let name_size = if compact { theme::TEXT_SM } else { theme::TEXT_MD };
+    let mut name_text = text(label.to_string())
+        .size(name_size * scale)
         .wrapping(advanced_text::Wrapping::None);
-    // A coloured strip writes its name in its colour too.
     if let Some(color) = tag_color {
         name_text = name_text.color(color);
     }
     header = header.push(name_text);
-    // The tag says what kind of channel this is; when the name already
-    // starts with it ("ADAT3/4" + "ADAT") it only takes room.
-    let label = short_label(name);
-    let redundant = |tag: &str| {
-        label
-            .get(..tag.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(tag))
-    };
-    if let Some((tag, color)) = type_tag.filter(|(t, _)| !redundant(t)) {
+    if let Some((tag, color)) = tag {
+        let tag_size = if compact { theme::TEXT_MICRO } else { theme::TEXT_XS };
         header = header.push(
             text(tag)
                 .color(color)
-                .size(theme::TEXT_XS * scale)
+                .size(tag_size * scale)
                 .wrapping(advanced_text::Wrapping::None),
         );
     }
@@ -540,28 +523,23 @@ fn header_row<'a>(
         .on_double_click(Message::RenameStart(cid))
         .interaction(mouse::Interaction::Text);
     container(hint(header, "Double-click to rename", scale))
+        .height(theme::TEXT_MD * 1.3 * scale)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .align_y(iced::Alignment::Center)
         .into()
 }
 
-/// A collapsed strip is a glance-only readout, but per the reference
-/// design keeps Mute/Solo live (unlike the fader/pan/route, still traded
-/// away for space) — collapsing is for strips you're not actively
-/// adjusting the level of, not ones you'd never want to silence in a
-/// hurry. Only ever rendered fully settled (see `strip()`'s dispatch), so
-/// `w` is always `COLLAPSED_W`, but it's threaded through rather than
-/// hardcoded to keep this in lockstep with `full_strip`'s signature.
+/// Keep the meter, mute and solo (cue on outputs) live at reduced width.
 fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let cid = p.cid;
     let is_output = matches!(cid, ChannelId::Output(_));
     let (mute, mute_armed) = (p.mute, p.mute_armed);
     let scale = p.scale;
-    let btn_h = ICON_BTN_H * scale;
-
+    let btn_h = 20.0 * scale;
+    let radius = theme::RADIUS_SM * scale;
     let mute_btn = hint(
-        button(switch_label("M", theme::TEXT_XS * scale))
+        button(switch_label("M", theme::TEXT_SM * scale))
             .padding(0)
             .width(Length::Fill)
             .height(btn_h)
@@ -569,63 +547,48 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 mute,
                 mute_armed,
                 theme::MUTE_COLOR,
-                if is_output {
-                    theme::RADIUS_SM.into()
+                if is_output && !p.has_cue {
+                    radius.into()
                 } else {
-                    iced::border::top(theme::RADIUS_SM)
+                    iced::border::top(radius)
                 },
             ))
-            .on_press(Message::Mute(cid, !p.mute)),
-        if p.mute_armed {
-            "Mute (held by M)"
-        } else {
-            "Mute"
-        },
+            .on_press(Message::Mute(cid, !mute)),
+        if mute_armed { "Mute (held by M)" } else { "Mute" },
         scale,
     );
-    let solo_btn = hint(
-        button(switch_label("S", theme::TEXT_XS * scale))
-            .padding(0)
-            .width(Length::Fill)
-            .height(btn_h)
-            .style(theme::strip_switch(
-                p.solo,
-                p.solo_armed,
-                theme::STRIP_SOLO,
-                iced::border::bottom(theme::RADIUS_SM),
-            ))
-            .on_press(Message::Solo(cid, !p.solo)),
-        if p.solo_armed {
-            "Solo (held by S)"
+    let second: Element<'a, Message> = if is_output && !p.has_cue {
+        iced::widget::Space::new().height(btn_h).into()
+    } else {
+        let (label, size, active, armed, color, action, tip) = if is_output {
+            ("CUE", theme::TEXT_MICRO, p.cue, false, theme::ACCENT,
+                Message::CueChanged(cid, !p.cue), "Cue: hear this output alone")
         } else {
-            "Solo"
-        },
-        scale,
-    );
-    // "+" rather than a chevron — the reference puts the expand trigger
-    // at the *bottom* of the collapsed card, not a top corner (which is
-    // also where the full strip's own gear/chevron column sits now, at
-    // the fader's mid-height on the right — matching that position here
-    // would put "expand" somewhere a collapsed card, with no fader, has
-    // nothing to anchor to).
+            ("S", theme::TEXT_SM, p.solo, p.solo_armed, theme::STRIP_SOLO,
+                Message::Solo(cid, !p.solo), if p.solo_armed { "Solo (held by S)" } else { "Solo" })
+        };
+        hint(
+            button(switch_label(label, size * scale))
+                .padding(0)
+                .width(Length::Fill)
+                .height(btn_h)
+                .style(theme::strip_switch(active, armed, color, iced::border::bottom(radius)))
+                .on_press(action),
+            tip,
+            scale,
+        )
+    };
     let expand_btn = hint(
-        button(centered_label("+", theme::TEXT_SM * scale))
+        button(centered_label("+", theme::TEXT_LG * scale))
             .padding(0)
             .width(Length::Fill)
-            .height(btn_h)
-            .style(theme::strip_toggle_button(false, theme::ACCENT))
+            .height(GAIN_ROW_H * scale)
+            .style(theme::strip_control(None))
             .on_press(Message::ToggleCollapse(cid)),
         "Expand",
         scale,
     );
 
-    // No solo on outputs (see `full_strip`); an empty slot keeps the
-    // collapsed cards' meters aligned across the row.
-    let solo_slot: Element<'a, Message> = if matches!(cid, ChannelId::Output(_)) {
-        iced::widget::Space::new().height(btn_h).into()
-    } else {
-        solo_btn.into()
-    };
     // Three bands on a full strip's grid: name and M/S where a full strip
     // has its name, pan and M/S; the meter exactly where the neighbouring
     // faders run, so their rulers line up; the expand button at the
@@ -633,7 +596,9 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // 10... sat a few pixels off the strips beside it.
     // The same size as a full strip's name beside it. A colour tag rides
     // over the top of the band, so the meters stay on the row's grid.
-    let label = rotated_label(short_label(&p.name).to_string(), theme::TEXT_MD * scale);
+    let name = short_label(&p.name);
+    let size = (104.0 / name.chars().count().max(1) as f32).clamp(8.0, theme::TEXT_MD);
+    let label = rotated_label(name.to_string(), size * scale);
     let label: Element<'a, Message> = match p.tag_color {
         Some(color) => iced::widget::stack![
             label,
@@ -644,7 +609,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         .into(),
         None => label,
     };
-    let top = column![label, column![mute_btn, solo_slot],]
+    let top = column![label, column![mute_btn, second],]
         .spacing(theme::SPACE_HAIRLINE)
         // One hairline less than the full strip's: the column's own spacing
         // adds the one between this band and the meter.
@@ -665,23 +630,44 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     ))
         .width(Length::Fill)
         .center_x(Length::Fill);
-    // Match the full strip's gain, gap and footer, accounting for the
-    // collapsed card's own bottom padding and the three row spacings.
-    let bottom_height = fader_gap
-        + (GAIN_ROW_H + theme::SPACE_MD + FOOTER_H - theme::SPACE_SM) * scale
-        + 3.0 * theme::SPACE_HAIRLINE
-        + CARD_INSET;
-    let bottom = column![iced::widget::Space::new().height(Length::Fill), expand_btn]
-        .height(bottom_height);
-    let rows = column![top, meter, bottom]
-        .spacing(theme::SPACE_HAIRLINE)
+    // Match the full strip's gap, gain row and routing footer.
+    let footer = container(iced::widget::Space::new())
         .width(Length::Fill)
-        .align_x(iced::Alignment::Center);
+        .height(FOOTER_H * scale)
+        .style(|_| container::Style {
+            background: Some(theme::BG_DEEP.into()),
+            border: iced::Border {
+                radius: iced::border::bottom(theme::RADIUS_MD - CARD_INSET),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    let body = column![
+        top,
+        meter,
+        iced::widget::Space::new().height(fader_gap),
+        expand_btn,
+    ]
+    .spacing(theme::SPACE_HAIRLINE)
+    .padding([0.0, (3.0 * scale - CARD_INSET).max(0.0)]);
+    let rows = column![
+        body,
+        iced::widget::Space::new().height(theme::SPACE_MD * scale),
+        footer,
+    ]
+    .spacing(theme::SPACE_HAIRLINE)
+    .width(Length::Fill)
+    .align_x(iced::Alignment::Center);
 
     mouse_area(
         container(rows)
-            .style(theme::strip_panel(p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
-            .padding([theme::SPACE_SM * p.scale, theme::SPACE_MD * p.scale])
+            .style(theme::strip_panel(p.active_submix, p.selected, p.hovered, joined_panel(p.open_flyout), p.tag_color))
+            .padding(iced::Padding {
+                top: theme::SPACE_SM * scale,
+                left: CARD_INSET,
+                right: CARD_INSET,
+                bottom: CARD_INSET,
+            })
             .width(Length::Fixed(w * p.scale))
             .clip(true),
     )
@@ -720,11 +706,18 @@ pub fn strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     }
 }
 
+pub(crate) fn loopback_icon<'a>(active: bool, scale: f32) -> Element<'a, Message> {
+    Canvas::new(StripIcon::Loopback { active })
+        .width(10.0 * scale)
+        .height(20.0 * scale)
+        .into()
+}
+
 /// The output index behind `cid`, when this strip should show the loopback
 /// toggle at all: outputs only, and only on a connection that can drive
 /// RME's own protocol (`OutputChannel::loopback` is a register the
 /// class-compliant personality does not have).
-fn loopback_target(cid: ChannelId, protocol_features: bool) -> Option<usize> {
+pub(crate) fn loopback_target(cid: ChannelId, protocol_features: bool) -> Option<usize> {
     match cid {
         ChannelId::Output(i) if protocol_features => Some(i),
         _ => None,
@@ -935,33 +928,21 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     rows = rows.push(ms_row);
 
-    // The peak readout over the meter(s), as TotalMix prints it ("-18",
-    // "OVR", "UFL"): the left channel's value at the strip's left edge, over
-    // its meter, and a linked pair's right channel at the right edge, over
-    // its own bar. The row is there on every strip, blank without a real
-    // meter, so the faders stay level across the row.
-    let peak_text = |label: &str| -> Element<'static, Message> {
-        let color = if label == "OVR" {
-            theme::MRED
-        } else {
-            theme::FADER
-        };
-        text(label.to_string())
-            .size(theme::TEXT_XS * scale)
-            .color(color)
-            .into()
-    };
-    let mut peak_row = row![peak_text(&p.peak)].width(Length::Fill);
-    if let Some(second) = &p.peak2 {
-        peak_row = peak_row
-            .push(iced::widget::Space::new().width(Length::Fill))
-            .push(peak_text(second));
-    }
-    rows = rows.push(
-        container(peak_row)
+    // Two equal cells align with M and S even when the readings differ
+    // in length. A mono strip keeps the right cell empty.
+    let peak_text = |label: &str| {
+        text(label.to_owned())
+            .size(theme::TEXT_SM * scale)
+            .color(if label == "OVR" { theme::MRED } else { theme::STRIP_INK })
+            .wrapping(advanced_text::Wrapping::None)
             .width(Length::Fill)
-            .height(Length::Fixed(PEAK_ROW_H * scale))
-            .padding([0.0, theme::SPACE_SM * scale]),
+            .align_x(alignment::Horizontal::Center)
+    };
+    rows = rows.push(
+        row![peak_text(&p.peak), peak_text(p.peak2.as_deref().unwrap_or_default())]
+            .width(Length::Fill)
+            .height(PEAK_ROW_H * scale)
+            .align_y(iced::Alignment::Center),
     );
     // 48V/PAD/Sensitivity/Gain all live in the gear flyout now (see
     // `app.rs::settings_popover`), not inline here — keeps every strip's
@@ -981,6 +962,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let fader_widget = fader(Fader {
         value: p.vol,
         selected: p.selected,
+        tint: p.fader_group.map(|group| theme::FADER_GROUPS[group]),
         range: p.drag_range.unwrap_or((0.0, 2.0)),
         default_value: default_vol,
         meter: p.meter,
@@ -1031,9 +1013,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // to fit the window, the FX fader gives up the height so the column
     // never runs past the fader and every card in a row stays as tall;
     // past its floor the gaps in the column tighten instead.
+    let show_trim = !is_output && p.protocol_features;
     let buttons = [
-        p.has_trim && p.protocol_features,
-        p.has_phase && p.protocol_features,
+        show_trim,
         has_settings,
         p.has_eq && p.protocol_features,
     ]
@@ -1092,21 +1074,24 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         )
     };
     let icon = |symbol| Canvas::new(symbol).width(Length::Fill).height(Length::Fill).into();
-    if p.has_trim && p.protocol_features {
+    if show_trim {
         let open = p.open_flyout == Some(FlyoutKind::Trim);
-        icon_col = icon_col.push(control(
-            centered_label("T", theme::TEXT_XS * scale),
-            (open || p.trim != 0.0).then_some(theme::FX_AMBER),
-            Message::ToggleFlyout(cid, FlyoutKind::Trim),
-            if open { "Hide trim" } else { "Show trim" },
-        ));
-    }
-    if p.has_phase && p.protocol_features {
-        icon_col = icon_col.push(control(
-            icon(StripIcon::Phase { inverted: p.phase }),
-            p.phase.then_some(theme::ROLE_PLAYBACK),
-            Message::PhaseChanged(cid, !p.phase),
-            "Phase invert",
+        let tip = if !p.has_trim {
+            "Trim unavailable on this channel"
+        } else if open {
+            "Hide trim"
+        } else {
+            "Show trim"
+        };
+        icon_col = icon_col.push(hint(
+            button(centered_label("T", theme::TEXT_XS * scale))
+                .padding(0)
+                .width(SIDE_BTN_W * scale)
+                .height(SIDE_BTN_H * scale)
+                .style(theme::strip_switch(open || p.trim != 0.0, false, theme::FX_AMBER, (2.0 * scale).into()))
+                .on_press_maybe(p.has_trim.then_some(Message::ToggleFlyout(cid, FlyoutKind::Trim))),
+            tip,
+            scale,
         ));
     }
     if has_settings {
@@ -1171,8 +1156,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let body = container(rows.width(Length::Fill).align_x(iced::Alignment::Center))
         .padding(iced::Padding {
             top: theme::SPACE_SM * scale,
-            left: theme::SPACE_MD * scale - CARD_INSET,
-            right: theme::SPACE_MD * scale - CARD_INSET,
+            left: (SIDE_PADDING * scale - CARD_INSET).max(0.0),
+            right: (SIDE_PADDING * scale - CARD_INSET).max(0.0),
             bottom: 0.0,
         });
     let edge_width = 20.0 * scale;
@@ -1228,15 +1213,6 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             "Change output bus",
             scale,
         )
-    } else if let Some(i) = loopback_target(cid, p.protocol_features) {
-        hint(
-            button(text("loop").size(theme::TEXT_XS * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                .style(theme::toggle_button(p.loopback, theme::ACCENT))
-                .on_press(Message::LoopbackChanged(i, !p.loopback)),
-            "Loopback",
-            scale,
-        )
     } else {
         iced::widget::Space::new().into()
     };
@@ -1262,7 +1238,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // strip then apply to the whole selection at once.
     let card = mouse_area(
         container(content)
-            .style(theme::strip_panel(p.selected, p.hovered, joined, p.tag_color))
+            .style(theme::strip_panel(p.active_submix, p.selected, p.hovered, joined, p.tag_color))
             .padding(iced::Padding {
                 bottom: CARD_INSET,
                 left: CARD_INSET,

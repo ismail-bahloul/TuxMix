@@ -91,7 +91,7 @@ impl MeterFrame {
 /// Shared space for the bars and their overlaid dB labels at 100%.
 const METER_W: f32 = 11.0;
 const MONO_METER_W: f32 = 9.0;
-const METER_RULER_W: f32 = 22.0;
+const METER_RULER_W: f32 = 20.0;
 const GAP: f32 = 4.0;
 const TRACK_W: f32 = 22.0;
 pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -182,6 +182,8 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
 pub struct Fader<Message> {
     pub value: f32,
     pub selected: bool,
+    /// Colours the cap: the fader group it moves with.
+    pub tint: Option<Color>,
     pub range: (f32, f32),
     pub default_value: f32,
     pub meter: MeterFrame,
@@ -601,6 +603,9 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 (display_value.to_bits(), self.default_value.to_bits()).hash(h);
                 (self.range.0.to_bits(), self.range.1.to_bits()).hash(h);
                 (track_x.to_bits(), self.selected).hash(h);
+                self.tint
+                    .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()])
+                    .hash(h);
             });
             if state.track_key.replace(key) != key {
                 state.track_cache.clear();
@@ -616,6 +621,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     self.default_value,
                     self.range,
                     self.selected,
+                    self.tint,
                     self.scale,
                 );
             }));
@@ -903,6 +909,7 @@ const CAP_RADIUS: f32 = 3.0;
 const TICK_GAP: f32 = 4.0;
 const UNITY_INK: Color = Color::from_rgb8(0x9c, 0xb9, 0xc6);
 
+#[allow(clippy::too_many_arguments)]
 fn draw_track(
     frame: &mut Frame,
     r: Rectangle,
@@ -910,6 +917,7 @@ fn draw_track(
     default_value: f32,
     range: (f32, f32),
     selected: bool,
+    tint: Option<Color>,
     scale: f32,
 ) {
     let rail_w = RAIL_W * scale;
@@ -970,7 +978,7 @@ fn draw_track(
         frame.fill_rectangle(Point::new(x, ref_y - mark.height / 2.0), mark, UNITY_INK);
     }
 
-    draw_volume_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, scale);
+    draw_volume_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, tint, scale);
 }
 
 fn draw_volume_cap(
@@ -979,6 +987,7 @@ fn draw_volume_cap(
     cy: f32,
     size: Size,
     radius: f32,
+    tint: Option<Color>,
     scale: f32,
 ) {
     let left = cx - size.width / 2.0;
@@ -993,7 +1002,8 @@ fn draw_volume_cap(
     frame.fill(&shadow, Color { a: 0.65, ..theme::METER_WELL });
 
     // The top face rolls into shadow and the lower face catches the light.
-    let shade = |amount| theme::blend(theme::FADER, theme::METER_WELL, amount);
+    let face = tint.map_or(theme::FADER, |color| theme::blend(theme::FADER, color, 0.7));
+    let shade = |amount| theme::blend(face, theme::METER_WELL, amount);
     let metal = canvas::gradient::Linear::new(
         Point::new(cx, top),
         Point::new(cx, top + size.height),
@@ -1003,7 +1013,7 @@ fn draw_volume_cap(
     .add_stop(0.22, shade(0.58))
     .add_stop(0.48, shade(0.36))
     .add_stop(0.55, shade(0.28))
-    .add_stop(0.80, theme::FADER)
+    .add_stop(0.80, face)
     .add_stop(0.91, shade(0.42))
     .add_stop(1.0, shade(0.21));
     frame.fill(&body, canvas::Gradient::Linear(metal));
@@ -1027,11 +1037,11 @@ fn draw_volume_cap(
     frame.stroke(&body, Stroke::default().with_color(theme::METER_WELL).with_width(scale));
 }
 
-/// The compact meter has room for the numbers only.
+/// Compact strips put the tick marks on both sides of the numbers.
 fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>) {
     let y_at = |db| r.y + r.height * (1.0 - db_to_t(db));
     let ink = theme::TEXT_SEC;
-    let font_size = 7.5 * scale;
+    let font_size = if track_x.is_none() { 8.5 } else { 7.5 } * scale;
     let crowded = y_at(-10.0) - y_at(-6.0) < font_size * 1.1;
 
     if let Some(x) = track_x {
@@ -1051,6 +1061,23 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
         }
         for db in [-15.0, -25.0, -30.0, -50.0, -70.0] {
             tick(db, 1.5, ink);
+        }
+    } else {
+        let h = scale.max(1.0);
+        let mut mark = |db, offset: f32, width: f32| {
+            frame.fill_rectangle(
+                Point::new(r.center_x() + offset * scale, y_at(db) - h / 2.0),
+                Size::new(width * scale, h),
+                theme::STRIP_INK,
+            );
+        };
+        for db in [3.0, -3.0, -15.0, -25.0, -30.0, -50.0, -70.0] {
+            mark(db, -1.5, 3.0);
+        }
+        for db in [0.0, -6.0, -10.0, -20.0, -40.0, -60.0] {
+            let width = if db == 0.0 { 4.0 } else { 2.0 };
+            mark(db, -10.0, width);
+            mark(db, 10.0 - width, width);
         }
     }
 
@@ -1096,9 +1123,7 @@ where
         .into()
 }
 
-/// The meter+ruler column on its own, with no track/cap and no mouse
-/// interaction at all — for a collapsed strip, which trades every control
-/// (fader, mute/solo, pan) for a glance-only level readout.
+/// Compact meter and ruler. Clicking a lit clip indicator resets it.
 struct VuMeter<Message> {
     level: MeterFrame,
     scale: f32,
@@ -1151,7 +1176,13 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let bar_w = METER_W * self.scale;
+        let bar_w = 14.0 * self.scale;
+        frame.fill(
+            &Path::new(|b| b.rounded_rectangle(
+                Point::ORIGIN, bounds.size(), (3.0 * self.scale).into(),
+            )),
+            theme::BG_DEEP,
+        );
         let bar_x = ((bounds.width - bar_w) / 2.0).max(0.0);
         let meter_rect = Rectangle::new(Point::new(bar_x, 0.0), Size::new(bar_w, bounds.height));
         draw_meter(
@@ -1289,6 +1320,7 @@ mod tests {
         let height = 300.0;
         let fader = Fader {
             value: 1.0,
+            tint: None,
             selected: false,
             range: (0.0, 2.0),
             default_value: 1.0,

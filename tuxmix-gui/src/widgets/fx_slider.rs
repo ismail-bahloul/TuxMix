@@ -7,7 +7,7 @@
 //! It moves only by dragging, from wherever it is: a plain click leaves it
 //! alone, since it is thin enough that a click meant for something else
 //! lands on it and used to throw the level to that spot. Double-click
-//! turns it off, the wheel nudges it a dB at a time. The FX
+//! turns it off, the wheel nudges it a tenth of a dB at a time. The FX
 //! panel's reverb and echo volumes use it too, up to +6 dB
 //! (`fx_slider_to`).
 
@@ -25,6 +25,8 @@ struct FxSlider<Message> {
     /// The top of the travel, dB.
     top: f32,
     scale: f32,
+    /// The colour of the rail under the cap.
+    fill: Color,
     on_change: Box<dyn Fn(f32) -> Message>,
     on_reset: Message,
 }
@@ -41,9 +43,8 @@ impl<Message> FxSlider<Message> {
     /// dB, on a slider `height` pixels tall: the cap moves with the cursor.
     fn dragged(&self, from: f32, dy: f32, height: f32) -> f32 {
         let span = (height - CAP_H * self.scale).max(1.0);
-        (from - dy / span * (self.top - DB_MIN))
-            .clamp(DB_MIN, self.top)
-            .round()
+        let level = (from - dy / span * (self.top - DB_MIN)).clamp(DB_MIN, self.top);
+        (level * 10.0).round() / 10.0
     }
 }
 
@@ -91,7 +92,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                 if dy == 0.0 {
                     return None;
                 }
-                let db = (self.db + dy.signum()).clamp(DB_MIN, self.top);
+                let db = (self.db + 0.1 * dy.signum()).clamp(DB_MIN, self.top);
                 Some(canvas::Action::publish((self.on_change)(db)).and_capture())
             }
             _ => None,
@@ -136,7 +137,7 @@ impl<Message: Clone> canvas::Program<Message> for FxSlider<Message> {
                     (rail_w / 2.0).into(),
                 )
             });
-            frame.fill(&fill, Color::from_rgb8(0xd0, 0x85, 0x48));
+            frame.fill(&fill, self.fill);
         }
 
         // A translucent grip lets the level rail show through below the index.
@@ -201,16 +202,19 @@ pub fn fx_slider<'a, Message: Clone + 'a>(
     on_change: impl Fn(f32) -> Message + 'static,
     on_reset: Message,
 ) -> Element<'a, Message> {
-    fx_slider_to(db, 0.0, width, height, scale, on_change, on_reset)
+    fx_slider_to(db, 0.0, width, height, scale, theme::FX_FILL, on_change, on_reset)
 }
 
-/// `fx_slider` with its travel going up to `top` dB instead of 0.
+/// `fx_slider` with its travel going up to `top` dB instead of 0 and its
+/// rail in `fill`.
+#[allow(clippy::too_many_arguments)]
 pub fn fx_slider_to<'a, Message: Clone + 'a>(
     db: f32,
     top: f32,
     width: f32,
     height: f32,
     scale: f32,
+    fill: Color,
     on_change: impl Fn(f32) -> Message + 'static,
     on_reset: Message,
 ) -> Element<'a, Message> {
@@ -218,6 +222,7 @@ pub fn fx_slider_to<'a, Message: Clone + 'a>(
         db,
         top,
         scale,
+        fill,
         on_change: Box::new(on_change),
         on_reset,
     })
@@ -231,7 +236,7 @@ mod tests {
     use super::*;
 
     fn slider(db: f32) -> FxSlider<()> {
-        FxSlider { db, top: 0.0, scale: 1.0, on_change: Box::new(|_| ()), on_reset: () }
+        FxSlider { db, top: 0.0, scale: 1.0, fill: theme::FX_FILL, on_change: Box::new(|_| ()), on_reset: () }
     }
 
     #[test]

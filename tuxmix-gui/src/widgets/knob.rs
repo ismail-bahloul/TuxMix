@@ -48,7 +48,13 @@ const DRAG_PX: f32 = 150.0;
 const START_DEG: f32 = 135.0;
 const SWEEP_DEG: f32 = 270.0;
 
-pub struct Knob<Message, const PAN: bool = false> {
+const STANDARD: u8 = 0;
+const PAN: u8 = 1;
+pub(crate) const SETTINGS: u8 = 2;
+pub(crate) const EQ: u8 = 3;
+pub(crate) const SLOPE: u8 = 4;
+
+pub struct Knob<Message, const STYLE: u8 = STANDARD> {
     pub value: f32,
     pub range: (f32, f32),
     /// Printed centered inside the knob face — the reference design has no
@@ -119,7 +125,7 @@ pub struct State {
     display: Option<MeterFrame>,
 }
 
-impl<Message, const PAN: bool> Knob<Message, PAN> {
+impl<Message, const STYLE: u8> Knob<Message, STYLE> {
     fn value_to_t(&self, value: f32) -> f32 {
         let (lo, hi) = self.range;
         if hi <= lo {
@@ -149,7 +155,7 @@ fn angle_of(t: f32) -> Radians {
     Radians((START_DEG + t.clamp(0.0, 1.0) * SWEEP_DEG).to_radians())
 }
 
-impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
+impl<Message, const STYLE: u8> canvas::Program<Message> for Knob<Message, STYLE> {
     type State = State;
 
     fn update(
@@ -227,6 +233,11 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                 if dy == 0.0 {
                     return None;
                 }
+                // One detent per slope on a notched wheel.
+                if STYLE == SLOPE && matches!(delta, mouse::ScrollDelta::Lines { .. }) {
+                    let next = (self.value + 6.0 * dy.signum()).clamp(6.0, 24.0);
+                    return Some(canvas::Action::publish((self.on_change)(next)).and_capture());
+                }
                 let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
                 let fresh_gesture = state
@@ -274,7 +285,10 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let highlighted = PAN && self.interactive && (state.dragging || cursor.is_over(bounds));
+        let pan = STYLE == PAN;
+        let eq = STYLE == EQ || STYLE == SLOPE;
+        let settings = STYLE == SETTINGS || eq;
+        let highlighted = pan && self.interactive && (state.dragging || cursor.is_over(bounds));
         let display_value = if state.dragging {
             self.value
         } else {
@@ -289,7 +303,7 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             display_value.to_bits().hash(&mut h);
             self.label.hash(&mut h);
-            (PAN, highlighted).hash(&mut h);
+            (STYLE, highlighted).hash(&mut h);
             self.scale.to_bits().hash(&mut h);
             (state.dragging, self.interactive, self.arc_from_center).hash(&mut h);
             self.tint
@@ -314,12 +328,14 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
             let dim = if self.interactive { 1.0 } else { 0.4 };
 
             let disc = Path::circle(center, radius.max(1.0));
-            let (face, rim) = if PAN {
+            let (face, rim) = if pan {
                 if highlighted {
                     (theme::SURFACE, theme::TEXT_SEC)
                 } else {
                     (theme::BG_DEEP, theme::BORDER)
                 }
+            } else if settings {
+                (theme::BG_DEEP, theme::BG_DEEP)
             } else {
                 let face = if state.dragging {
                     theme::blend(theme::SURFACE, Color::WHITE, 0.18)
@@ -333,12 +349,12 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                 &disc,
                 Stroke::default()
                     .with_color(Color { a: rim.a * dim, ..rim })
-                    .with_width(if PAN { self.scale } else { border_w }),
+                    .with_width(if pan { self.scale } else { border_w }),
             );
 
             // Pan has an inset sweep. The other knobs use an outer ring.
-            let ring_r = radius + if PAN { -4.0 } else { 3.0 } * self.scale;
-            let ring_w = if PAN { 3.5 } else { 2.2 } * self.scale;
+            let ring_r = radius + if pan { -4.0 } else { 3.0 } * self.scale;
+            let ring_w = if pan || settings { 3.5 } else { 2.2 } * self.scale;
             let arc = |from: f32, to: f32| {
                 Path::new(|b| {
                     b.arc(canvas::path::Arc {
@@ -349,7 +365,11 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                     })
                 })
             };
-            let track = if PAN {
+            let track = if eq {
+                theme::blend(theme::BG_DEEP, self.tint.unwrap_or(theme::STRIP_INK), 0.27)
+            } else if settings {
+                theme::BG_DEEP
+            } else if pan {
                 theme::SURFACE_HI
             } else {
                 theme::blend(theme::BORDER, theme::TEXT_SEC, 0.25)
@@ -368,15 +388,17 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                     frame.stroke(
                         &arc(angle_of(lo).0, angle_of(hi).0),
                         Stroke::default()
-                            .with_color(if PAN && t < 0.5 {
+                            .with_color(if pan && t < 0.5 {
                                 theme::YSIM
-                            } else if PAN {
+                            } else if eq {
+                                self.tint.unwrap_or(theme::STRIP_INK)
+                            } else if pan || settings {
                                 theme::STRIP_SOLO
                             } else {
                                 self.tint.unwrap_or(theme::FADER)
                             })
                             .with_width(ring_w)
-                            .with_line_cap(if PAN {
+                            .with_line_cap(if pan || settings {
                                 canvas::LineCap::Butt
                             } else {
                                 canvas::LineCap::Round
@@ -385,14 +407,14 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                 }
             }
 
-            if PAN {
+            if pan {
                 // A fixed break at noon marks the origin of both pan directions.
                 frame.fill_rectangle(
                     iced::Point::new(center.x - self.scale, center.y - ring_r - ring_w / 2.0),
                     iced::Size::new(2.0 * self.scale, ring_w),
                     face,
                 );
-            } else {
+            } else if !settings {
                 let angle = angle_of(t).0;
                 let radial = |r: f32| {
                     iced::Point::new(center.x + angle.cos() * r, center.y + angle.sin() * r)
@@ -416,11 +438,15 @@ impl<Message, const PAN: bool> canvas::Program<Message> for Knob<Message, PAN> {
                 None => (self.label.as_str(), None),
             };
             let value_y = if unit.is_some() {
-                center.y - radius * 0.12
+                center.y - radius * if settings { 0.23 } else { 0.12 }
             } else {
                 center.y
             };
-            let label_size = if PAN && value_text.len() > 3 {
+            let label_size = if eq && value_text.len() >= 5 {
+                10.5
+            } else if settings {
+                12.0
+            } else if pan && value_text.len() > 3 {
                 9.0
             } else {
                 theme::TEXT_XS
@@ -480,12 +506,12 @@ where
     knob_canvas(knob)
 }
 
-pub fn pan<'a, Message: Clone + 'a>(knob: Knob<Message, true>) -> Element<'a, Message> {
+pub fn pan<'a, Message: Clone + 'a>(knob: Knob<Message, PAN>) -> Element<'a, Message> {
     knob_canvas(knob)
 }
 
-fn knob_canvas<'a, Message: Clone + 'a, const PAN: bool>(
-    knob: Knob<Message, PAN>,
+pub(crate) fn knob_canvas<'a, Message: Clone + 'a, const STYLE: u8>(
+    knob: Knob<Message, STYLE>,
 ) -> Element<'a, Message> {
     let size = BOX_SIZE * knob.scale;
     Canvas::new(knob)

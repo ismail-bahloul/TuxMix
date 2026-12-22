@@ -344,6 +344,7 @@ pub(crate) fn blend(base: Color, tint: Color, amount: f32) -> Color {
 /// (`flyout_panel`) is attached. `tag` is the strip's colour from the
 /// Channel Layout: as in TotalMix, it tints the whole card and its border.
 pub fn strip_panel(
+    active_submix: bool,
     selected: bool,
     hovered: bool,
     joined: bool,
@@ -354,6 +355,10 @@ pub fn strip_panel(
         if let Some(tag) = tag {
             base.background = Some(Background::Color(blend(SURFACE, tag, 0.16)));
             base.border.color = blend(BORDER, tag, 0.7);
+        }
+        if active_submix {
+            let surface = tag.map_or(SURFACE, |color| blend(SURFACE, color, 0.16));
+            base.background = Some(Background::Color(blend(surface, STRIP_INK, 0.22)));
         }
         if joined {
             base.border.radius = iced::border::Radius::new(0.0).left(RADIUS_MD);
@@ -449,6 +454,20 @@ pub fn toggle_button(
     armed_toggle_button(active, false, active_color)
 }
 
+pub const STRIP_INK: Color = Color::from_rgb8(0x9b, 0xb5, 0xc2);
+/// The four fader groups: the caps that move together and the group's
+/// button. TotalMix FX's group 1 is red; the other hues are ours, away from
+/// the cyan Mute and the orange Solo.
+pub const FADER_GROUPS: [Color; 4] = [
+    Color::from_rgb8(0xe5, 0x48, 0x4d),
+    Color::from_rgb8(0x3d, 0x8b, 0xf6),
+    Color::from_rgb8(0x3d, 0xc6, 0x7c),
+    Color::from_rgb8(0xa8, 0x6c, 0xf0),
+];
+/// The level under the cap of a strip's FX fader.
+pub const FX_FILL: Color = Color::from_rgb8(0xd0, 0x85, 0x48);
+/// The same for the reverb and echo volumes.
+pub const VOLUME_FILL: Color = Color::from_rgb8(0x65, 0x7f, 0x8d);
 /// The strip's orange Solo contrasts with the cyan Mute.
 pub const STRIP_SOLO: Color = Color::from_rgb8(0xff, 0x98, 0x57);
 
@@ -472,10 +491,12 @@ pub fn strip_switch(
             };
             style.background = Some(Background::Color(fill));
             style.border.color = BG_DEEP;
-            style.text_color = if status == button::Status::Hovered {
+            style.text_color = if status == button::Status::Disabled {
+                Color { a: 0.45, ..STRIP_INK }
+            } else if status == button::Status::Hovered {
                 TEXT_PRIMARY
             } else {
-                Color::from_rgb8(0x9b, 0xb5, 0xc2)
+                STRIP_INK
             };
         }
         style
@@ -489,22 +510,6 @@ fn strip_label(status: button::Status) -> Color {
     match status {
         button::Status::Hovered | button::Status::Pressed => TEXT_PRIMARY,
         _ => TEXT_SEC,
-    }
-}
-
-/// `toggle_button` for a strip's own small buttons (T, collapse): the same
-/// box, with the cool idle label of the strip's other controls.
-pub fn strip_toggle_button(
-    active: bool,
-    active_color: Color,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    let inner = toggle_button(active, active_color);
-    move |theme, status| {
-        let mut style = inner(theme, status);
-        if !active {
-            style.text_color = strip_label(status);
-        }
-        style
     }
 }
 
@@ -920,6 +925,20 @@ pub fn pick_list(
     }
 }
 
+/// The type list in a card's lighter band (`card_band`): a dark pill, as in
+/// TotalMix FX.
+pub fn band_pick_list(
+    theme: &iced::Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    let base = pick_list(theme, status);
+    iced::widget::pick_list::Style {
+        background: Background::Color(FLYOUT_BG),
+        border: Border { radius: 100.0.into(), ..base.border },
+        ..base
+    }
+}
+
 /// The default 10px scrollbar/scroller reads chunky next to everything
 /// else we've thinned down — 4px is still comfortably grabbable but looks
 /// modern rather than like default browser chrome.
@@ -1053,6 +1072,24 @@ pub fn switch(
     }
 }
 
+/// `switch` on a card's lighter band (`card_band`), where its "on" fill would
+/// not show: the track stays dark and its outline lights up.
+pub fn band_switch(
+    theme: &iced::Theme,
+    status: iced::widget::toggler::Status,
+) -> iced::widget::toggler::Style {
+    use iced::widget::toggler::Status;
+    let (Status::Active { is_toggled: on }
+    | Status::Hovered { is_toggled: on }
+    | Status::Disabled { is_toggled: on }) = status;
+    let base = switch(theme, status);
+    iced::widget::toggler::Style {
+        background: Background::Color(BG_DEEP),
+        background_border_color: if on { FADER } else { base.background_border_color },
+        ..base
+    }
+}
+
 /// A snapshot / layout slot's LED, at scale 1.
 pub const SLOT_LED_W: f32 = 12.0;
 pub const SLOT_LED_H: f32 = 7.0;
@@ -1091,6 +1128,19 @@ pub fn slot_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> but
             style.text_color = TEXT_PRIMARY;
         }
         style
+    }
+}
+
+/// A lighter band across a card (`side_panel`): the first one follows its
+/// top corners.
+pub fn card_band(top: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(blend(SURFACE, STRIP_INK, 0.12))),
+        border: Border {
+            radius: if top { iced::border::top(RADIUS_MD - 1.0) } else { 0.0.into() },
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
