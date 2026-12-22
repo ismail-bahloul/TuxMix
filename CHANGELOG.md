@@ -12,6 +12,71 @@
   the display. A UCX II owner confirmed gain and volume readings and a
   volume change on ADAT 7/8. Other writes still need hardware testing.
 
+### Changed
+- GUI: the Mixer's scrollbars have thinner thumbs with the same click and
+  drag areas.
+- GUI: FX faders use a dark grip with a white level marker that turns grey at minimum.
+- GUI: volume faders have a taller, ribbed grip with a dark centre mark.
+  A thin grey line beneath the grip shows the level and brightens on
+  selected strips.
+- GUI: faders and meters share a revised dB scale with intermediate ticks
+  and coloured marks at +3 and -3 dB. The scale extends to -80 dB.
+  Matrix gain drags follow the same curve.
+- GUI: meters are slim bars with the scale figures overlaid on them, a
+  peak-hold tick and a stereo pair drawn as two bars. Green gives way to
+  amber above -6 dBFS; the red mark is kept for clipping.
+- GUI: a strip's bus selector spans the full width of its footer, and the
+  gain readout drops the "dB" suffix. Mute lights cyan and Solo amber,
+  the pan knob shows its position as a silver arc, and the settings and
+  EQ buttons share one flat style.
+- GUI: strips are narrower and closer together, and the peak readout shows
+  tenths of a dB under Mute and Solo. Collapsed strips are narrower too and
+  keep CUE on the outputs.
+- GUI: the settings panel of a strip follows the channel's type, as in
+  TotalMix FX. Controls TuxMix cannot drive are greyed out. Phase invert and
+  loopback are now only in this panel.
+- GUI: the EQ panel is more compact, with its presets above the curve and a
+  knob for the low cut's slope.
+- GUI: the name of the selected submix's output strip is highlighted.
+- GUI: the output pair picked as Phones is shown as Phones 1 beside Main in
+  the Control Room, and cannot be hidden.
+- GUI: strips no longer print MIC, INST, PB or OUT after their name.
+- GUI: the T button shows on every input and playback strip, greyed out
+  where trim is not available. Only AN 1 to 4 have it.
+- GUI: FX sends and returns are set in tenths of a dB instead of whole dB,
+  and sent that way over OSC.
+- GUI: the reference level of a linked instrument pair (AN 3/4) is set on both
+  inputs at once.
+- GUI: the side panel is narrower by default.
+- GUI: faders that move together in a fader group have a coloured cap, one
+  colour per group. The group's button in the side panel has the same one.
+- GUI: the reverb and echo knobs look like the EQ's, and their volume is a
+  shorter fader with a grey rail. Their switch and type list sit in
+  lighter bands at the top of the card. The effects and the Control Room's
+  buttons are a little wider.
+- GUI: the Control Room's buttons are sorted in four blocks, as in TotalMix
+  FX. "assign" opens the choice of Main Out, Main Out B, Phones 1 and Cue in
+  their place. Store shows the level it holds for Recall.
+- Matrix: gains other than 0 dB are green figures on a faint green cell, as in
+  TotalMix FX, instead of grey. A dot beside a row's name shows its signal,
+  in place of the name turning green. Main and Phones 1 are named as in the
+  Mixer, and FX Return and Outputs light up under the pointer like other rows.
+- Quick: larger strips, without the title or the source strip's bus selector,
+  which the Destination list already covers. The destination is no longer
+  highlighted, as it is always the selected submix, and is named Main or
+  Phones 1 as in the Mixer.
+- GUI: a renamed output has its own name in the Submix field and the bus
+  selectors too.
+- GUI: the Settings window is taller, and shows its General page whole.
+
+### Fixed
+- Kernel driver: the FX send of a linked AN 1/2 or AN 3/4 pair is set on both
+  channels. Only the left one reached the reverb and the echo. They still go
+  in as mono: the driver sends each analog input to both sides.
+- GUI: the wheel on an FX fader counts every notch when turned fast.
+- GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
+  to the top.
+
 ## 0.3.25 (2026-12-20)
 
 ### Added

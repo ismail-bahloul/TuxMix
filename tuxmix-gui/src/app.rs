@@ -30,7 +30,7 @@ use tuxmix_remote::mixer::Command as RemoteCommand;
 use crate::scenes::{load_scene_file, save_scene_file};
 use crate::sidebar::{self, Group};
 use crate::theme;
-use crate::widgets::eq_plot::{self, eq_plot, EqPlotActions};
+use crate::widgets::eq_plot::{eq_plot, EqPlotActions};
 use crate::widgets::fader;
 use crate::widgets::knob::{knob, Knob};
 use crate::widgets::strip::{self, hint};
@@ -41,6 +41,34 @@ use tuxmix_core::pw_meter;
 /// its profile; `""` past the last pair.
 pub(crate) fn out_label(state: &TuxMix, pair: usize) -> &'static str {
     state.device.profile().pair_label(pair)
+}
+
+/// The submix buses as the bus selectors list them: the user's name for the
+/// output, else `out_label`. Picked by pair and not by name, since two
+/// outputs can carry the same one.
+fn bus_choices(state: &TuxMix) -> Vec<ExtChoice> {
+    (0..state.device.output_pair_count())
+        .map(|pair| ExtChoice {
+            pair: Some(pair),
+            label: bus_label(state, pair, BUS_LABEL_MAX),
+        })
+        .collect()
+}
+
+/// The longest name a list of buses shows whole, and the foot of a strip,
+/// which is narrower. The name the user gives has no limit of its own.
+const BUS_LABEL_MAX: usize = 14;
+const BUS_LABEL_STRIP_MAX: usize = 10;
+
+fn bus_label(state: &TuxMix, pair: usize, max: usize) -> String {
+    let Some(name) = user_label(state, ChannelId::Output(pair * 2)) else {
+        return out_label(state, pair).to_string();
+    };
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let short: String = name.chars().take(max - 1).collect();
+    format!("{}\u{2026}", short.trim_end())
 }
 
 /// The output pair the Control Room shows as Main: the one picked with
@@ -353,10 +381,32 @@ pub(crate) fn shown_fx_return(state: &TuxMix, pair: usize) -> f32 {
     }
 }
 
+fn fx_level(db: f32) -> f32 {
+    (db.clamp(tuxmix_core::device::FX_LEVEL_OFF_DB, 0.0) * 10.0).round() / 10.0
+}
+
+/// Sets a strip's FX send. The card has one per analog input, so a linked
+/// pair sets both: the right channel would not reach the effects.
+fn set_fx_send_level(state: &mut TuxMix, cid: ChannelId, db: f32) {
+    let db = fx_level(db);
+    let other = match cid {
+        ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
+            Some(ChannelId::Input(i ^ 1))
+        }
+        _ => None,
+    };
+    for cid in std::iter::once(cid).chain(other) {
+        if let Err(e) = state.device.set_fx_send_of(cid, db) {
+            fail(state, "set_fx_send", &e);
+            return;
+        }
+    }
+}
+
 /// Sets output pair `pair`'s FX return. Under Mute FX the Main's return
 /// stays off, and this sets the level it goes back to.
 fn set_fx_return_level(state: &mut TuxMix, pair: usize, db: f32) {
-    let db = db.clamp(tuxmix_core::device::FX_LEVEL_OFF_DB, 0.0).round();
+    let db = fx_level(db);
     if let Some((muted, saved)) = &mut state.mute_fx {
         if *muted == pair {
             *saved = db;
@@ -560,8 +610,8 @@ fn takeover_on(state: &TuxMix, kind: Takeover) -> bool {
     state.takeover.as_ref().is_some_and(|t| t.kind == kind)
 }
 
-/// One entry of the device panel's "ext. input" list: an input pair, or
-/// none.
+/// One entry of a list of channel pairs (the device panel's "Ext. input",
+/// the Submix field), or none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtChoice {
     pub pair: Option<usize>,
@@ -687,7 +737,6 @@ pub fn type_tag(t: ChannelType) -> (&'static str, iced::Color) {
 /// Tag colors for the bus rows (not real `ChannelType`s, so not part of
 /// `type_tag`): the same neutral as every type tag.
 pub const PB_TAG: iced::Color = crate::theme::TAG;
-pub const OUT_TAG: iced::Color = crate::theme::TAG;
 /// Tag of an input strip whose meter shows a looped-back output: a
 /// warning that the meter is not the input's level, so it keeps a hue.
 pub const LOOP_TAG: iced::Color = crate::theme::TAG_LOOP;
@@ -724,9 +773,9 @@ pub fn rounded_db(vol: f32) -> f32 {
 
 pub fn db_text(vol: f32) -> String {
     if vol > 0.0 {
-        format!("{:.1} dB", rounded_db(vol))
+        format!("{:.1}", rounded_db(vol))
     } else {
-        "-\u{221e} dB".into()
+        "-\u{221e}".into()
     }
 }
 
@@ -1590,10 +1639,6 @@ pub enum Message {
     /// Plain click on genuinely empty page background clears the
     /// selection — see `page_frame()`.
     ClearSelection,
-    /// The cursor just entered (`Some`) or left (`None`) a strip's card —
-    /// drives the hover border/glow. See `TuxMix::hovered_strip`.
-    StripHovered(Option<ChannelId>),
-
     /// The OSC worker (see `osc.rs`) just started — carries the sender
     /// used to push outgoing feedback packets back out over UDP. Only
     /// fires if `--osc` was passed; `state.osc_tx` stays `None` otherwise.
@@ -1684,6 +1729,8 @@ pub enum Message {
     DimToggle,
     /// Control Room: flips Main Mono (`RmeDevice::set_main_mono`).
     MonoToggle,
+    /// Swap the monitor controls for the output assignment selectors.
+    ToggleRoomAssign,
     /// Control Room "assign": the output pair the Main stands for.
     SetMainOut(usize),
     /// Control Room: the Main's FX return off, and back (`set_mute_fx`).
@@ -1946,6 +1993,7 @@ pub struct TuxMix {
     /// The Main volume stored for Recall. Host-side, as in TotalMix: the
     /// unit has no register for it (`PROTOCOL.md`, cap_dim.pcap).
     pub main_recall: Option<f32>,
+    room_assign: bool,
     /// The output pair picked as Main ("assign"), `None` for the
     /// profile's. Saved in the prefs.
     pub main_out: Option<usize>,
@@ -2078,12 +2126,6 @@ pub struct TuxMix {
     /// point (letting you grow/shrink a range interactively) the way
     /// Explorer/Finder do.
     pub select_anchor: Option<ChannelId>,
-    /// Which strip the cursor is currently over, if any — drives the hover
-    /// border/glow in `theme::strip_panel`. Plain `container::Style`
-    /// closures don't get a hover `Status` the way `button`'s do, so this
-    /// has to be tracked explicitly via `mouse_area::on_enter`/`on_exit`
-    /// (see `widgets/strip.rs`) rather than read off the widget itself.
-    pub hovered_strip: Option<ChannelId>,
     /// Port config for the OSC control surface — `None` unless `--osc` was
     /// passed, in which case `subscription()` starts the worker.
     pub osc_config: Option<OscConfig>,
@@ -2400,9 +2442,8 @@ impl MeterAnim {
         }
     }
 
-    /// The peak as TotalMix prints it over a meter: whole dBFS, "OVR" when
-    /// the channel clipped since its LED was cleared, "UFL" for digital
-    /// silence.
+    /// The held peak in dBFS, "OVR" when the channel clipped since its LED
+    /// was cleared, "UFL" for digital silence.
     pub fn peak_label(&self) -> String {
         if self.clipped {
             return "OVR".to_string();
@@ -2410,7 +2451,13 @@ impl MeterAnim {
         if self.peak < 1e-7 {
             return "UFL".to_string();
         }
-        format!("{:.0}", (20.0 * self.peak.log10()).max(-120.0))
+        let db = rounded_db(self.peak).max(-120.0);
+        // Three digits and a tenth would not fit half a strip.
+        if db <= -100.0 {
+            format!("{db:.0}")
+        } else {
+            format!("{db:.1}")
+        }
     }
 
     /// Whether the meter shows any signal: the level its signal LED lights
@@ -2423,6 +2470,7 @@ impl MeterAnim {
         fader::MeterFrame {
             prev: self.prev_value,
             value: self.value,
+            peak: self.peak,
             since: self.last_step_at,
         }
     }
@@ -2558,6 +2606,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         main_recall: None,
+        room_assign: false,
         main_out: None,
         soft_dim: None,
         soft_cue: None,
@@ -2601,7 +2650,6 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         pending_resize_width: None,
         selected: HashSet::new(),
         select_anchor: None,
-        hovered_strip: None,
         osc_on: osc_config.is_some(),
         osc_dialect: osc_config.map(|c| c.dialect).unwrap_or_default(),
         osc_config,
@@ -3309,17 +3357,28 @@ fn db_to_vol(db: f32) -> f32 {
     }
 }
 
-/// Every selectable channel, in the same order they're laid out on
-/// screen (Hardware Inputs, then Software Playback, then Hardware
-/// Outputs, each in index order) — the linear ordering Shift+click range
-/// selection is measured against, so a range visually spans exactly the
-/// strips between two clicks the way it would in a file manager.
+/// Keep the Control Room at the end of the row in both the mixer and
+/// Shift-click ranges. A pair assigned to both roles appears once as Main.
+fn mixer_output_pairs(state: &TuxMix) -> Vec<usize> {
+    let mut pairs: Vec<_> = (0..state.device.output_pair_count()).collect();
+    if state.device.protocol_features() {
+        if let Some(main) = main_pair(state) {
+            pairs.sort_by_key(|&p| {
+                if p == main { 2 } else if Some(p) == state.phones { 1 } else { 0 }
+            });
+        }
+    }
+    pairs
+}
+
 fn channel_order(state: &TuxMix) -> Vec<ChannelId> {
-    let d = &state.device;
-    (0..d.inputs().len())
-        .map(ChannelId::Input)
-        .chain((0..d.playbacks().len()).map(ChannelId::Playback))
-        .chain((0..d.outputs().len()).map(ChannelId::Output))
+    let [(_, inputs), (_, playbacks), _] = layout_sections(state);
+    let outputs = mixer_output_pairs(state).into_iter().flat_map(|pair| {
+        let n = if state.device.output_linked(pair) { 1 } else { 2 };
+        (0..n).map(move |side| ChannelId::Output(pair * 2 + side))
+    });
+    inputs.into_iter().chain(playbacks).chain(outputs)
+        .filter(|&cid| !channel_hidden(state, cid))
         .collect()
 }
 
@@ -3496,6 +3555,15 @@ fn group_set(state: &TuxMix, cid: ChannelId, link: sidebar::GroupLink) -> HashSe
     }
     set.remove(&cid);
     set
+}
+
+/// The group whose colour `cid`'s fader wears: the first one that moves it
+/// with other channels.
+fn fader_group(state: &TuxMix, cid: ChannelId) -> Option<usize> {
+    state
+        .groups
+        .iter()
+        .position(|g| g.fader_linked && g.members.len() > 1 && g.members.contains(&cid))
 }
 
 fn apply_grouped_volume(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32) {
@@ -3684,10 +3752,10 @@ fn osc_strip(state: &TuxMix, cid: ChannelId) -> OscStrip {
         osc::eq_values(&eq, low_cut_hz)
     });
     if state.device.has_fx_levels() {
-        // Whole dB, as the knobs show.
+        // Tenths of a dB, as the faders show.
         values.push(match strip {
-            ChannelId::Output(i) => ("fxreturn", shown_fx_return(state, i / 2).round()),
-            _ => ("fxsend", state.device.fx_send_of(strip).round()),
+            ChannelId::Output(i) => ("fxreturn", fx_level(shown_fx_return(state, i / 2))),
+            _ => ("fxsend", fx_level(state.device.fx_send_of(strip))),
         });
     }
     OscStrip {
@@ -4014,6 +4082,7 @@ fn is_undoable(message: &Message) -> bool {
     !matches!(
         message,
         Message::Tick
+            | Message::ToggleRoomAssign
             | Message::StoreRecall
             | Message::SetView(_)
             | Message::QuickChannelSelected(_)
@@ -4055,7 +4124,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EditChanged(_)
             | Message::StripClicked(_)
             | Message::ClearSelection
-            | Message::StripHovered(_)
             | Message::OscReady(_)
             | Message::OscLog(_)
             | Message::ToggleOscLog
@@ -4551,10 +4619,13 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 View::Mixer => View::Matrix,
                 View::Matrix => View::Quick,
             };
+            close_route_flyout(state);
         }
         Message::SetView(v) => {
             state.view = v;
             state.matrix_hover = None;
+            // A bus selector left open would still be there in the Mixer.
+            close_route_flyout(state);
         }
         // Picking a scale sizes the strips by it, as TotalMix's "Set Scale
         // to" does, until the fit button turns the window fit back on.
@@ -4646,6 +4717,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.rename_buf.clear();
             } else if state.editing.is_some() {
                 state.editing = None;
+            } else if state.view == View::Mixer {
+                state.room_assign = false;
             }
         }
         Message::Mute(cid, m) => {
@@ -4737,6 +4810,12 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             };
             if let Err(e) = state.device.set_sensitivity(idx, s) {
                 fail(state, "set_sensitivity", &e);
+            } else if state.device.input_pair_linked(idx / 2)
+                && state.device.inputs().get(idx ^ 1).is_some_and(|ch| ch.sensitivity.is_some())
+            {
+                if let Err(e) = state.device.set_sensitivity(idx ^ 1, s) {
+                    fail(state, "set_sensitivity", &e);
+                }
             }
         }
         Message::TrimChanged(idx, db) => {
@@ -4825,6 +4904,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 ChannelId::Playback(i) => state.device.set_playback_linked(i / 2, linked),
                 ChannelId::Output(i) => state.device.set_output_linked(i / 2, linked),
             };
+            // One strip now: the right channel takes the send it shows.
+            if let (ChannelId::Input(i), true) = (cid, linked) {
+                let (left, right) = (ChannelId::Input(i & !1), ChannelId::Input(i | 1));
+                let db = state.device.fx_send_of(left);
+                if state.device.has_fx_levels() && state.device.fx_send_of(right) != db {
+                    set_fx_send_level(state, left, db);
+                }
+            }
         }
         Message::PitchChanged(v) => {
             if let Err(e) = state.device.set_pitch(v) {
@@ -4856,14 +4943,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 fail(state, "set_width_of", &e);
             }
         }
-        Message::FxSendChanged(cid, db) => {
-            if let Err(e) = state
-                .device
-                .set_fx_send_of(cid, db.clamp(-65.0, 0.0).round())
-            {
-                fail(state, "set_fx_send", &e);
-            }
-        }
+        Message::FxSendChanged(cid, db) => set_fx_send_level(state, cid, db),
         Message::FxReturnChanged(pair, db) => set_fx_return_level(state, pair, db),
         Message::MatrixFxReturn(pair, v) => {
             let off = tuxmix_core::device::FX_LEVEL_OFF_DB;
@@ -5061,7 +5141,6 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.selected.clear();
             state.select_anchor = None;
         }
-        Message::StripHovered(h) => state.hovered_strip = h,
         Message::EditStart(cid, buf) => {
             state.editing = Some(cid);
             state.edit_buf = buf;
@@ -5526,6 +5605,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.show_reset_mix = false;
             apply_reset_mix(state, kind);
         }
+        Message::ToggleRoomAssign => state.room_assign = !state.room_assign,
         Message::StoreRecall => {
             state.main_recall = main_pair(state)
                 .and_then(|pair| state.device.outputs().get(pair * 2))
@@ -5839,8 +5919,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::SetStripHidden(cid, hide) => {
-            if hide && is_control_room_main(state, cid) {
-                // The Main lives in the Control Room, which never hides.
+            if hide && is_control_room_strip(state, cid) {
+                // Control Room outputs never hide.
             } else if hide {
                 state.hidden.insert(cid);
             } else {
@@ -6830,7 +6910,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             };
         let mut output_knobs = row![
             knob_cell(
-                "pitch",
+                "Pitch",
                 knob(Knob {
                     tint: None,
                     value: settings.pitch_percent,
@@ -6850,7 +6930,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         // in the settings panel of each stereo strip instead.
         if state.device.has_width() {
             output_knobs = output_knobs.push(knob_cell(
-                "width",
+                "Width",
                 knob(Knob {
                     tint: None,
                     value: settings.width,
@@ -6929,7 +7009,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             let inputs = state.device.inputs();
             let mut choices = vec![ExtChoice {
                 pair: None,
-                label: "none".to_string(),
+                label: "None".to_string(),
             }];
             for pair in 0..inputs.len() / 2 {
                 choices.push(ExtChoice {
@@ -6949,21 +7029,6 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             // TotalMix's assign menu: Main Out B and Phones 1, then where
             // a CUE plays.
             let main = main_pair(state);
-            let outputs = |skip: Option<usize>| {
-                std::iter::once(ExtChoice {
-                    pair: None,
-                    label: "none".to_string(),
-                })
-                .chain(
-                    (0..state.device.output_pair_count())
-                        .filter(move |&p| Some(p) != skip)
-                        .map(|p| ExtChoice {
-                            pair: Some(p),
-                            label: out_label(state, p).to_string(),
-                        }),
-                )
-                .collect::<Vec<_>>()
-            };
             let list =
                 |choices: Vec<ExtChoice>, now: Option<usize>, on: fn(Option<usize>) -> Message| {
                     let current = choices.iter().find(|c| c.pair == now).cloned();
@@ -6974,27 +7039,17 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                         .text_size(theme::TEXT_MD * scale)
                         .width(Length::Fill)
                 };
-            let main_b = list(outputs(main), state.main_b, Message::SetMainB);
-            let phones = list(outputs(None), state.phones, Message::SetPhones);
-            // "none" stands for the Main here.
-            let cue_choices = vec![
-                ExtChoice {
-                    pair: None,
-                    label: "Main".to_string(),
-                },
-                ExtChoice {
-                    pair: Some(0),
-                    label: "Phones".to_string(),
-                },
-            ];
+            let main_b = list(monitor_choices(state, main), state.main_b, Message::SetMainB);
+            let phones = list(monitor_choices(state, None), state.phones, Message::SetPhones);
+            // `None` stands for the Main here.
             let cue_now = state.cue_to_phones.then_some(0);
-            let cue_to = list(cue_choices, cue_now, |p| {
+            let cue_to = list(cue_choices(), cue_now, |p| {
                 Message::SetCueToPhones(p.is_some())
             });
             // Mixer Settings > Talkback > Input: one input channel.
             let talk_choices: Vec<ExtChoice> = std::iter::once(ExtChoice {
                 pair: None,
-                label: "none".to_string(),
+                label: "None".to_string(),
             })
             .chain(inputs.iter().enumerate().map(|(i, c)| ExtChoice {
                 pair: Some(i),
@@ -7008,7 +7063,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
             );
             let room_knobs = row![
                 knob_cell(
-                    "ext. gain",
+                    "Ext. gain",
                     knob(Knob {
                         tint: None,
                         value: state.ext_gain_db,
@@ -7026,7 +7081,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
                     }),
                 ),
                 knob_cell(
-                    "talkback",
+                    "Talkback",
                     knob(Knob {
                         tint: None,
                         value: state.talkback_dim_db,
@@ -7224,9 +7279,11 @@ fn strip_display_name(state: &TuxMix, cid: ChannelId) -> String {
     if let Some(label) = user_label(state, cid) {
         return label.to_string();
     }
-    // The Control Room's Main goes by that name, as in the Mixer.
-    if linked && is_control_room_main(state, cid) {
-        return "Main".to_string();
+    // The Control Room's outputs go by their role, as in the Mixer.
+    if linked {
+        if let Some(role) = control_room_name(state, cid) {
+            return role.to_string();
+        }
     }
     let left = name(cid);
     let full = if linked {
@@ -7456,19 +7513,32 @@ fn strip_of(state: &TuxMix, cid: ChannelId) -> ChannelId {
 /// Whether channel `cid` is hidden (Channel Layout), in the Mixer and the
 /// Matrix alike, as TotalMix's "Hide Channel in Mixer/Matrix": its own
 /// strip is, or the linked pair's strip it is the right side of. The
-/// Control Room's Main never hides.
+/// Control Room's outputs (Main, Phones 1) never hide.
 pub(crate) fn channel_hidden(state: &TuxMix, cid: ChannelId) -> bool {
     let strip = strip_of(state, cid);
-    state.hidden.contains(&strip) && !is_control_room_main(state, strip)
+    state.hidden.contains(&strip) && !is_control_room_strip(state, strip)
 }
 
-/// Whether output `cid` is drawn as the Control Room's Main strip, which
-/// cannot be hidden (the Channel Layout greys its box out).
-fn is_control_room_main(state: &TuxMix, cid: ChannelId) -> bool {
-    let ChannelId::Output(o) = cid else {
-        return false;
-    };
-    state.device.protocol_features() && main_pair(state) == Some(o / 2)
+/// The role of output `cid` in the Control Room, `None` for the others. The
+/// Phones pair is the one picked in Settings; a pair with both roles is Main.
+pub(crate) fn control_room_name(state: &TuxMix, cid: ChannelId) -> Option<&'static str> {
+    let ChannelId::Output(i) = cid else { return None };
+    if !state.device.protocol_features() {
+        return None;
+    }
+    let main = main_pair(state)?;
+    let pair = output_pair_of(state, i);
+    if pair == main {
+        Some("Main")
+    } else if state.phones == Some(pair) {
+        Some("Phones 1")
+    } else {
+        None
+    }
+}
+
+fn is_control_room_strip(state: &TuxMix, cid: ChannelId) -> bool {
+    control_room_name(state, cid).is_some()
 }
 
 /// TotalMix's Options > Channel Layout: every strip of the Mixer, with a
@@ -7536,8 +7606,8 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 }),
         );
         for cid in cids {
-            // The Main cannot be hidden: its box is there, greyed out.
-            let main = is_control_room_main(state, cid);
+            // Control Room outputs cannot be hidden: their box is greyed out.
+            let main = is_control_room_strip(state, cid);
             let hidden = state.hidden.contains(&cid) && !main;
             let d = 12.0 * scale;
             let hide = hint(
@@ -7556,7 +7626,7 @@ fn channel_layout_panel(state: &TuxMix) -> Element<'_, Message> {
                 .style(theme::ghost_button)
                 .on_press_maybe((!main).then_some(Message::SetStripHidden(cid, !hidden))),
                 if main {
-                    "the Main output always shows"
+                    "Control Room outputs always show"
                 } else if hidden {
                     "show in the Mixer and Matrix"
                 } else {
@@ -7819,27 +7889,6 @@ fn latency_readout(state: &TuxMix, clock: PwClock) -> Element<'_, Message> {
 /// level with the sidebar's device card, which opens it.
 const POPOVER_TOP: f32 = theme::TOP_BAR_H;
 
-/// The Quick view's section label, with an accent
-/// tick and a rule trailing off to the right, instead of bare gray text that
-/// blends into the background.
-fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
-    row![
-        container(
-            iced::widget::Space::new()
-                .width(3.0 * scale)
-                .height(12.0 * scale)
-        )
-        .style(theme::accent_bar),
-        text(label)
-            .color(theme::TEXT_PRIMARY)
-            .size(theme::TEXT_MD * scale),
-        iced::widget::rule::horizontal(1),
-    ]
-    .spacing(theme::SPACE_LG)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
-
 /// A page's frame: the root background and padding, filling the window,
 /// and the click on empty space that clears the selection.
 fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -7915,11 +7964,15 @@ fn top_bar_fit(width: f32, scale: f32, osc: bool) -> TopBarFit {
     }
 }
 
-/// The top bar, laid out for the width it actually gets (beside the
-/// sidebar, whatever the window), at the fixed height the sidebar's title
-/// row lines up with.
+/// Keep the edge tab against the divider even when the tools scroll.
 fn top_bar(state: &TuxMix) -> Element<'_, Message> {
-    container(responsive(move |size| top_bar_at(state, size.width)))
+    container(row![
+        container(responsive(move |size| top_bar_at(state, size.width)))
+            .width(Length::Fill)
+            .height(Length::Fill),
+        sidebar::panel_toggle(state.sidebar_open, state.ui_scale),
+    ].align_y(iced::Alignment::Center))
+        .style(theme::top_bar)
         .height(Length::Fixed(theme::TOP_BAR_H * state.ui_scale))
         .width(Length::Fill)
         .into()
@@ -7971,15 +8024,11 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // no reason to keep two separate homes for one feature.
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
-    let labels = state.device.profile().pair_labels();
-    let submix = pick_list(
-        labels.clone(),
-        Some(out_label(state, state.sel_out)),
-        move |label| {
-            let idx = labels.iter().position(|l| *l == label).unwrap_or(0);
-            Message::SelectOutput(idx)
-        },
-    )
+    let buses = bus_choices(state);
+    let current = buses.get(state.sel_out).cloned();
+    let submix = pick_list(buses, current, |c: ExtChoice| {
+        Message::SelectOutput(c.pair.unwrap_or(0))
+    })
     .style(theme::pick_list)
     .menu_style(theme::menu)
     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -8058,10 +8107,6 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
     // The app's own settings (background, autostart, meters...): reachable
     // from the tray menu and Ctrl+, too, but a window without a tray had no
     // way to them that could be seen.
-    // A tool, not a fourth view: the view tabs' style made it read as one,
-    // though it opens a window. The gear alone, the usual sign for an
-    // app's settings; the device card uses another sign ("•••") for the
-    // card's own panel, so the two are never mistaken for one another.
     bar = bar.push(
         iced::widget::tooltip(
             iced::widget::button(text("\u{2699}").size(theme::TEXT_LG * scale).center())
@@ -8080,10 +8125,6 @@ fn top_bar_at(state: &TuxMix, width: f32) -> Element<'_, Message> {
         .gap(4.0 * scale),
     );
 
-    // A fixed height (`theme::TOP_BAR_H`, see `top_bar`) the sidebar's
-    // title row is aligned to: the bar spans the mixer's width only, and
-    // the sidebar runs the window's full height beside it, its title on
-    // the same line.
     let pad = if tight { theme::SPACE_SM } else { theme::SPACE_XXL } * scale;
     let bar: Element<'_, Message> = if fit == TopBarFit::Scroll {
         // No visible scrollbar: it would sit on the tabs. The wheel and a
@@ -8240,7 +8281,7 @@ fn strip_params<'a>(
     let base = strip::StripParams {
         cid,
         output_idx,
-        out_label: out_label(state, output_idx),
+        out_label: bus_label(state, output_idx, BUS_LABEL_STRIP_MAX),
         // The three per-kind literals below spread this one, so the
         // capability is read once. See `RmeDevice::protocol_features`.
         protocol_features: state.device.protocol_features(),
@@ -8272,8 +8313,8 @@ fn strip_params<'a>(
         eq_enabled: false,
         has_trim: false,
         trim: 0.0,
-        has_phase: false,
-        phase: false,
+        active_submix: false,
+        fader_group: fader_group(state, cid),
         loopback: false,
         stereo_linked: false,
         has_balance: false,
@@ -8298,10 +8339,10 @@ fn strip_params<'a>(
         collapsed: state.collapsed.contains(&cid),
         collapse_anim: state.collapse_anim.get(&cid).copied(),
         can_collapse: true,
+        has_footer: true,
         scale: state.ui_scale,
         fader_extra: 0.0,
         selected: state.selected.contains(&cid),
-        hovered: state.hovered_strip == Some(cid),
     };
 
     match cid {
@@ -8310,11 +8351,7 @@ fn strip_params<'a>(
             let caps = state.device.profile().input_caps(i);
             strip::StripParams {
                 name: ch.name.clone(),
-                type_tag: Some(if input_meter_looped(state, i) {
-                    ("LOOP", LOOP_TAG)
-                } else {
-                    type_tag(ch.channel_type)
-                }),
+                type_tag: input_meter_looped(state, i).then_some(("LOOP", LOOP_TAG)),
                 vol: ch.volumes[output_idx],
                 pan: strip_pan(state, cid, output_idx).unwrap_or(ch.pans[output_idx]),
                 meter: state
@@ -8335,10 +8372,9 @@ fn strip_params<'a>(
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
                 has_eq: ch.eq.is_some(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
-                has_trim: true,
+                // Both Babyface backends only implement Trim on AN1–4.
+                has_trim: i < 4 && state.device.protocol_features(),
                 trim: ch.trim,
-                has_phase: state.device.profile().input_has_phase(i) && ch.eq.is_some(),
-                phase: ch.phase,
                 stereo_linked: state.device.input_pair_linked(i / 2),
                 mute: ch.mute,
                 solo: ch.solo,
@@ -8350,7 +8386,6 @@ fn strip_params<'a>(
             let ch = &state.device.playbacks()[i];
             strip::StripParams {
                 name: ch.name.clone(),
-                type_tag: Some(("PB", PB_TAG)),
                 vol: ch.volumes[output_idx],
                 pan: ch.pans[output_idx],
                 meter: state
@@ -8371,7 +8406,7 @@ fn strip_params<'a>(
             let ch = &state.device.outputs()[i];
             strip::StripParams {
                 name: ch.name.clone(),
-                type_tag: Some(("OUT", OUT_TAG)),
+                active_submix: output_pair_of(state, i) == state.sel_out,
                 // A linked pair's fader is its level, the louder side
                 // under a balance.
                 vol: if state.device.has_output_balance(i / 2) {
@@ -8564,9 +8599,9 @@ fn rendered_strip_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
 /// `.clip(true)` keeps the list from spilling out past it mid-animation.
 fn route_popover(state: &TuxMix, width: f32, scale: f32) -> Element<'_, Message> {
     let mut list = column![].spacing(theme::SPACE_TIGHT);
-    for (idx, label) in state.device.profile().pair_labels().iter().enumerate() {
+    for idx in 0..state.device.output_pair_count() {
         list = list.push(
-            button(text(*label).size(theme::TEXT_SM * scale))
+            button(text(bus_label(state, idx, BUS_LABEL_MAX)).size(theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 // The bus a strip routes to is a position, not an "on"
@@ -8622,255 +8657,302 @@ fn flyout_card<'a>(
         .into()
 }
 
-/// The settings flyout's content — every channel kind gets the STEREO
-/// link/split toggle; Input additionally gets 48V/PAD/sensitivity/gain,
-/// gated exactly like the strip itself used to gate them inline (built
-/// from the same `strip_params()` every strip already uses, so that
-/// has_48v/etc. logic isn't duplicated here).
-///
-/// Gain used to be excluded: a `Knob` (Canvas widget) placed inside this
-/// flyout back when it was a `Stack`-based overlay broke input handling
-/// for the *entire* row after the first click. Now that this flyout
-/// pushes the row instead of overlaying it (no more `Stack`/`opaque`, see
-/// `with_flyout`), that failure mode's precondition is gone, so Gain
-/// moved in with the rest.
+/// The phase switch addresses a physical input, even on a linked strip.
+fn settings_phase(state: &TuxMix, cid: ChannelId) -> Option<Message> {
+    let ChannelId::Input(i) = cid else {
+        return None;
+    };
+    let input = state.device.inputs().get(i)?;
+    (state.device.protocol_features()
+        && state.device.profile().input_has_phase(i)
+        && input.eq.is_some())
+    .then_some(Message::PhaseChanged(cid, !input.phase))
+}
+
 fn settings_popover(
     state: &TuxMix,
     cid: ChannelId,
     width: f32,
     scale: f32,
 ) -> Element<'_, Message> {
+    use crate::widgets::knob::{knob_canvas, BOX_SIZE, SETTINGS};
+    use iced::widget::Space;
+    use tuxmix_core::device::FX_LEVEL_OFF_DB;
+
     let p = strip_params(state, cid, state.sel_out);
-
-    let mut col = column![].spacing(theme::SPACE_SM * scale);
-
-    // Stereo link/split — every channel kind has this (TotalMix shows
-    // the button on every strip, not just AN1/2 or hardware outputs; see
-    // `RmeDevice::{input_pair,playback,output}_linked`'s doc comments for
-    // why this is a pure display/control-grouping concept, not tied to
-    // a specific hardware register).
-    // A playback pair's link is its hardware stereo split (the pair goes
-    // split-mono into AN1/2), an RME-protocol register: in Class Compliant
-    // mode the switch is shown but inert, saying why.
-    let can_toggle = !matches!(cid, ChannelId::Playback(_)) || p.protocol_features;
-    let tip = match (cid, can_toggle) {
-        (ChannelId::Playback(_), false) => {
-            "Needs the RME protocol"
-        }
-        (ChannelId::Playback(_), true) => {
-            "Stereo pair (off: two mono strips)"
-        }
-        _ => "Stereo pair (off: two mono strips)",
+    let output = matches!(cid, ChannelId::Output(_));
+    let caption = |label: &'static str| {
+        text(label)
+            .size(9.5 * scale)
+            .color(theme::STRIP_INK)
+            .wrapping(iced::widget::text::Wrapping::None)
     };
-    col = col.push(hint(
-        button(text("stereo").size(theme::TEXT_SM * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+    let switch = |label: &'static str, active: bool, action: Option<Message>, tip: &'static str| {
+        let enabled = action.is_some();
+        let style = theme::strip_switch(active, false, theme::ACCENT, (4.0 * scale).into());
+        let content: Element<'_, Message> = if matches!(action, Some(Message::LoopbackChanged(..))) {
+            row![strip::loopback_icon(active, scale), text(label).size(9.5 * scale)]
+                .spacing(2.0 * scale)
+                .align_y(iced::Alignment::Center)
+                .into()
+        } else {
+            text(label).size(theme::TEXT_XS * scale).into()
+        };
+        hint(
+            button(
+                container(content)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
             .width(Length::Fill)
-            .style(theme::toggle_button(p.stereo_linked, theme::ACCENT))
-            .on_press_maybe(
-                can_toggle.then_some(Message::StereoLinkChanged(cid, !p.stereo_linked)),
-            ),
-        tip,
-        scale,
-    ));
-
-    // TotalMix FX's "send FX" (inputs, playback) and "return FX" (outputs)
-    // knobs, where the driver has them.
-    if state.device.has_fx_levels() {
-        let (label, db, on_change, on_reset): (&str, f32, Box<dyn Fn(f32) -> Message>, Message) =
-            match cid {
-                ChannelId::Output(o) => {
-                    let pair = output_pair_of(state, o);
-                    (
-                        "return FX",
-                        shown_fx_return(state, pair),
-                        Box::new(move |v| Message::FxReturnChanged(pair, v)),
-                        Message::FxReturnChanged(pair, tuxmix_core::device::FX_LEVEL_OFF_DB),
-                    )
+            .height(20.0 * scale)
+            .padding(0)
+            .style(move |theme, status| {
+                let mut s = style(theme, status);
+                if !enabled {
+                    s.text_color.a = 0.6;
+                    s.background = None;
                 }
-                _ => (
-                    "send FX",
-                    state.device.fx_send_of(cid),
-                    Box::new(move |v| Message::FxSendChanged(cid, v)),
-                    Message::FxSendChanged(cid, tuxmix_core::device::FX_LEVEL_OFF_DB),
-                ),
-            };
-        // TotalMix's layout: the caption on two lines ("Send / FX") left of a
-        // knob. Small enough that "Return" and the knob fit the
-        // panel's width (a wider label pushed the knob past the edge, where
-        // the panel clips it).
-        let caption = label.replacen(' ', "\n", 1);
-        col = col.push(
-            row![
-                text(caption)
-                    .size(theme::TEXT_XS * scale)
-                    .color(theme::TEXT_SEC)
-                    .wrapping(iced::widget::text::Wrapping::None),
-                container(knob(Knob {
+                s
+            })
+            .on_press_maybe(action),
+            if enabled {
+                tip
+            } else {
+                "Unavailable per channel on this device"
+            },
+            scale,
+        )
+    };
+    let dial = |label, mut k: Knob<Message, SETTINGS>| {
+        k.scale = 43.0 * scale / BOX_SIZE;
+        row![
+            container(caption(label)).width(Length::Fill),
+            knob_canvas(k),
+        ]
+        .height(49.0 * scale)
+        .align_y(iced::Alignment::Center)
+    };
+    let spacer = |h: f32| Space::new().height(h * scale);
+    let flexible = || Space::new().height(Length::Fill);
+    let can_link = !matches!(cid, ChannelId::Playback(_)) || p.protocol_features;
+    let mut col = column![
+        container(caption("settings"))
+            .center_x(Length::Fill)
+            .center_y(22.0 * scale),
+        container(switch(
+            "stereo",
+            p.stereo_linked,
+            can_link.then_some(Message::StereoLinkChanged(cid, !p.stereo_linked)),
+            "Link or split the stereo pair",
+        ))
+        .padding([0.0, 8.0 * scale]),
+        spacer(5.0),
+    ];
+
+    // Keep the preamp, width and FX positions aligned across adjacent strips.
+    let mut preamp = column![]
+        .align_x(iced::Alignment::Center)
+        .width(Length::Fill);
+    if let ChannelId::Input(i) = cid {
+        if p.has_48v || p.has_pad {
+            let mut buttons = row![].spacing(scale);
+            if p.has_48v {
+                buttons = buttons.push(switch(
+                    "+48V",
+                    p.phantom,
+                    Some(Message::Phantom(i, !p.phantom)),
+                    "Phantom power",
+                ));
+            }
+            if p.has_pad {
+                buttons = buttons.push(switch(
+                    "pad",
+                    p.pad,
+                    Some(Message::Pad(i, !p.pad)),
+                    "Input pad",
+                ));
+            }
+            preamp = preamp.push(buttons);
+        }
+        if p.has_sensitivity {
+            preamp = preamp.push(caption("ref. level")).push(switch(
+                if p.sensitivity_plus4 {
+                    "+4 dBu"
+                } else {
+                    "-10 dBV"
+                },
+                false,
+                state
+                    .device
+                    .has_sensitivity_control()
+                    .then_some(Message::Sensitivity(i, !p.sensitivity_plus4)),
+                "Switch input reference level",
+            ));
+        }
+    }
+    col = col
+        .push(
+            container(preamp)
+                .align_bottom(40.0 * scale)
+                .padding([0.0, 5.0 * scale]),
+        )
+        .push(spacer(6.0));
+
+    if output {
+        col = col
+            .push(iced::widget::rule::horizontal(1))
+            .push(spacer(6.0));
+    } else {
+        if let (ChannelId::Input(i), true) = (cid, p.has_gain) {
+            let max = p.gain_max;
+            let right = state.device.inputs().get(i ^ 1).and_then(|ch| ch.gain);
+            col = col.push(dial(
+                "gain\ndB",
+                Knob {
                     tint: None,
-                    value: db,
-                    range: (-65.0, 0.0),
-                    label: if db <= tuxmix_core::device::FX_LEVEL_OFF_DB {
-                        "-\u{221e}\ndB".to_string()
-                    } else {
-                        format!("{db:.0}\ndB")
+                    value: p.gain as f32,
+                    range: (0.0, max as f32),
+                    label: match right {
+                        Some(r) if p.stereo_linked => format!("{}\n{r}", p.gain),
+                        _ => p.gain.to_string(),
                     },
                     arc_from_center: false,
                     interactive: true,
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
-                    on_change: Box::new(move |v| on_change(v.round())),
-                    on_reset: Box::new(move || on_reset.clone()),
-                }))
-                .width(Length::Fill)
-                .align_x(iced::Alignment::End),
-            ]
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill),
-        );
-    }
-
-    // TotalMix FX's width knob, on a strip that shows its pair as stereo.
-    if let Some(w) = state
-        .device
-        .width_of(cid)
-        .filter(|_| state.device.has_source_width() && p.stereo_linked)
-    {
-        col = col.push(
-            row![
-                text("width")
-                    .size(theme::TEXT_XS * scale)
-                    .color(theme::TEXT_SEC)
-                    .wrapping(iced::widget::text::Wrapping::None),
-                container(knob(Knob {
+                    on_change: Box::new(move |v| Message::Gain(i, (v.round() as u32).min(max))),
+                    on_reset: Box::new(move || Message::Gain(i, 0)),
+                },
+            ));
+        } else {
+            col = col.push(spacer(49.0));
+        }
+        col = col.push(flexible());
+        if p.stereo_linked {
+            let width = state.device.width_of(cid).filter(|_| state.device.has_source_width());
+            let width_dial = dial(
+                "width",
+                Knob {
                     tint: None,
-                    value: w,
+                    value: width.unwrap_or_default(),
                     range: (-1.0, 1.0),
-                    label: format!("{w:+.2}"),
+                    label: width.map_or_else(|| "—".into(), |w| format!("{w:+.2}")),
                     arc_from_center: true,
-                    interactive: true,
+                    interactive: width.is_some(),
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
-                    on_change: Box::new(move |v| Message::SourceWidthChanged(
-                        cid,
-                        (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0
-                    )),
+                    on_change: Box::new(move |v| {
+                        Message::SourceWidthChanged(
+                            cid,
+                            (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0,
+                        )
+                    }),
                     on_reset: Box::new(move || Message::SourceWidthChanged(cid, 1.0)),
-                }))
-                .width(Length::Fill)
-                .align_x(iced::Alignment::End),
-            ]
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill),
-        );
-    }
-
-    let ChannelId::Input(idx) = cid else {
-        return flyout_card(col, width, scale);
-    };
-
-    if p.has_gain {
-        let gain_max = p.gain_max;
-        col = col.push(
-            row![
-                text("gain")
-                    .size(theme::TEXT_SM * scale)
-                    .color(theme::TEXT_SEC),
-                container(knob(Knob {
-                    tint: None,
-                    value: p.gain as f32,
-                    range: (0.0, gain_max as f32),
-                    // Gain is tracked in dB (0-65 Mic / 0-18 Instr),
-                    // 1 dB steps, like TotalMix.
-                    label: format!("{}\ndB", p.gain),
-                    arc_from_center: false,
-                    interactive: true,
-                    log_scale: false,
-                    modifiers: p.modifiers,
-                    scale,
-                    on_change: Box::new(move |v| Message::Gain(
-                        idx,
-                        (v.round() as u32).min(gain_max)
-                    )),
-                    on_reset: Box::new(move || Message::Gain(idx, 0)),
-                }))
-                .width(Length::Fill)
-                .align_x(iced::Alignment::End),
-            ]
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill),
-        );
-    }
-
-    if p.has_48v || p.has_pad {
-        let mut tg_row = row![].spacing(theme::SPACE_TIGHT).width(Length::Fill);
-        if p.has_48v {
-            tg_row = tg_row.push(
-                button(text("48V").size(theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .style(theme::toggle_button(p.phantom, theme::PHANTOM))
-                    .on_press(Message::Phantom(idx, !p.phantom)),
+                },
             );
-        }
-        if p.has_pad {
-            tg_row = tg_row.push(
-                button(text("pad").size(theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .style(theme::toggle_button(p.pad, theme::ACCENT))
-                    .on_press(Message::Pad(idx, !p.pad)),
-            );
-        }
-        col = col.push(tg_row);
-    }
-
-    if p.has_sensitivity {
-        let label = if p.sensitivity_plus4 {
-            "+4dBu"
+            col = col.push(hint(
+                width_dial,
+                if width.is_some() { "Stereo width" } else { "Width unavailable on this pair" },
+                scale,
+            ));
         } else {
-            "-10dBV"
+            col = col.push(spacer(49.0));
+        }
+    }
+
+    if state.device.has_fx_levels() {
+        let pair = match cid {
+            ChannelId::Output(i) => Some(output_pair_of(state, i)),
+            _ => None,
         };
-        // The USB/libusb backend genuinely implements this (wired to
-        // the same hardware-verified ref-level mechanism `set_ref_level`
-        // already used for Instr 3/4's ref-level switch) — only the
-        // ALSA/kernel-driver backend still has no such control at all,
-        // dimmed and unpressable there, same treatment as this
-        // session's other confirmed-N/A controls (Output balance,
-        // `meters: post fx/RMS`).
-        if state.device.has_sensitivity_control() {
-            col = col.push(
-                button(text(label).size(theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .style(theme::action_button)
-                    .on_press(Message::Sensitivity(idx, !p.sensitivity_plus4)),
-            );
-        } else {
-            let dim = Color {
-                a: 0.4,
-                ..theme::TEXT_SEC
-            };
-            col = col.push(
-                button(text(label).size(theme::TEXT_SM * scale).color(dim))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .style(theme::action_button),
-            );
-        }
+        let db = match pair {
+            Some(pair) => shown_fx_return(state, pair),
+            None => state.device.fx_send_of(cid),
+        };
+        let change = move |v| match pair {
+            Some(pair) => Message::FxReturnChanged(pair, v),
+            None => Message::FxSendChanged(cid, v),
+        };
+        col = col.push(dial(
+            if output { "return\nFX" } else { "send\nFX" },
+            Knob {
+                tint: None,
+                value: db,
+                range: (FX_LEVEL_OFF_DB, 0.0),
+                label: if db <= FX_LEVEL_OFF_DB {
+                    "-∞\ndB".into()
+                } else {
+                    format!("{db:.1}\ndB")
+                },
+                arc_from_center: false,
+                interactive: true,
+                log_scale: false,
+                modifiers: p.modifiers,
+                scale,
+                on_change: Box::new(change),
+                on_reset: Box::new(move || change(FX_LEVEL_OFF_DB)),
+            },
+        ));
     }
+    col = col.push(flexible());
 
-    flyout_card(col, width, scale)
+    let phase = |label, channel| {
+        let action = settings_phase(state, channel);
+        let active = matches!(action, Some(Message::PhaseChanged(_, false)));
+        switch(label, active, action, "Invert phase")
+    };
+    let phases: Element<'_, Message> = if p.stereo_linked {
+        let (left, right) = match cid {
+            ChannelId::Input(i) => (ChannelId::Input(i & !1), ChannelId::Input(i | 1)),
+            _ => (cid, cid),
+        };
+        row![phase("Ø L", left), phase("Ø R", right)]
+            .spacing(scale)
+            .into()
+    } else {
+        phase("phase", cid)
+    };
+    let mut bottom = column![].spacing(6.0 * scale);
+    if output {
+        bottom = bottom
+            .push(phases)
+            .push(spacer(6.0))
+            .push(switch("no trim", false, None, "Exclude from trim"))
+            .push(spacer(6.0))
+            .push(iced::widget::rule::horizontal(1))
+            .push(switch("talkback", false, None, "Talkback destination"))
+            .push(switch(
+                "loopback",
+                p.loopback,
+                strip::loopback_target(cid, p.protocol_features)
+                    .map(|i| Message::LoopbackChanged(i, !p.loopback)),
+                "Loopback",
+            ));
+    } else {
+        // The global MS command targets AN2. It cannot address this strip.
+        if p.stereo_linked {
+            bottom = bottom.push(switch("MS proc.", false, None, "Mid/side processing"));
+        } else {
+            bottom = bottom.push(spacer(20.0));
+        }
+        bottom = bottom.push(phases);
+    }
+    col = col
+        .push(container(bottom).padding([0.0, 5.0 * scale]))
+        .push(spacer(20.0));
+    container(col)
+        .padding([0.0, 4.0 * scale])
+        .width(width)
+        .height(Length::Fill)
+        .style(theme::flyout_panel)
+        .clip(true)
+        .into()
 }
 
-/// The Trim flyout's content: a single knob, -65..+6 dB on the fader's
-/// own master curve (see `RmeDevice::set_trim`). Every hardware input
-/// gets this trigger (`StripParams::has_trim`, unconditional — unlike
-/// Gain, which is Mic/Instrument-only), so unlike `eq_popover` there's
-/// no `Option`-shaped hardware gate to check here, just the channel kind.
-/// Same "pushes the row" shape as `settings_popover`/`eq_popover`.
+/// Trim addresses the hardware input, never a playback channel.
 fn trim_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
     let ChannelId::Input(idx) = cid else {
         return container(iced::widget::Space::new()).into();
@@ -8922,7 +9004,11 @@ impl EqPresetChoice {
 
 impl std::fmt::Display for EqPresetChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.preset().name)
+        // Iced gives the open list the same width as the picker.
+        f.write_str(match self.preset().name {
+            "Cheap Phones Compensation" => "Cheap Phones Comp.",
+            name => name,
+        })
     }
 }
 
@@ -8935,7 +9021,7 @@ fn eq_preset_choices() -> Vec<EqPresetChoice> {
 }
 
 /// A band's color on its knobs, dimmed while the band is off: the same
-/// red, green and azure as its curve in the plot and its type button.
+/// red, green and azure as its curve in the plot.
 fn eq_band_tint(band_type: EqBandType, band: usize) -> Color {
     let c = theme::EQ_BAND[band];
     if band_type == EqBandType::Off {
@@ -8945,16 +9031,6 @@ fn eq_band_tint(band_type: EqBandType, band: usize) -> Color {
     }
 }
 
-/// The EQ flyout's content: the interactive response plot, then a
-/// three-column band matrix (one column per band) with type, gain,
-/// frequency and Q rows, and the low-cut slope/frequency row below.
-/// Laid out like TotalMix's own EQ panel, with TuxMix's knobs and
-/// palette. For a linked pair it is the pair's one EQ.
-///
-/// The panel is height-constrained to the strip so opening it does not
-/// stretch the row; its controls scroll when the window is too short to
-/// show them all. The frequency knobs are log-scaled, matching the plot's
-/// axis.
 /// A frequency as the EQ knobs print it, TotalMix-style: "50", "1.00k",
 /// "10.0k" (three significant digits, no unit, which the row names).
 fn eq_knob_hz(hz: f32) -> String {
@@ -8967,50 +9043,51 @@ fn eq_knob_hz(hz: f32) -> String {
     }
 }
 
+fn eq_slope(db_oct: f32) -> u8 {
+    (db_oct / 6.0).round().clamp(1.0, 4.0) as u8 * 6
+}
+
 fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
     let Some(eq) = state.device.eq(cid) else {
         return container(iced::widget::Space::new()).into();
     };
+    use crate::widgets::knob::{knob_canvas, BOX_SIZE, EQ, SLOPE};
     let modifiers = state.modifiers;
-    // One label column for every row, so the band columns line up down
-    // the panel.
-    let label_w = 46.0 * scale;
-    let gap = theme::SPACE_TIGHT;
-    // The EQ matrix has to fit inside one strip's height. Smaller knobs
-    // here (the strip's own gain/pan knobs keep their full size) are what
-    // makes the three control rows and the low cut fit without scrolling.
-    let eq_scale = scale * 0.9;
-
+    let label_w = 34.0 * scale;
+    let gap = 2.0 * scale;
+    let eq_scale = 44.0 * scale / BOX_SIZE;
+    let eq_knob = |k: Knob<Message, EQ>| knob_canvas(k);
     let mut col = column![].spacing(gap);
-
-    // The on/off switch sits in the corner of the plot, like a plugin's
-    // power switch, instead of on a row of its own beside the word
-    // "enabled" or "bypassed": the plot already says BYPASS when it is off.
-    // A slide switch, as in TotalMix: a setting, not an action.
-    let eq_toggle = container(hint(
+    let eq_toggle = hint(
         iced::widget::toggler(eq.enabled)
             .label("EQ")
             .size(theme::SWITCH_H * scale)
-            .text_size(theme::TEXT_XS * scale)
+            .text_size(theme::TEXT_SM * scale)
             .spacing(theme::SPACE_SM * scale)
             .style(theme::switch)
             .on_toggle(move |on| Message::Eq(cid, EqParam::Enabled(on))),
-        if eq.enabled {
-            "EQ on"
-        } else {
-            "EQ bypassed"
-        },
+        if eq.enabled { "EQ on" } else { "EQ bypassed" },
         scale,
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::End)
-    .align_y(iced::Alignment::Start)
-    .padding(iced::Padding {
-        top: (eq_plot::MARGIN_TOP + 2.0) * scale,
-        right: (eq_plot::MARGIN_RIGHT + 2.0) * scale,
-        ..iced::Padding::ZERO
-    });
+    );
+    let presets = pick_list(eq_preset_choices(), None::<EqPresetChoice>, move |c| {
+        Message::EqPreset(cid, c)
+    })
+    .placeholder("Presets")
+    .style(theme::pick_list)
+    .menu_style(theme::menu)
+    .padding([scale, 4.0 * scale])
+    .text_size(9.5 * scale)
+    .width(122.0 * scale);
+    col = col.push(
+        row![
+            eq_toggle,
+            iced::widget::Space::new().width(Length::Fill),
+            presets
+        ]
+        .padding([0.0, 6.0 * scale])
+        .height(22.0 * scale)
+        .align_y(iced::Alignment::Center),
+    );
     let plot = eq_plot(
         eq,
         state.device.settings().sample_rate,
@@ -9023,36 +9100,15 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
             on_low_cut: Box::new(move |freq| Message::Eq(cid, EqParam::LowCutFreq(freq))),
         },
     );
-    // The preset menu mirrors the EQ button in the plot's other corner.
-    let presets = container(
-        pick_list(eq_preset_choices(), None::<EqPresetChoice>, move |c| {
-            Message::EqPreset(cid, c)
-        })
-        .placeholder("Presets")
-        .style(theme::pick_list)
-        .menu_style(theme::menu)
-        .padding([1.0 * scale, theme::SPACE_SM * scale])
-        .text_size(theme::TEXT_XS * scale)
-        // Leaves the EQ switch in the other corner its room.
-        .width(Length::Fixed(145.0 * scale)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::Start)
-    .align_y(iced::Alignment::Start)
-    .padding(iced::Padding {
-        top: (eq_plot::MARGIN_TOP + 2.0) * scale,
-        left: (eq_plot::MARGIN_LEFT + 2.0) * scale,
-        ..iced::Padding::ZERO
-    });
-    col = col.push(stack![plot, presets, eq_toggle]);
+    col = col.push(plot);
 
     let label = |content: &'static str| {
         container(
             text(content)
                 .size(theme::TEXT_XS * scale)
-                .color(theme::TEXT_SEC),
+                .color(theme::STRIP_INK),
         )
+        .padding([0.0, 4.0 * scale])
         .width(Length::Fixed(label_w))
     };
 
@@ -9087,11 +9143,14 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         };
         let on = b.band_type != EqBandType::Off;
         // The response shape (bump, shelf, flat line) instead of a word,
-        // as TotalMix draws its type buttons; outlined in the band color
-        // while the band is on.
+        // with the band colour reserved for the gain and curve.
         let shape = iced::widget::canvas(crate::widgets::eq_shape::EqShape {
             band_type: b.band_type,
-            color: if on { theme::EQ_BAND[band] } else { theme::TEXT_SEC },
+            color: if on {
+                theme::FADER
+            } else {
+                theme::blend(theme::BG_DEEP, theme::TEXT_SEC, 0.6)
+            },
             scale,
         })
         .width(Length::Fixed(crate::widgets::eq_shape::SHAPE_W * scale))
@@ -9101,29 +9160,30 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                 button(container(shape).center_x(Length::Fill))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                     .width(Length::Fill)
-                    .style(theme::toggle_button(on, theme::EQ_BAND[band]))
+                    .style(theme::strip_control(Some(theme::STRIP_INK), false))
                     .on_press(Message::Eq(cid, EqParam::BandType(band, next_type))),
                 full,
                 scale,
             ))
+            .padding([0.0, 4.0 * scale])
             .width(Length::Fill)
             .center_x(Length::Fill),
         );
     }
     col = col.push(type_row);
 
-    let mut gain_row = row![label("gain dB")]
+    let mut gain_row = row![label("gain\ndB")]
         .spacing(gap)
         .align_y(iced::Alignment::Center);
     for band in 0..3 {
         let b = eq.bands[band];
         gain_row = gain_row.push(
             container(hint(
-                knob(Knob {
+                eq_knob(Knob {
                     tint: Some(eq_band_tint(b.band_type, band)),
                     value: b.gain_db,
                     range: (-24.0, 24.0),
-                    label: format!("{:+.1}", b.gain_db),
+                    label: format!("{:.1}", b.gain_db),
                     arc_from_center: true,
                     interactive: true,
                     log_scale: false,
@@ -9143,15 +9203,15 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
     }
     col = col.push(gain_row);
 
-    let mut freq_row = row![label("freq Hz")]
+    let mut freq_row = row![label("freq\nHz")]
         .spacing(gap)
         .align_y(iced::Alignment::Center);
     for band in 0..3 {
         let b = eq.bands[band];
         freq_row = freq_row.push(
             container(hint(
-                knob(Knob {
-                    tint: Some(eq_band_tint(b.band_type, band)),
+                eq_knob(Knob {
+                    tint: None,
                     value: b.freq_hz as f32,
                     range: (20.0, 20_000.0),
                     // "1.00k", as TotalMix prints it: the row says Hz.
@@ -9162,7 +9222,10 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     modifiers,
                     scale: eq_scale,
                     on_change: Box::new(move |v| {
-                        Message::Eq(cid, EqParam::BandFreq(band, v.round().clamp(20.0, 20_000.0) as u16))
+                        Message::Eq(
+                            cid,
+                            EqParam::BandFreq(band, v.round().clamp(20.0, 20_000.0) as u16),
+                        )
                     }),
                     on_reset: Box::new(move || Message::Eq(cid, EqParam::BandFreq(band, 1000))),
                 }),
@@ -9182,17 +9245,23 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         let b = eq.bands[band];
         q_row = q_row.push(
             container(hint(
-                knob(Knob {
-                    tint: Some(eq_band_tint(b.band_type, band)),
+                eq_knob(Knob {
+                    tint: None,
                     value: b.q,
                     range: (0.05, 10.0),
-                    label: format!("{:.2}", b.q),
+                    label: if b.q < 0.1 {
+                        format!("{:.2}", b.q)
+                    } else {
+                        format!("{:.1}", b.q)
+                    },
                     arc_from_center: false,
                     interactive: true,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
-                    on_change: Box::new(move |v| Message::Eq(cid, EqParam::BandQ(band, v.clamp(0.05, 10.0)))),
+                    on_change: Box::new(move |v| {
+                        Message::Eq(cid, EqParam::BandQ(band, v.clamp(0.05, 10.0)))
+                    }),
                     on_reset: Box::new(move || Message::Eq(cid, EqParam::BandQ(band, 0.7))),
                 }),
                 "Band Q",
@@ -9207,78 +9276,48 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
     // The low cut has its own switch, as in TotalMix. Off dims the slope
     // and the frequency and leaves them inert: they act on nothing.
     let low_cut_on = eq.low_cut_on();
-    // One track of four cells, like the sidebar's switches, rather than four
-    // separate squares: the slope is one choice among four.
-    let mut slope_row = row![]
-        .spacing(theme::SPACE_HAIRLINE * scale)
-        .width(Length::Fill);
-    for slope in [6u8, 12, 18, 24] {
-        slope_row = slope_row.push(
-            button(
-                text(format!("{slope}"))
-                    .size(theme::TEXT_XS * scale)
-                    .center(),
-            )
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
-            .width(Length::Fill)
-            .style(theme::segment_cell(
-                low_cut_on && eq.low_cut_slope_db_oct == slope,
-            ))
-            .on_press_maybe(low_cut_on.then_some(Message::Eq(cid, EqParam::LowCutSlope(slope)))),
-        );
-    }
-    let slope_row = container(slope_row)
-        .padding(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill)
-        .style(theme::segment_track);
-    // The row is as tall as the frequency knob; the slope track is centered
-    // in that height, on the same line as the switch and the knob, and the
-    // unit hangs at the bottom. With the unit stacked under the track in a
-    // column, the column was centered instead and the track rode above the
-    // other two.
-    let low_cut_h = crate::widgets::knob::BOX_SIZE * eq_scale;
-    let slope_col = iced::widget::stack![
-        container(slope_row)
-            .width(Length::Fill)
-            .center_y(Length::Fixed(low_cut_h)),
-        container(
-            text("dB/oct")
+    let slope = eq.low_cut_slope_db_oct;
+    let slope_knob: Knob<Message, SLOPE> = Knob {
+        tint: None,
+        value: slope as f32,
+        range: (6.0, 24.0),
+        label: slope.to_string(),
+        arc_from_center: false,
+        interactive: low_cut_on,
+        log_scale: false,
+        modifiers,
+        scale: eq_scale,
+        on_change: Box::new(move |v| Message::Eq(cid, EqParam::LowCutSlope(eq_slope(v)))),
+        on_reset: Box::new(move || Message::Eq(cid, EqParam::LowCutSlope(12))),
+    };
+    let hz = if low_cut_on {
+        eq.low_cut_freq_hz
+    } else {
+        low_cut_off_hz(state, cid)
+    };
+    let frequency = eq_knob(Knob {
+        tint: None,
+        value: hz as f32,
+        range: (20.0, 20_000.0),
+        label: eq_knob_hz(hz as f32),
+        arc_from_center: false,
+        interactive: low_cut_on,
+        log_scale: true,
+        modifiers,
+        scale: eq_scale,
+        on_change: Box::new(move |v| Message::Eq(cid, EqParam::LowCutFreq(v.round() as u16))),
+        on_reset: Box::new(move || Message::Eq(cid, EqParam::LowCutFreq(20))),
+    });
+    let low_control = |control, label: &'static str| {
+        column![
+            control,
+            text(label)
                 .size(theme::TEXT_XS * scale)
-                .color(theme::TEXT_SEC),
-        )
-        .width(Length::Fill)
-        .center_x(Length::Fill)
-        .align_bottom(Length::Fixed(low_cut_h)),
-    ]
-    // Bands 1 and 2's columns, so the frequency knob lands under band 3.
-    .width(Length::FillPortion(2))
-    .height(Length::Fixed(low_cut_h));
-
-    let freq_col = container(hint(
-        knob(Knob {
-            tint: None,
-            value: (eq.low_cut_freq_hz as f32).max(20.0),
-            range: (20.0, 20_000.0),
-            label: if low_cut_on {
-                format!("{}\nHz", eq_knob_hz(eq.low_cut_freq_hz as f32))
-            } else {
-                "off".to_string()
-            },
-            arc_from_center: false,
-            interactive: low_cut_on,
-            log_scale: true,
-            modifiers,
-            scale: eq_scale,
-            on_change: Box::new(move |v| {
-                Message::Eq(cid, EqParam::LowCutFreq(v.round().clamp(20.0, 20_000.0) as u16))
-            }),
-            on_reset: Box::new(move || Message::Eq(cid, EqParam::LowCutFreq(20))),
-        }),
-        "Low-cut frequency",
-        scale,
-    ))
-    .center_x(Length::FillPortion(1));
-
+                .color(theme::STRIP_INK)
+        ]
+        .width(48.0 * scale)
+        .align_x(iced::Alignment::Center)
+    };
     let low_cut_switch = container(hint(
         iced::widget::toggler(low_cut_on)
             .label("low cut")
@@ -9295,24 +9334,35 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         scale,
     ));
     col = col.push(
-        row![low_cut_switch, slope_col, freq_col]
-            .spacing(gap)
+        container(
+            row![
+                low_cut_switch
+                    .width(Length::Fill)
+                    .padding([0.0, 5.0 * scale]),
+                low_control(knob_canvas(slope_knob), "dB/oct"),
+                low_control(frequency, "freq"),
+            ]
             .align_y(iced::Alignment::Center),
+        )
+        .padding([2.0 * scale, 0.0])
+        .style(|_| {
+            container::background(theme::BG_DEEP)
+                .border(iced::border::rounded(iced::border::bottom_right(theme::RADIUS_MD - 1.0)))
+        }),
     );
 
-    container(
-        scrollable(col)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
-            .style(theme::scrollable)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .padding(theme::SPACE_MD * scale)
-    .width(Length::Fixed(width))
-    .height(Length::Fill)
-    .style(theme::flyout_panel)
-    .clip(true)
-    .into()
+    container(col)
+        // Off the panel's hairline, which the low cut's darker band hid.
+        .padding(iced::Padding {
+            right: 1.0,
+            bottom: 1.0,
+            ..iced::Padding::ZERO
+        })
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .style(theme::flyout_panel)
+        .clip(true)
+        .into()
 }
 
 /// Layers the open route flyout on top of a strip row, positioned by
@@ -9461,7 +9511,7 @@ const PAGE_ID: &str = "mixer-page";
 /// scale` was right at 100 % but 15 px too tall per row at 165 %, which
 /// showed as an empty band under the outputs. The row's rail is counted in
 /// with it, as `RAIL_H * scale`.
-const STRIP_CARD_H: f32 = 324.0;
+const STRIP_CARD_H: f32 = 312.0 + strip::PEAK_ROW_H;
 const STRIP_CARD_FIXED: f32 = 7.0;
 /// The tallest a fader grows, as a multiple of its base height: past this
 /// a very tall window gets a long fader for no gain in resolution.
@@ -9528,8 +9578,7 @@ fn mixer_fit_scale(height: f32, rows: usize) -> f32 {
 }
 
 /// The largest scale at which a row `width(scale)` wide fits `available`.
-/// A row's width is `a * scale + b` (strips and panels scale, the gaps
-/// between strips do not), so two samples give it exactly.
+/// A row's width is `a * scale + b` including fixed-width Trim panels.
 fn width_fit_scale(width: impl Fn(f32) -> f32, available: f32) -> f32 {
     let b = width(0.0);
     let a = width(1.0) - b;
@@ -9539,25 +9588,23 @@ fn width_fit_scale(width: impl Fn(f32) -> f32, available: f32) -> f32 {
     (available - b) / a
 }
 
-/// The width an open Settings, EQ or Trim panel adds beside a strip in the
-/// Mixer (the panel and the gap before it), or 0 with none open. These
-/// panels push the row rather than overlaying it (see `with_flyout`).
+/// Settings occupy one extra strip, without an inter-strip gap.
+const SETTINGS_PANEL_W: f32 = strip::STRIP_W;
+
+/// Joined panels add their own width without an extra inter-strip gap.
 fn pushed_panel_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let open = |kind| state.flyout_open.contains(&(cid, kind));
-    let panel = if open(strip::FlyoutKind::Settings) {
-        // Same width as the strip itself (see the reference design).
-        strip::full_width(cid) * scale
+    if open(strip::FlyoutKind::Settings) {
+        SETTINGS_PANEL_W * scale
     } else if !matches!(cid, ChannelId::Input(_)) {
-        // Only inputs have EQ and Trim panels.
-        return 0.0;
+        0.0
     } else if open(strip::FlyoutKind::Eq) {
         strip::EQ_FLYOUT_W * scale
     } else if open(strip::FlyoutKind::Trim) {
         strip::FLYOUT_W
     } else {
-        return 0.0;
-    };
-    panel + theme::SPACE_MD
+        0.0
+    }
 }
 
 /// The channels a row of strips shows: one per linked pair, both of a
@@ -9582,7 +9629,7 @@ fn strips_row_width(state: &TuxMix, cids: &[ChannelId], scale: f32) -> f32 {
         .iter()
         .map(|&cid| rendered_strip_width(state, cid, scale) + pushed_panel_width(state, cid, scale))
         .sum();
-    content + cids.len().saturating_sub(1) as f32 * theme::SPACE_MD
+    content + cids.len().saturating_sub(1) as f32 * strip::STRIP_GAP * scale
 }
 
 fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
@@ -9661,15 +9708,8 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     // groups same-type channels together), so iterating by pair instead
     // of by individual channel doesn't change where the type dividers
     // land.
-    // No channel-type dividers — used to insert a 1px `rule::vertical`
-    // between channel-type groups (Mic/Instrument/Line/ADAT), which read
-    // as a wider gap there (`SPACE_MD` + the rule + `SPACE_MD`, ~13px)
-    // than between two strips of the same type (`SPACE_MD` alone, ~6px).
-    // The user caught the inconsistency directly, comparing against
-    // Software Playback/Hardware Outputs (see their own comment below —
-    // neither ever had dividers, so they were already uniform): removed
-    // so every gap on every row is the same `SPACE_MD`, everywhere.
-    let mut input_strips = row![].spacing(theme::SPACE_MD);
+    let strip_gap = strip::STRIP_GAP * scale;
+    let mut input_strips = row![].spacing(strip_gap);
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
     let mut input_open_x: Option<(f32, f32)> = None;
@@ -9720,12 +9760,7 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 .flyout_open
                 .contains(&(cid, strip::FlyoutKind::Settings))
             {
-                // Same width as the strip itself (see the reference
-                // design), not the Route flyout's own fixed `FLYOUT_W` —
-                // a dropdown list of bus names and a settings panel of
-                // knobs/buttons don't need to match each other's width,
-                // just their own strip's.
-                let panel_w = strip::full_width(cid) * scale;
+                let panel_w = SETTINGS_PANEL_W * scale;
                 input_strips = input_strips.push(strip_with_panel(
                     strip_widget,
                     settings_popover(state, cid, panel_w, scale),
@@ -9763,16 +9798,16 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 // items) plus the content accumulated up to and including this
                 // strip is exactly its right edge on screen.
                 input_open_x = Some((
-                    input_width + (input_item_count - 1) as f32 * theme::SPACE_MD,
+                    input_width + (input_item_count - 1) as f32 * strip_gap,
                     item_width,
                 ));
             }
         }
     }
-    input_width += input_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    input_width += input_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Same pair-grouping idea, no channel-type dividers to worry about.
-    let mut pb_strips = row![].spacing(theme::SPACE_MD);
+    let mut pb_strips = row![].spacing(strip_gap);
     let mut pb_width = 0.0f32;
     let mut pb_item_count = 0usize;
     let mut pb_open_x: Option<(f32, f32)> = None;
@@ -9808,7 +9843,7 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 .flyout_open
                 .contains(&(cid, strip::FlyoutKind::Settings))
             {
-                let panel_w = strip::full_width(cid) * scale;
+                let panel_w = SETTINGS_PANEL_W * scale;
                 pb_strips = pb_strips.push(strip_with_panel(
                     strip_widget,
                     settings_popover(state, cid, panel_w, scale),
@@ -9821,13 +9856,13 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
             pb_item_count += 1;
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route)) {
                 pb_open_x = Some((
-                    pb_width + (pb_item_count - 1) as f32 * theme::SPACE_MD,
+                    pb_width + (pb_item_count - 1) as f32 * strip_gap,
                     item_width,
                 ));
             }
         }
     }
-    pb_width += pb_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    pb_width += pb_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
     // as ONE bus strip driving both channels; a split pair shows its two
@@ -9835,7 +9870,7 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     // Outputs have no Route flyout (a single master, not a per-submix
     // crosspoint), only Settings (the STEREO toggle) and EQ — pushed the same
     // way Input/Playback do, no `with_flyout`/open_x tracking needed.
-    let mut out_strips = row![].spacing(theme::SPACE_MD);
+    let mut out_strips = row![].spacing(strip_gap);
     let mut out_width = 0.0f32;
     let mut out_item_count = 0usize;
     // Only with the RME protocol: Dim needs it, and without Dim and with no
@@ -9843,11 +9878,11 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     // And only on a unit whose profile names a Main pair: without one the
     // section would be its buttons around an empty slot.
     let control_room = state.device.protocol_features() && main_pair(state).is_some();
-    let mut main_strips = row![].spacing(theme::SPACE_MD);
+    let mut main_strips = row![].spacing(strip_gap);
     let mut main_width = 0.0f32;
     let mut main_item_count = 0usize;
-    for pair in 0..state.device.output_pair_count() {
-        let is_main = control_room && main_pair(state) == Some(pair);
+    for pair in mixer_output_pairs(state) {
+        let role = control_room_name(state, ChannelId::Output(pair * 2));
         let l = pair * 2;
         let linked = state.device.output_linked(pair);
         let pair_channels = [l, l + 1];
@@ -9858,8 +9893,8 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
         };
         for &ch_idx in shown {
             let cid = ChannelId::Output(ch_idx);
-            // The Main strip lives in the Control Room, which cannot hide.
-            if state.hidden.contains(&cid) && !is_main {
+            // Assigned monitors stay visible in the Control Room.
+            if state.hidden.contains(&cid) && role.is_none() {
                 continue;
             }
             let mut params = strip_params(state, cid, state.sel_out);
@@ -9872,8 +9907,8 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 params.meter2 = state.output_meters.get(l + 1).map(MeterAnim::frame);
                 params.clip2 = state.output_meters.get(l + 1).is_some_and(|m| m.clipped);
                 params.meter2_available = output_meter_available(state, l + 1);
-                if is_main {
-                    params.name = "Main".to_string();
+                if let Some(role) = role {
+                    params.name = role.to_string();
                 }
             }
             let strip_widget = strip_with_menu(state, params);
@@ -9882,10 +9917,10 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 .flyout_open
                 .contains(&(cid, strip::FlyoutKind::Settings))
             {
-                let panel_w = strip::full_width(cid) * scale;
+                let panel_w = SETTINGS_PANEL_W * scale;
                 let panel = settings_popover(state, cid, panel_w, scale);
                 item_width += panel_w;
-                if is_main {
+                if role.is_some() {
                     main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
                 } else {
                     out_strips = out_strips.push(strip_with_panel(strip_widget, panel));
@@ -9894,17 +9929,17 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 let panel_w = strip::EQ_FLYOUT_W * scale;
                 let panel = eq_popover(state, cid, panel_w, scale);
                 item_width += panel_w;
-                if is_main {
+                if role.is_some() {
                     main_strips = main_strips.push(strip_with_panel(strip_widget, panel));
                 } else {
                     out_strips = out_strips.push(strip_with_panel(strip_widget, panel));
                 }
-            } else if is_main {
+            } else if role.is_some() {
                 main_strips = main_strips.push(strip_widget);
             } else {
                 out_strips = out_strips.push(strip_widget);
             }
-            if is_main {
+            if role.is_some() {
                 main_width += item_width;
                 main_item_count += 1;
             } else {
@@ -9913,8 +9948,8 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
             }
         }
     }
-    out_width += out_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
-    main_width += main_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    out_width += out_item_count.saturating_sub(1) as f32 * strip_gap;
+    main_width += main_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // No "Submix: X · Tab for Matrix" line under the first header any more:
     // it repeated the top bar's Submix field, and the strips use its height.
@@ -9926,7 +9961,7 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     // rows the Control Room is under them; with two the echo is at its
     // right. The strips scroll beside the column. With no room left for two
     // strips, each card goes at the end of its scrolling row instead.
-    let two_strips = 2.0 * strip::STRIP_W * scale + theme::SPACE_MD;
+    let two_strips = 2.0 * strip::STRIP_W * scale + strip_gap;
     let strips_available = available_width - fx_card_room(scale);
     let pinned = show_fx && strips_available >= two_strips;
     let strips_available = if pinned { strips_available } else { available_width };
@@ -10072,7 +10107,8 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
     body.into()
 }
 
-const CONTROL_ROOM_BUTTONS_W: f32 = 64.0;
+/// As wide as a strip, as in TotalMix FX.
+const CONTROL_ROOM_BUTTONS_W: f32 = strip::STRIP_W;
 
 /// The Mixer's rows of strips, each scrolling on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10211,130 +10247,296 @@ fn fx_card_room(scale: f32) -> f32 {
     fx_card_width(scale) + theme::SPACE_XXL * scale
 }
 
-/// The buttons beside Main: assign, Dim, Recall, Mono, Mute FX, then Store.
-/// Mute FX turns the Main's FX return off and back, as TotalMix FX 2.10
-/// does (a capture of it on a Babyface Pro FS, 2026-12-05).
-///
-/// `stretch` makes the card as tall as the Main strip beside it. A row that
-/// scrolls sideways cannot offer that: iced's horizontal `scrollable` lays
-/// its content out with the page's unbounded height and forgets that the
-/// page compresses `Fill` to its siblings, so a `Fill` height there comes out
-/// infinite (and its scrollbar, drawn at that height, off screen, which
-/// the software renderer cannot even build). Such a row gets the card at its
-/// natural height instead.
-fn control_room_buttons(
-    state: &TuxMix,
-    width: f32,
-    stretch: bool,
-    scale: f32,
-) -> Element<'_, Message> {
-    let cell = move |label: &'static str| {
-        button(
-            container(text(label).size(theme::TEXT_XS * scale))
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-        )
-        .padding([theme::SPACE_TIGHT * scale, 0.0])
-        .width(Length::Fill)
+/// Output assignments shared by Device settings and the mixer's Assign panel.
+fn monitor_choices(state: &TuxMix, skip: Option<usize>) -> Vec<ExtChoice> {
+    std::iter::once(ExtChoice {
+        pair: None,
+        label: "None".into(),
+    })
+    .chain(
+        (0..state.device.output_pair_count())
+            .filter(|&p| Some(p) != skip)
+            .map(|pair| ExtChoice {
+                pair: Some(pair),
+                label: out_label(state, pair).into(),
+            }),
+    )
+    .collect()
+}
+
+fn cue_choices() -> Vec<ExtChoice> {
+    vec![
+        ExtChoice {
+            pair: None,
+            label: "Main".into(),
+        },
+        ExtChoice {
+            pair: Some(0),
+            label: "Phones".into(),
+        },
+    ]
+}
+
+/// Assign replaces the controls in place, keeping the Main and Phones strips visible.
+fn room_assignments(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    let list = |choices: Vec<ExtChoice>, now, on: fn(Option<usize>) -> Message| {
+        let current = choices.iter().find(|c| c.pair == now).cloned();
+        pick_list(choices, current, move |c: ExtChoice| on(c.pair))
+            .style(theme::pick_list)
+            .menu_style(theme::menu)
+            .padding([2.0 * scale, 4.0 * scale])
+            .text_size(theme::TEXT_XS * scale)
+            .width(Length::Fill)
     };
-    // A card as tall as the Main strip beside it, like TotalMix's Control
-    // Room column: the monitoring buttons at the top, Store (which only
-    // sets what Recall goes back to) apart at the bottom.
-    // The unit's Main Mono only acts on the profile's Main.
-    let has_mono = state.device.has_main_mono() && main_is_native(state);
-    // TotalMix's "assign > Main Out": which output pair the Main is.
+    let main = main_pair(state);
     let choices: Vec<MainChoice> = (0..state.device.output_pair_count())
         .map(|pair| MainChoice {
             pair,
             label: out_label(state, pair),
         })
         .collect();
-    let current = main_pair(state).and_then(|p| choices.get(p).copied());
-    // No tooltip: it would sit over the list as it opens.
-    let assign = pick_list(choices, current, |c: MainChoice| {
+    let current = main.and_then(|p| choices.get(p).copied());
+    let out = pick_list(choices, current, |c: MainChoice| {
         Message::SetMainOut(c.pair)
     })
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+    .padding([2.0 * scale, 4.0 * scale])
     .text_size(theme::TEXT_XS * scale)
     .width(Length::Fill);
-    let monitoring = column![
-        assign,
-        cell("dim")
-            .style(theme::toggle_button(dim_engaged(state), theme::ACCENT))
-            .on_press(Message::DimToggle),
-        cell("recall")
-            .style(theme::toggle_button(false, theme::ACCENT))
-            .on_press_maybe(state.main_recall.map(|_| Message::RecallMain)),
-        cell("mono")
-            .style(theme::toggle_button(
-                state.device.settings().main_mono && has_mono,
+    let label = |s: &'static str| {
+        text(s)
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC)
+            .center()
+            .width(Length::Fill)
+    };
+    column![
+        column![label("Main Out"), out],
+        column![
+            label("Main Out B"),
+            list(
+                monitor_choices(state, main),
+                state.main_b,
+                Message::SetMainB
+            )
+        ],
+        column![
+            label("Phones 1"),
+            list(
+                monitor_choices(state, None),
+                state.phones,
+                Message::SetPhones
+            )
+        ],
+        column![
+            label("Cue to"),
+            list(cue_choices(), state.cue_to_phones.then_some(0), |p| {
+                Message::SetCueToPhones(p.is_some())
+            })
+        ],
+    ]
+    .spacing(theme::SPACE_LG * scale)
+    .padding(theme::SPACE_SM * scale)
+    .into()
+}
+
+/// Four sections follow the Babyface mixer. Only a pinned card can use
+/// vertical Fill: a horizontally scrolling row offers unbounded height.
+fn control_room_buttons(
+    state: &TuxMix,
+    width: f32,
+    stretch: bool,
+    scale: f32,
+) -> Element<'_, Message> {
+    use crate::widgets::source_icon::{self, Source, SourceIcon};
+    let cell = |label: &'static str, on: bool, action: Option<Message>, tip: &'static str| {
+        let mut content = row![].spacing(3.0 * scale).align_y(iced::Alignment::Center);
+        if label == "talkback" {
+            content = content.push(
+                iced::widget::canvas(SourceIcon {
+                    source: Source::Mic,
+                    color: if on { theme::TEXT_PRIMARY } else { theme::TEXT_SEC },
+                    scale,
+                })
+                .width(source_icon::ICON_W * scale)
+                .height(source_icon::ICON_H * scale),
+            );
+        }
+        let content = content.push(text(label).size(theme::TEXT_XS * scale));
+        strip::hint(
+            button(
+                container(content)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .height(20.0 * scale)
+            .style(theme::strip_switch(
+                on,
+                false,
                 theme::ACCENT,
+                (4.0 * scale).into(),
             ))
-            // Dimmed, not pressable, on a driver without a Main Mono
-            // Switch, or with the Main away from the profile's pair.
-            .on_press_maybe(has_mono.then_some(Message::MonoToggle)),
-        cell("speaker B")
-            .style(theme::toggle_button(
+            .on_press_maybe(action),
+            tip,
+            scale,
+        )
+    };
+    let assign = button(
+        text(if state.room_assign {
+            "done  ▴"
+        } else {
+            "assign  ▾"
+        })
+        .size(theme::TEXT_XS * scale)
+        .center()
+        .width(Length::Fill),
+    )
+    .padding(0)
+    .height(19.0 * scale)
+    .width(Length::Fill)
+    .style(theme::strip_switch(
+        false,
+        false,
+        theme::ACCENT,
+        100.0.into(),
+    ))
+    .on_press(Message::ToggleRoomAssign);
+    let mut body = column![container(assign).padding([11.0 * scale, 9.0 * scale])];
+    let height = if stretch {
+        Length::Fill
+    } else {
+        Length::Shrink
+    };
+    let divider = || {
+        container(
+            iced::widget::Space::new()
+                .height(2.0 * scale)
+                .width(Length::Fill),
+        )
+        .style(|_| container::Style {
+            background: Some(theme::BG_DEEP.into()),
+            ..Default::default()
+        })
+    };
+    if state.room_assign {
+        body = body.push(divider()).push(room_assignments(state, scale));
+    } else {
+        let mono = state.device.has_main_mono() && main_is_native(state);
+        let levels = column![
+            cell(
+                "dim",
+                dim_engaged(state),
+                Some(Message::DimToggle),
+                "Dim Main"
+            ),
+            cell(
+                "recall",
+                false,
+                state.main_recall.map(|_| Message::RecallMain),
+                if state.main_recall.is_some() {
+                    "Recall the stored Main level"
+                } else {
+                    "Store a Main level first"
+                }
+            ),
+            cell(
+                "mono",
+                mono && state.device.settings().main_mono,
+                mono.then_some(Message::MonoToggle),
+                if mono {
+                    "Sum Main to mono"
+                } else {
+                    "Mono requires the device's native Main output"
+                }
+            ),
+        ];
+        let sources = column![
+            cell(
+                "speaker B",
                 state.speaker_b.is_some(),
-                theme::ACCENT
-            ))
-            // Pressable once a Main Out B is assigned in the device panel.
-            .on_press_maybe(state.main_b.map(|_| Message::SpeakerBToggle)),
-        cell("ext. input")
-            .style(theme::toggle_button(
+                state.main_b.map(|_| Message::SpeakerBToggle),
+                if state.main_b.is_some() {
+                    "Switch speakers"
+                } else {
+                    "Assign Main Out B first"
+                }
+            ),
+            cell(
+                "ext. input",
                 takeover_on(state, Takeover::ExtInput),
-                theme::ACCENT,
-            ))
-            // Pressable once an input pair is picked in the device panel.
-            .on_press_maybe(state.ext_input.map(|_| Message::ExtInputToggle)),
-        cell("talkback")
-            .style(theme::toggle_button(
-                takeover_on(state, Takeover::Talkback),
-                theme::ACCENT,
-            ))
-            // Pressable once a talkback input is picked in the device
-            // panel, as TotalMix's does nothing without one.
-            .on_press_maybe(state.talkback_input.map(|_| Message::TalkbackToggle)),
-        cell("mute FX")
-            .style(theme::toggle_button(state.mute_fx.is_some(), theme::ACCENT))
-            // Only where the driver has FX returns.
-            .on_press_maybe(
+                state.ext_input.map(|_| Message::ExtInputToggle),
+                if state.ext_input.is_some() {
+                    "Monitor external input"
+                } else {
+                    "Choose Ext. input in Device settings"
+                }
+            ),
+            cell(
+                "mute FX",
+                state.mute_fx.is_some(),
                 state
                     .device
                     .has_fx_levels()
                     .then_some(Message::MuteFxToggle),
+                "Mute the Main effects return"
             ),
-    ]
-    .spacing(theme::SPACE_SM * scale);
-    let store = cell("store")
-        .style(theme::toggle_button(false, theme::ACCENT))
-        .on_press(Message::StoreRecall);
-    let gap = if stretch {
-        Length::Fill
-    } else {
-        Length::Fixed(theme::SPACE_XL * scale)
-    };
-    let height = if stretch { Length::Fill } else { Length::Shrink };
-    // TotalMix sets these buttons in a darker column than the strips,
-    // groups split by rules: the same `FLYOUT_BG` as a strip's opened
-    // panel, and a rule between monitoring and Store.
-    container(
-        column![
-            monitoring,
-            iced::widget::Space::new().height(gap),
-            iced::widget::rule::horizontal(1),
-            store,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .height(height),
-    )
-    .padding(theme::SPACE_SM * scale)
-    .width(Length::Fixed(width))
-    .height(height)
-    .style(theme::side_panel)
-    .into()
+        ];
+        for group in [levels, sources] {
+            body = body.push(divider()).push(
+                container(group.spacing(10.0 * scale))
+                    .padding([6.0 * scale, 10.0 * scale])
+                    .width(Length::Fill)
+                    .center_y(if stretch {
+                        Length::FillPortion(3)
+                    } else {
+                        Length::Shrink
+                    }),
+            );
+        }
+        let talk = cell(
+            "talkback",
+            takeover_on(state, Takeover::Talkback),
+            state.talkback_input.map(|_| Message::TalkbackToggle),
+            if state.talkback_input.is_some() {
+                "Talk to Phones"
+            } else {
+                "Choose Talkback in Device settings"
+            },
+        );
+        let store_label = state
+            .main_recall
+            .map_or_else(|| "store".to_owned(), |v| format!("store · {}", db_text(v)));
+        let store = strip::hint(
+            button(
+                text(store_label)
+                    .size(theme::TEXT_XS * scale)
+                    .center()
+                    .width(Length::Fill),
+            )
+            .padding(2.0 * scale)
+            .style(theme::ghost_button)
+            .on_press(Message::StoreRecall),
+            "Store the current Main level for Recall",
+            scale,
+        );
+        let footer = column![talk, iced::widget::Space::new().height(height), store]
+            .padding([6.0 * scale, 7.0 * scale])
+            .spacing(3.0 * scale)
+            .height(if stretch {
+                Length::FillPortion(2)
+            } else {
+                Length::Shrink
+            });
+        body = body.push(divider()).push(footer);
+    }
+    container(body.height(height))
+        .width(width)
+        .height(height)
+        .style(theme::panel)
+        .into()
 }
 
 fn matrix_view(state: &TuxMix) -> Element<'_, Message> {
@@ -10406,7 +10608,7 @@ const QUICK_MANUAL_MULT: f32 = 1.8;
 /// source and one destination that matter are large, easy targets, so they
 /// take all the room there is, in height and in width (the two strips, the
 /// panel either has open, and the gaps, which all grow with the strips).
-/// The header and the captions are sized by the scale, `scale`; once a
+/// The hint and the captions are sized by the scale, `scale`; once a
 /// scale is picked (`strips_fit` off) the strips take it too, see
 /// `quick_view`.
 fn quick_fit(size: iced::Size, scale: f32, panels_unit: f32) -> f32 {
@@ -10424,13 +10626,13 @@ fn quick_fit(size: iced::Size, scale: f32, panels_unit: f32) -> f32 {
 /// The width, at strip scale 1, of the panel `cid`'s Quick block has open
 /// beside its strip (see `quick_block`), or 0 with none.
 fn quick_panel_unit(state: &TuxMix, cid: ChannelId) -> f32 {
-    use strip::FlyoutKind::{Eq, Route, Settings, Trim};
+    use strip::FlyoutKind::{Eq, Settings, Trim};
     let open = |k| state.flyout_open.contains(&(cid, k));
     if open(Settings) {
-        strip::STRIP_W
+        SETTINGS_PANEL_W
     } else if open(Eq) {
         strip::EQ_FLYOUT_W
-    } else if open(Trim) || open(Route) {
+    } else if open(Trim) {
         strip::FLYOUT_W
     } else {
         0.0
@@ -10438,15 +10640,15 @@ fn quick_panel_unit(state: &TuxMix, cid: ChannelId) -> f32 {
 }
 
 /// The Quick content's height, split between the part sized by the zoom
-/// (the header, the captions: `QUICK_CHROME` at zoom 1) and the part the
+/// (the hint, the captions: `QUICK_CHROME` at zoom 1) and the part the
 /// two strips and their pickers take per unit of strip scale. Deliberately
 /// a little high: erring high leaves a few pixels free, while erring low
 /// would size a group that does not fit and clip it off at both ends.
-const QUICK_CHROME: f32 = 110.0;
-const QUICK_STRIP_UNIT: f32 = 330.0;
+const QUICK_CHROME: f32 = 86.0;
+const QUICK_STRIP_UNIT: f32 = STRIP_CARD_H - strip::FOOTER_H + 6.0;
 
 /// A Quick block: the picker over the strip, with the panel the strip has
-/// open (Settings, EQ, Trim or the route list) to the strip's right. The
+/// open (Settings, EQ or Trim) to the strip's right. The
 /// panel is drawn at the strips' own scale and fills the strip's height, so
 /// it stays proportional to them; the picker keeps the strip's width.
 fn quick_block<'a>(
@@ -10458,19 +10660,17 @@ fn quick_block<'a>(
     strip_w: f32,
     big_scale: f32,
 ) -> Element<'a, Message> {
-    use strip::FlyoutKind::{Eq, Route, Settings, Trim};
+    use strip::FlyoutKind::{Eq, Settings, Trim};
     let open = |k| state.flyout_open.contains(&(cid, k));
     let panel = if open(Settings) {
-        Some((settings_popover(state, cid, strip_w, big_scale), strip_w))
+        let w = SETTINGS_PANEL_W * big_scale;
+        Some((settings_popover(state, cid, w, big_scale), w))
     } else if open(Eq) {
         let w = strip::EQ_FLYOUT_W * big_scale;
         Some((eq_popover(state, cid, w, big_scale), w))
     } else if open(Trim) {
         let w = strip::FLYOUT_W * big_scale;
         Some((trim_popover(state, cid, w, big_scale), w))
-    } else if open(Route) {
-        let w = strip::FLYOUT_W * big_scale;
-        Some((route_popover(state, w, big_scale), w))
     } else {
         None
     };
@@ -10518,34 +10718,25 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
     // (the centered form needs the available size, which a `Length::Fill`
     // cannot provide inside the page's scrollable), so it only captures
     // owned or copyable data and clones what it needs per call.
-    // The destination picker lists the submix buses by the same names the
-    // rest of the UI uses for them (a user label on an output strip
-    // included), and selecting one is exactly the top bar's Submix field.
-    let dest_labels: Vec<String> = (0..state.device.output_pair_count())
-        .map(|i| {
-            user_label(state, ChannelId::Output(i * 2))
-                .unwrap_or(out_label(state, i))
-                .to_string()
-        })
-        .collect();
+    // The destination picker is the top bar's Submix field again.
+    let buses = bus_choices(state);
 
     let build_content = move |big_scale: f32| -> Element<'_, Message> {
         let labels_for_pick = labels.clone();
         let cids = cids.clone();
         let strip_w = strip::STRIP_W * big_scale;
-        fn styled<'p>(
-            p: iced::widget::PickList<'p, String, Vec<String>, String, Message>,
+        fn styled<'p, T: ToString + PartialEq + Clone + 'p>(
+            p: iced::widget::PickList<'p, T, Vec<T>, T, Message>,
             scale: f32,
             width: f32,
-        ) -> iced::widget::PickList<'p, String, Vec<String>, String, Message> {
+        ) -> iced::widget::PickList<'p, T, Vec<T>, T, Message> {
             p.style(theme::pick_list)
                 .menu_style(theme::menu)
                 .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
                 .text_size(theme::TEXT_MD * scale)
                 .width(Length::Fixed(width))
         }
-        let picker_style = |p| styled(p, scale, strip_w);
-        let source_picker = picker_style(
+        let source_picker = styled(
             pick_list(labels.clone(), current.clone(), move |label| {
                 let idx = labels_for_pick
                     .iter()
@@ -10554,16 +10745,18 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
                 Message::QuickChannelSelected(cids[idx])
             })
             .placeholder("select..."),
+            scale,
+            strip_w,
         );
-        let dest_for_pick = dest_labels.clone();
-        let dest_picker = picker_style(pick_list(
-            dest_labels.clone(),
-            dest_labels.get(sel_out).cloned(),
-            move |label| {
-                let idx = dest_for_pick.iter().position(|l| *l == label).unwrap_or(0);
-                Message::SelectOutput(idx)
-            },
-        ));
+        let dest_picker = styled(
+            pick_list(
+                buses.clone(),
+                buses.get(sel_out).cloned(),
+                |c: ExtChoice| Message::SelectOutput(c.pair.unwrap_or(0)),
+            ),
+            scale,
+            strip_w,
+        );
 
         // `sel_out` indexes the 6 *submix pairs* (the profile's pair labels), but
         // `device.outputs()` is a flat list of individual physical
@@ -10581,9 +10774,14 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             p.collapsed = false;
             p.collapse_anim = None;
             p.can_collapse = false;
+            // The picker above chooses the bus, for both strips.
+            p.has_footer = false;
+            // Always the submix here, so the highlight would say nothing.
+            p.active_submix = false;
         }
         // Named and metered as the Mixer's output strip is: a linked pair
-        // is one "AN1/2" bus with both channels' meters, not its left half.
+        // is one bus ("Main", "AS1/2") with both channels' meters, not its
+        // left half.
         if state.device.output_linked(sel_out) {
             let l = sel_out * 2;
             if let Some(right) = state.device.outputs().get(l + 1) {
@@ -10592,6 +10790,9 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             dest_params.meter2 = state.output_meters.get(l + 1).map(MeterAnim::frame);
             dest_params.clip2 = state.output_meters.get(l + 1).is_some_and(|m| m.clipped);
             dest_params.meter2_available = output_meter_available(state, l + 1);
+            if let Some(role) = control_room_name(state, dest_cid) {
+                dest_params.name = role.to_string();
+            }
         }
 
         // Each block is caption, picker, strip: the picker sits on the
@@ -10631,7 +10832,6 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
             .align_y(iced::Alignment::Center);
 
         column![
-            section_header("QUICK CONTROL", scale),
             text("Choose a source and a destination, then set how loud the source is there. Tab switches to the Mixer.")
                 .color(theme::TEXT_SEC)
                 .size(theme::TEXT_XS * scale),
@@ -10647,7 +10847,7 @@ fn quick_view(state: &TuxMix) -> Element<'_, Message> {
     // single sentence instead of a page of controls; the scrolling page the
     // other views use is the fallback for small windows and a zoomed-in UI.
     // Centered *horizontally* only: centering it vertically too left a dead
-    // band between the top bar and the QUICK CONTROL header that read as a
+    // band between the top bar and the view's first line that read as a
     // layout bug (asked to be removed, 2026-10-16). The height is per unit
     // of `scale`, so it grows with the zoom the same way the content it
     // measures does.
@@ -10745,10 +10945,10 @@ mod tests {
     }
     #[test]
     fn a_level_just_below_unity_reads_as_zero_db() {
-        assert_eq!(super::db_text(0.9999), "0.0 dB");
-        assert_eq!(super::db_text(1.0), "0.0 dB");
-        assert_eq!(super::db_text(0.5), "-6.0 dB");
-        assert_eq!(super::db_text(0.0), "-\u{221e} dB");
+        assert_eq!(super::db_text(0.9999), "0.0");
+        assert_eq!(super::db_text(1.0), "0.0");
+        assert_eq!(super::db_text(0.5), "-6.0");
+        assert_eq!(super::db_text(0.0), "-\u{221e}");
     }
 
     #[test]
@@ -11518,10 +11718,10 @@ mod tests {
     fn ui_only_messages_do_not_grow_the_undo_stack() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::Tick);
-        let _ = update(&mut state, Message::StripHovered(Some(ChannelId::Input(0))));
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(2)));
         assert!(
             state.undo_stack.is_empty(),
-            "Tick/hover are UI-only and shouldn't be undoable steps"
+            "Tick/submix changes are UI-only and shouldn't be undoable steps"
         );
     }
 
@@ -11785,6 +11985,13 @@ mod tests {
             state.undo_stack.is_empty(),
             "resizing the sidebar is UI chrome, not a device change"
         );
+    }
+
+    #[test]
+    fn low_cut_slope_snaps_to_supported_steps() {
+        for (value, slope) in [(0.0, 6), (8.9, 6), (9.0, 12), (15.0, 18), (21.0, 24), (30.0, 24)] {
+            assert_eq!(super::eq_slope(value), slope);
+        }
     }
 
     #[test]
@@ -12084,6 +12291,25 @@ mod tests {
         assert_eq!(state.device.fx_return(main), -6.0);
     }
 
+    #[test]
+    fn control_room_assignment_panel_only_changes_the_view() {
+        let mut state = new(true, None, None);
+        state.view = super::View::Mixer;
+        let main = super::main_pair(&state);
+        assert!(!state.room_assign);
+        let _ = update(&mut state, Message::ToggleRoomAssign);
+        assert!(state.room_assign);
+        assert!(!super::changes_prefs(&Message::ToggleRoomAssign));
+        assert!(!is_undoable(&Message::ToggleRoomAssign));
+        let choices = super::monitor_choices(&state, main);
+        assert_eq!(choices.len(), state.device.output_pair_count());
+        assert_eq!(choices[0].pair, None);
+        assert!(choices.iter().all(|c| c.pair != main));
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(!state.room_assign);
+        assert_eq!(super::main_pair(&state), main);
+    }
+
     /// "assign" moves the Main to another output pair, and back.
     #[test]
     fn assign_moves_the_main_and_keeps_it_in_the_prefs() {
@@ -12092,8 +12318,8 @@ mod tests {
         assert_ne!(native, 0);
         let _ = update(&mut state, Message::SetMainOut(0));
         assert_eq!(super::main_pair(&state), Some(0));
-        assert!(super::is_control_room_main(&state, ChannelId::Output(0)));
-        assert!(!super::is_control_room_main(
+        assert!(super::is_control_room_strip(&state, ChannelId::Output(0)));
+        assert!(!super::is_control_room_strip(
             &state,
             ChannelId::Output(native * 2)
         ));
@@ -12350,6 +12576,37 @@ mod tests {
     }
 
     #[test]
+    fn reference_level_follows_the_instrument_link() {
+        use tuxmix_core::Sensitivity::{Minus10dBV, Plus4dBu};
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::Sensitivity(2, false));
+        assert_eq!(state.device.inputs()[2].sensitivity, Some(Minus10dBV));
+        assert_eq!(state.device.inputs()[3].sensitivity, Some(Minus10dBV));
+        let _ = update(&mut state, Message::StereoLinkChanged(ChannelId::Input(2), false));
+        let _ = update(&mut state, Message::Sensitivity(3, true));
+        assert_eq!(state.device.inputs()[2].sensitivity, Some(Minus10dBV));
+        assert_eq!(state.device.inputs()[3].sensitivity, Some(Plus4dBu));
+    }
+
+    #[test]
+    fn settings_phase_is_independent_on_linked_inputs_and_absent_on_other_buses() {
+        let mut state = new(true, None, None);
+        let left = ChannelId::Input(2);
+        let right = ChannelId::Input(3);
+        assert!(state.device.input_pair_linked(1));
+        let before = state.device.inputs()[2].phase;
+        let old_right = state.device.inputs()[3].phase;
+        let action = super::settings_phase(&state, right).unwrap();
+        let _ = update(&mut state, action);
+        assert_eq!(state.device.inputs()[2].phase, before);
+        assert_eq!(state.device.inputs()[3].phase, !old_right);
+        assert!(super::settings_phase(&state, left).is_some());
+        for cid in [ChannelId::Input(4), ChannelId::Playback(0), ChannelId::Output(0)] {
+            assert!(super::settings_phase(&state, cid).is_none());
+        }
+    }
+
+    #[test]
     fn phase_changed_reaches_the_input_model() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(1); // AN2
@@ -12569,18 +12826,20 @@ mod tests {
         let mut m = MeterAnim::new();
         assert_eq!(m.peak_label(), "UFL", "digital silence");
         m.step(0.1);
-        assert_eq!(m.peak_label(), "-20");
+        assert_eq!(m.peak_label(), "-20.0");
         // A quieter reading does not lower it inside the hold time.
         m.step(0.01);
-        assert_eq!(m.peak_label(), "-20");
+        assert_eq!(m.peak_label(), "-20.0");
         // Past the hold it follows the level again.
         m.peak_at -= super::PEAK_HOLD + std::time::Duration::from_millis(10);
         m.step(0.01);
-        assert_eq!(m.peak_label(), "-40");
+        assert_eq!(m.peak_label(), "-40.0");
+        m.step(0.37);
+        assert_eq!(m.peak_label(), "-8.6");
         m.step(1.0);
         assert_eq!(m.peak_label(), "OVR");
         m.clipped = false;
-        assert_eq!(m.peak_label(), "0");
+        assert_eq!(m.peak_label(), "0.0");
     }
 
     #[test]
@@ -13171,7 +13430,7 @@ mod tests {
         apply_prefs(
             &mut state,
             crate::prefs::Prefs {
-                sidebar_width: Some(170.0),
+                sidebar_width: Some(sidebar::MIN_WIDTH - 2.0),
                 ..Default::default()
             },
         );
@@ -13425,6 +13684,35 @@ mod tests {
         assert_eq!(prefs_of(&state).engine_force_quantum, Some(0));
     }
 
+    /// Two outputs with one name stay two entries, each picking its own bus.
+    #[test]
+    fn renamed_outputs_keep_their_name_and_their_bus_in_the_submix_list() {
+        let mut state = new(true, None, None);
+        state.labels.insert(ChannelId::Output(0), "Monitors".into());
+        state.labels.insert(ChannelId::Output(4), "Monitors".into());
+        state.labels.insert(ChannelId::Output(6), "Headphones upstairs".into());
+        let buses = super::bus_choices(&state);
+        assert_eq!(buses[0].label, "Monitors");
+        assert_eq!(buses[1].label, "PH3/4");
+        assert_eq!(buses[3].label, "Headphones up\u{2026}");
+        assert_eq!((buses[0].pair, buses[2].pair), (Some(0), Some(2)));
+        assert_ne!(buses[0], buses[2]);
+    }
+
+    /// The Quick view has no bus selector to close the Mixer's with.
+    #[test]
+    fn changing_view_closes_the_bus_selector() {
+        let route = (ChannelId::Input(0), strip::FlyoutKind::Route);
+        for leave in [Message::TabPressed, Message::SetView(super::View::Quick)] {
+            let mut state = new(true, None, None);
+            state.view = super::View::Mixer;
+            let _ = update(&mut state, Message::ToggleFlyout(route.0, route.1));
+            assert!(state.flyout_open.contains(&route));
+            let _ = update(&mut state, leave);
+            assert!(!state.flyout_open.contains(&route));
+        }
+    }
+
     #[test]
     fn quick_strips_fill_the_view() {
         use super::quick_fit;
@@ -13438,7 +13726,7 @@ mod tests {
         let narrow = quick_fit(Size::new(500.0, 2000.0), 1.0, 0.0);
         assert!(narrow < tall, "{narrow}");
         assert!(quick_fit(Size::new(500.0, 2000.0), 1.0, strip::EQ_FLYOUT_W) < narrow);
-        // A larger interface makes the header taller, which the strips
+        // A larger interface makes the captions taller, which the strips
         // give back, but does not grow them.
         assert!(quick_fit(Size::new(3000.0, 1000.0), 1.5, 0.0) < tall);
     }
@@ -13666,15 +13954,81 @@ mod tests {
     }
 
     #[test]
+    fn active_submix_is_independent_of_strip_selection() {
+        let mut state = new(true, None, None);
+        state.selected.insert(ChannelId::Output(0));
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(4)));
+        let params = |cid| super::strip_params(&state, cid, state.sel_out);
+        assert!(params(ChannelId::Output(0)).selected);
+        assert!(!params(ChannelId::Output(0)).active_submix);
+        assert!(params(ChannelId::Output(4)).active_submix);
+        assert!(!params(ChannelId::Playback(4)).active_submix);
+        assert!(params(ChannelId::Input(3)).has_trim);
+        assert!(!params(ChannelId::Input(4)).has_trim);
+        assert!(!params(ChannelId::Playback(0)).has_trim);
+    }
+
+    #[test]
+    fn a_fader_wears_its_group_only_while_the_group_moves_it() {
+        let mut state = new(true, None, None);
+        let (a, b) = (ChannelId::Playback(0), ChannelId::Playback(2));
+        state.groups[1].members = vec![a, b];
+        assert_eq!(super::fader_group(&state, a), None, "not linked");
+        state.groups[1].fader_linked = true;
+        assert_eq!(super::fader_group(&state, a), Some(1));
+        assert_eq!(super::fader_group(&state, b), Some(1));
+        assert_eq!(super::fader_group(&state, ChannelId::Playback(4)), None);
+        // The lowest group wins, and a group of one ties nothing together.
+        state.groups[0].fader_linked = true;
+        state.groups[0].members = vec![a];
+        assert_eq!(super::fader_group(&state, a), Some(1));
+        state.groups[0].members = vec![a, b];
+        assert_eq!(super::fader_group(&state, a), Some(0));
+    }
+
+    #[test]
+    fn phones_precede_main_without_duplicating_outputs() {
+        let mut state = new(true, None, None);
+        state.main_out = Some(0);
+        state.phones = Some(1);
+        let pairs = super::mixer_output_pairs(&state);
+        assert!(pairs.ends_with(&[1, 0]));
+        assert_eq!(pairs.len(), state.device.output_pair_count());
+        assert_eq!(super::control_room_name(&state, ChannelId::Output(2)), Some("Phones 1"));
+        state.phones = Some(0);
+        assert_eq!(super::control_room_name(&state, ChannelId::Output(0)), Some("Main"));
+        let order = super::mixer_output_pairs(&state);
+        assert_eq!(order.last(), Some(&0));
+        assert_eq!(order.iter().filter(|&&p| p == 0).count(), 1);
+    }
+
+    #[test]
+    fn a_linked_input_pair_sends_both_channels_to_the_effects() {
+        let (l, r) = (ChannelId::Input(2), ChannelId::Input(3));
+        let mut state = new(true, None, None);
+        let sends = |s: &TuxMix| (s.device.fx_send_of(l), s.device.fx_send_of(r));
+        let _ = update(&mut state, Message::StereoLinkChanged(l, true));
+        let _ = update(&mut state, Message::FxSendChanged(l, -12.0));
+        assert_eq!(sends(&state), (-12.0, -12.0));
+        // Split, each has its own.
+        let _ = update(&mut state, Message::StereoLinkChanged(l, false));
+        let _ = update(&mut state, Message::FxSendChanged(r, -30.0));
+        assert_eq!(sends(&state), (-12.0, -30.0));
+        // Linked again, both follow the level the strip shows.
+        let _ = update(&mut state, Message::StereoLinkChanged(l, true));
+        assert_eq!(sends(&state), (-12.0, -12.0));
+    }
+
+    #[test]
     fn fx_send_and_return_knobs_set_the_levels_and_stay_out_of_undo() {
         let mut state = new(true, None, None);
         let pb = ChannelId::Playback(0);
         assert!(state.device.has_fx_levels());
         assert_eq!(state.device.fx_send_of(pb), -65.0);
-        let _ = update(&mut state, Message::FxSendChanged(pb, -6.0));
-        assert_eq!(state.device.fx_send_of(pb), -6.0);
-        let _ = update(&mut state, Message::FxReturnChanged(1, -10.0));
-        assert_eq!(state.device.fx_return(1), -10.0);
+        let _ = update(&mut state, Message::FxSendChanged(pb, -36.21));
+        assert_eq!(state.device.fx_send_of(pb), -36.2);
+        let _ = update(&mut state, Message::FxReturnChanged(1, -10.7));
+        assert_eq!(state.device.fx_return(1), -10.7);
         // Held to the knob's range.
         let _ = update(&mut state, Message::FxSendChanged(pb, 12.0));
         assert_eq!(state.device.fx_send_of(pb), 0.0);

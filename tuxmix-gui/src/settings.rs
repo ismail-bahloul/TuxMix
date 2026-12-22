@@ -54,7 +54,7 @@ impl SettingsPage {
 /// The Settings card's size caps at `ui_scale == 1.0`. Capped rather than
 /// fixed, so a small window shrinks the card instead of clipping it.
 const SETTINGS_W: f32 = 640.0;
-const SETTINGS_H: f32 = 440.0;
+const SETTINGS_H: f32 = 520.0;
 const NAV_W: f32 = 150.0;
 /// The Reset Mix card's width cap.
 const RESET_W: f32 = 460.0;
