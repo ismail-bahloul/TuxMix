@@ -179,6 +179,42 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
     }
 }
 
+/// Where the measured scale gives way to the ends of the cap's travel: the
+/// lowest mark a cap can sit on (-60 dB) and the highest (+3 dB).
+const LOW_T: f32 = 0.101;
+const HIGH_T: f32 = 0.860;
+
+/// How far from either end of the rail the cap's middle stops, as a
+/// fraction of the rail: half a cap.
+fn cap_inset(height: f32, scale: f32) -> f32 {
+    (CAP_H * scale / 2.0 / height.max(1.0)).min(0.9 * LOW_T)
+}
+
+/// The position of the cap's middle for a position on the scale. The same
+/// between the marks; past them, the rest of the scale fits in what the cap
+/// has left, so it moves until the level stops changing.
+fn cap_pos(t: f32, inset: f32) -> f32 {
+    if t < LOW_T {
+        inset + t / LOW_T * (LOW_T - inset)
+    } else if t > HIGH_T {
+        HIGH_T + (t - HIGH_T) / (1.0 - HIGH_T) * (1.0 - inset - HIGH_T)
+    } else {
+        t
+    }
+}
+
+/// The position on the scale for the cap's middle: `cap_pos` backwards.
+fn scale_pos(pos: f32, inset: f32) -> f32 {
+    let pos = pos.clamp(inset, 1.0 - inset);
+    if pos < LOW_T {
+        (pos - inset) / (LOW_T - inset) * LOW_T
+    } else if pos > HIGH_T {
+        HIGH_T + (pos - HIGH_T) / (1.0 - inset - HIGH_T) * (1.0 - HIGH_T)
+    } else {
+        pos
+    }
+}
+
 pub struct Fader<Message> {
     pub value: f32,
     pub selected: bool,
@@ -330,7 +366,7 @@ pub struct State {
     /// instead of jumping (which a fixed press-time anchor, or falling
     /// back to absolute cursor tracking, would both cause).
     drag_pos: Option<f32>,
-    /// Tapered position accumulated across the current drag. A real mouse
+    /// Cap position accumulated across the current drag. A real mouse
     /// fires several `CursorMoved` events per rendered frame — `self.value`
     /// only reflects the *last frame's* published value, so basing each
     /// event's target on `self.value` silently drops every event but the
@@ -369,9 +405,10 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let inset = cap_inset(bounds.height, self.scale);
         let locate = |y: f32| -> f32 {
             let (lo, hi) = self.range;
-            let screen_t = 1.0 - ((y - bounds.y) / bounds.height).clamp(0.0, 1.0);
+            let screen_t = scale_pos(1.0 - (y - bounds.y) / bounds.height, inset);
             let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
             t_to_vol(t_lo + screen_t * (t_hi - t_lo))
         };
@@ -404,7 +441,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
 
                 let value = locate(pos.y);
                 state.drag_pos = Some(pos.y);
-                state.drag_t = Some(vol_to_t(value));
+                state.drag_t = Some(cap_pos(vol_to_t(value), inset));
                 Some(canvas::Action::publish((self.on_press)(value, None)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -419,13 +456,15 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 } else {
                     1.0
                 };
-                let base_t = state.drag_t.unwrap_or_else(|| vol_to_t(self.value));
-                let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
+                let base_t = state
+                    .drag_t
+                    .unwrap_or_else(|| cap_pos(vol_to_t(self.value), inset));
+                let t = (base_t + screen_dt * mult).clamp(inset, 1.0 - inset);
                 let snap_t = (SNAP_PX * self.scale) / bounds.height.max(1.0);
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
                 let shown = detent(t, vol_to_t(self.default_value), snap_t);
-                Some(canvas::Action::publish((self.on_drag)(t_to_vol(shown))).and_capture())
+                Some(canvas::Action::publish((self.on_drag)(t_to_vol(scale_pos(shown, inset)))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if !state.dragging {
@@ -939,7 +978,9 @@ fn draw_track(
 
     let cx = r.x + r.width / 2.0;
     let half_cap = cap_h / 2.0;
-    let raw_y = pos_of(value);
+    let inset = cap_inset(r.height, scale);
+    let on_scale = (r.y + r.height - pos_of(value)) / r.height.max(1.0);
+    let raw_y = r.y + r.height * (1.0 - cap_pos(on_scale, inset));
     let cap_y = safe_clamp(raw_y, r.y + half_cap, r.y + r.height - half_cap);
 
     // Groove — a dark slot with a faint lit edge, as TotalMix draws its rail.
@@ -1308,6 +1349,30 @@ mod tests {
             (mid - 0.5).abs() < 0.01,
             "expected ~0.5 at the midpoint, got {mid}"
         );
+    }
+
+    /// The cap used to stop at half its height from the ends while the level
+    /// went on: nothing moved between -63 dB and the bottom.
+    #[test]
+    fn the_cap_moves_until_the_level_stops() {
+        for (height, scale) in [(268.0, 1.0), (206.0, 1.0), (150.0, 0.75), (500.0, 2.0)] {
+            let inset = cap_inset(height, scale);
+            let y = |db: f32| cap_pos(db_to_t(db), inset) * height;
+            assert!((y(FLOOR_DB) - CAP_H * scale / 2.0).abs() < 0.01 || inset < CAP_H * scale / 2.0 / height);
+            for db in [-75.0, -70.0, -65.0, -63.0] {
+                assert!(y(db) < y(db + 5.0) - 0.4, "{db} dB, {height} px");
+            }
+            assert!(y(TOP_DB) > y(5.0) + 0.4 && y(5.0) > y(4.0) + 0.4);
+            // The marks stay where the ruler draws them.
+            for (db, t) in SCALE.into_iter().filter(|(db, _)| (-60.0..=3.0).contains(db)) {
+                assert!((cap_pos(db_to_t(db), inset) - t).abs() < 1e-6);
+            }
+            for step in 0..=1000 {
+                let t = step as f32 / 1000.0;
+                assert!((scale_pos(cap_pos(t, inset), inset) - t).abs() < 1e-4);
+            }
+            assert_eq!(t_to_vol(scale_pos(0.0, inset)), 0.0);
+        }
     }
 
     /// Issue #113: a slow drag from 0 dB, one pixel per event, must get

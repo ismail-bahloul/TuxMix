@@ -82,6 +82,8 @@ TotalMix FX.
   TotalMix FX; with an older one it stays mono.
   The echo keeps the two sides apart; TuxMix's reverb mixes its input to
   mono, so its tail stays centred.
+- GUI: a volume fader moves over its whole range. Its cap stopped near -63 dB
+  and just below +6 dB while the level still changed.
 - GUI: the wheel on an FX fader counts every notch when turned fast.
 - GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
   to the top.
