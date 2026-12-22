@@ -774,6 +774,13 @@ pub trait RmeDevice {
                 self.set_input_pair_pan(pair, out, pan)?;
             }
         }
+        self.sync_fx_send_links()
+    }
+
+    /// Makes the analog pairs' FX sends follow their stereo links: a linked
+    /// pair reaches the effects left and right, a single input in the
+    /// middle, as in TotalMix FX. Does nothing where the card cannot.
+    fn sync_fx_send_links(&mut self) -> Result<(), Error> {
         Ok(())
     }
 

@@ -12,8 +12,10 @@ use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme;
 
-/// The bar's thickness at scale 1.
-const THICKNESS: f32 = 6.0;
+/// The rail thickness at scale 1.
+const RAIL_THICKNESS: f32 = 6.0;
+/// The drawn thumb thickness at scale 1. The canvas remains the hit area.
+const THUMB_THICKNESS: f32 = 4.5;
 /// The shortest the thumb gets, at scale 1, to stay easy to grab.
 const THUMB_MIN: f32 = 24.0;
 
@@ -127,9 +129,10 @@ impl<Message> canvas::Program<Message> for RowScroll<Message> {
         let mut frame = Frame::new(renderer, bounds.size());
         let length = self.length(bounds.size());
         let across = if self.vertical { bounds.width } else { bounds.height };
-        let h = (THICKNESS * self.scale).min(across);
-        let y = (across - h) / 2.0;
-        let bar = |x: f32, w: f32| {
+        let rail_h = (RAIL_THICKNESS * self.scale).min(across);
+        let thumb_h = (THUMB_THICKNESS * self.scale).min(across);
+        let bar = |x: f32, w: f32, h: f32| {
+            let y = (across - h) / 2.0;
             let (at, size) = if self.vertical {
                 (Point::new(y, x), Size::new(h, w))
             } else {
@@ -137,14 +140,14 @@ impl<Message> canvas::Program<Message> for RowScroll<Message> {
             };
             Path::new(|b| b.rounded_rectangle(at, size, (h / 2.0).into()))
         };
-        frame.fill(&bar(0.0, length), theme::BG_DEEP);
+        frame.fill(&bar(0.0, length, rail_h), theme::BG_DEEP);
         let (x, w) = self.thumb(length);
         let color = if grab.is_some() || cursor.is_over(bounds) {
             theme::TEXT_SEC
         } else {
             iced::Color { a: 0.45, ..theme::TEXT_SEC }
         };
-        frame.fill(&bar(x, w), color);
+        frame.fill(&bar(x, w, thumb_h), color);
         vec![frame.into_geometry()]
     }
 

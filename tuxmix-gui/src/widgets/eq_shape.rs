@@ -13,7 +13,7 @@ use tuxmix_core::channel::EqBandType;
 
 /// The shape's box at scale 1.
 pub const SHAPE_W: f32 = 22.0;
-pub const SHAPE_H: f32 = 10.0;
+pub const SHAPE_H: f32 = 12.0;
 
 pub struct EqShape {
     pub band_type: EqBandType,
@@ -51,17 +51,22 @@ impl<Message> canvas::Program<Message> for EqShape {
                 b.bezier_curve_to(p(0.6, 0.1), p(0.6, 0.85), p(0.75, 0.85));
                 b.line_to(p(1.0, 0.85));
             }
-            EqBandType::LowShelf => {
-                b.move_to(p(0.0, 0.15));
-                b.line_to(p(0.3, 0.15));
-                b.bezier_curve_to(p(0.5, 0.15), p(0.5, 0.85), p(0.7, 0.85));
-                b.line_to(p(1.0, 0.85));
-            }
-            EqBandType::HighShelf => {
-                b.move_to(p(0.0, 0.85));
-                b.line_to(p(0.3, 0.85));
-                b.bezier_curve_to(p(0.5, 0.85), p(0.5, 0.15), p(0.7, 0.15));
-                b.line_to(p(1.0, 0.15));
+            EqBandType::LowShelf | EqBandType::HighShelf => {
+                // Both boost and cut meet on the flat side of the shelf.
+                let side = |x, y| {
+                    let x = if self.band_type == EqBandType::LowShelf {
+                        x
+                    } else {
+                        1.0 - x
+                    };
+                    p(x, y)
+                };
+                for y in [0.1, 0.9] {
+                    b.move_to(side(0.06, y));
+                    b.line_to(side(0.31, y));
+                    b.bezier_curve_to(side(0.56, y), side(0.44, 0.5), side(0.71, 0.5));
+                }
+                b.line_to(side(0.94, 0.5));
             }
         });
         frame.stroke(

@@ -94,6 +94,10 @@ fn fx_send_name(src: usize) -> String {
     format!("{} FX Send", BF_SOURCES[src])
 }
 
+/// The driver's switches that send an analog input pair to the effects as
+/// stereo, by input pair (kernel drivers after 0.2.11).
+const FX_SEND_STEREO: [&str; 2] = ["AN1/2 FX Send Stereo", "AN3/4 FX Send Stereo"];
+
 /// The driver's width control for a strip: one per stereo source, so none
 /// for the four analog inputs.
 fn width_control(channel: ChannelId) -> Option<String> {
@@ -127,6 +131,27 @@ fn fx_raw_to_db(raw: i64, top: i64) -> f32 {
         FX_LEVEL_OFF_DB
     } else {
         (20.0 * (raw as f32 / top as f32).log10()).clamp(FX_LEVEL_OFF_DB, 0.0)
+    }
+}
+
+/// The FX levels as they were asked for, by control name. Low down, a raw
+/// step is wider than a tenth of a dB: read back alone, the level would
+/// drop under what was set, and a tenth more would never leave that step.
+#[derive(Default)]
+struct FxLevels(std::collections::HashMap<String, f32>);
+
+impl FxLevels {
+    /// The level behind `raw`: the one asked for while the control still
+    /// holds it, else what `raw` is worth (changed elsewhere).
+    fn shown(&self, name: &str, raw: i64, top: i64) -> f32 {
+        match self.0.get(name) {
+            Some(&db) if fx_db_to_raw(db, top) == raw => db,
+            _ => fx_raw_to_db(raw, top),
+        }
+    }
+
+    fn set(&mut self, name: String, db: f32) {
+        self.0.insert(name, db.clamp(FX_LEVEL_OFF_DB, 0.0));
     }
 }
 
@@ -759,6 +784,7 @@ pub struct BabyfacePro {
     /// When to re-read the card once more after a burst of ALSA events,
     /// see [`RESYNC_SETTLE`].
     resync_at: Option<std::time::Instant>,
+    fx_levels: FxLevels,
     /// Next periodic full re-read, see [`RESYNC_POLL`].
     resync_poll_at: Option<std::time::Instant>,
     /// Next due re-read of the preamp gains, see [`GAIN_POLL`].
@@ -2136,6 +2162,7 @@ impl RmeDevice for BabyfacePro {
             dim_press_count: None,
             panel: None,
             resync_at: None,
+            fx_levels: FxLevels::default(),
             resync_poll_at: Some(std::time::Instant::now() + FIRST_RESYNC),
             gain_poll_at: None,
         };
@@ -2991,6 +3018,7 @@ impl RmeDevice for BabyfacePro {
             .find_selem(&name, 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no per-strip FX sends".into()))?;
         selem.put_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_SEND_TOP))?;
+        self.fx_levels.set(name, db);
         Ok(())
     }
 
@@ -3001,7 +3029,21 @@ impl RmeDevice for BabyfacePro {
         self.mixer
             .find_selem(&name, 0)
             .and_then(|s| s.get_playback_volume(SelemChannelId::mono()).ok())
-            .map_or(FX_LEVEL_OFF_DB, |raw| fx_raw_to_db(raw, FX_SEND_TOP))
+            .map_or(FX_LEVEL_OFF_DB, |raw| self.fx_levels.shown(&name, raw, FX_SEND_TOP))
+    }
+
+    fn sync_fx_send_links(&mut self) -> Result<(), Error> {
+        for (pair, name) in FX_SEND_STEREO.into_iter().enumerate() {
+            let linked = self.input_pair_linked(pair) as i32;
+            // Not there with an older driver: the pair stays in the middle.
+            let Some(selem) = self.mixer.find_selem(name, 0) else {
+                continue;
+            };
+            if selem.get_playback_switch(SelemChannelId::mono())? != linked {
+                selem.put_switch(SelemChannelId::mono(), linked)?;
+            }
+        }
+        Ok(())
     }
 
     fn set_fx_return(&mut self, pair: usize, db: f32) -> Result<(), Error> {
@@ -3013,6 +3055,7 @@ impl RmeDevice for BabyfacePro {
             .find_selem(&name, 0)
             .ok_or_else(|| Error::InvalidChannel("The driver has no FX returns".into()))?;
         selem.put_volume(SelemChannelId::mono(), fx_db_to_raw(db, FX_RETURN_TOP))?;
+        self.fx_levels.set(name, db);
         Ok(())
     }
 
@@ -3023,7 +3066,7 @@ impl RmeDevice for BabyfacePro {
         self.mixer
             .find_selem(&name, 0)
             .and_then(|s| s.get_playback_volume(SelemChannelId::mono()).ok())
-            .map_or(FX_LEVEL_OFF_DB, |raw| fx_raw_to_db(raw, FX_RETURN_TOP))
+            .map_or(FX_LEVEL_OFF_DB, |raw| self.fx_levels.shown(&name, raw, FX_RETURN_TOP))
     }
 
     fn set_width(&mut self, width: f32) -> Result<(), Error> {
@@ -3193,6 +3236,7 @@ impl RmeDevice for BabyfacePro {
         // proprietary driver) may legitimately not exist depending on
         // which kernel driver mode is loaded. A missing optional control
         // shouldn't abort the rest of the scene load.
+        let _ = self.sync_fx_send_links();
         let _ = self.set_ms_proc(self.settings.ms_proc);
         let _ = self.set_an12(self.settings.an12);
         if self.settings.width != 0.0 {
@@ -3573,6 +3617,24 @@ mod tests {
         // And back.
         assert!((fx_raw_to_db(0x0d76, FX_SEND_TOP) + 1.5).abs() < 0.01);
         assert_eq!(fx_raw_to_db(0, FX_SEND_TOP), FX_LEVEL_OFF_DB);
+    }
+
+    /// The wheel moves an FX level by a tenth of a dB from what is shown.
+    #[test]
+    fn an_fx_level_climbs_from_off_a_tenth_at_a_time() {
+        for top in [FX_SEND_TOP, FX_RETURN_TOP] {
+            let mut levels = FxLevels::default();
+            let (mut raw, mut db) = (0, FX_LEVEL_OFF_DB);
+            for _ in 0..650 {
+                db = ((db + 0.1) * 10.0).round() / 10.0;
+                raw = fx_db_to_raw(db, top);
+                levels.set("send".into(), db);
+                db = levels.shown("send", raw, top);
+            }
+            assert_eq!((db, raw), (0.0, top));
+            // Changed by another program: the card's value counts.
+            assert_eq!(levels.shown("send", 0, top), FX_LEVEL_OFF_DB);
+        }
     }
 
     #[test]
