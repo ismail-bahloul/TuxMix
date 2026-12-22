@@ -1098,6 +1098,12 @@ pub trait RmeDevice {
     /// Apply a previously captured [`Scene`] to the hardware.
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error>;
 
+    /// Recall a snapshot while keeping the live levels and mutes of the
+    /// listed output pairs. Hardware backends also skip their master writes.
+    fn apply_snapshot(&mut self, scene: &Scene, keep: &[usize]) -> Result<(), Error> {
+        self.apply_scene(scene.with_live_masters(self, keep)?.as_ref())
+    }
+
     /// Restore the auto-saved scene when the device opens. A backend that
     /// reads its mixer state back from the hardware must not re-apply the
     /// saved volumes over it: the unit is the source of truth, and a stale

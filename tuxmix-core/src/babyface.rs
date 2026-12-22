@@ -3180,7 +3180,12 @@ impl RmeDevice for BabyfacePro {
     }
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.apply_snapshot(scene, &[])
+    }
+
+    fn apply_snapshot(&mut self, scene: &Scene, keep: &[usize]) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
+        let scene = scene.with_live_masters(self, keep)?;
         // The driver holds the playback splits: left alone, they come back
         // at the next poll. Best effort, not every driver has the switch.
         for left in (0..self.playbacks.len()).step_by(2) {
@@ -3200,7 +3205,10 @@ impl RmeDevice for BabyfacePro {
             }
         }
         for (i, saved) in scene.outputs.iter().enumerate() {
-            self.set_volume(ChannelId::Output(i), 0, saved.volume)?;
+            // In CC mode even a same-level write can unmute a silent pair.
+            if !keep.contains(&(i / 2)) {
+                self.set_volume(ChannelId::Output(i), 0, saved.volume)?;
+            }
         }
         let eq_before: Vec<_> = self.eq_candidates().map(|c| (c, self.eq(c))).collect();
         self.inputs = scene.inputs.clone();
@@ -3224,7 +3232,9 @@ impl RmeDevice for BabyfacePro {
         }
         for pair in 0..self.profile.output_pair_count() {
             if let Some(out) = scene.outputs.get(pair * 2) {
-                self.set_mute(ChannelId::Output(pair * 2), out.mute)?;
+                if !keep.contains(&pair) {
+                    self.set_mute(ChannelId::Output(pair * 2), out.mute)?;
+                }
                 let _ = self.set_loopback(pair, out.loopback);
             }
         }

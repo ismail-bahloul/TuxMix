@@ -1082,6 +1082,9 @@ impl RmeDevice for DeviceHandle {
     fn apply_scene(&mut self, s: &Scene) -> Result<(), tuxmix_core::Error> {
         delegate!(self, apply_scene(s))
     }
+    fn apply_snapshot(&mut self, s: &Scene, keep: &[usize]) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, apply_snapshot(s, keep))
+    }
     fn restore_auto_scene(&mut self, s: &Scene) -> Result<(), tuxmix_core::Error> {
         delegate!(self, restore_auto_scene(s))
     }
@@ -1504,6 +1507,7 @@ pub enum Message {
     Tray(crate::tray::TrayEvent),
     /// "Keep running in the tray when I close the window".
     SetKeepInTray(bool),
+    SetProtectMonitors(bool),
     /// "Start with the session" (an autostart entry, hidden in the tray).
     SetAutostart(bool),
     /// Hold a CPU latency request while the card plays (`cpu_awake`).
@@ -2075,6 +2079,8 @@ pub struct TuxMix {
     pub tray_active: bool,
     /// Closing the window hides it instead of quitting (needs `tray_active`).
     pub keep_in_tray: bool,
+    /// Keep Control Room master levels and mutes on snapshot recall.
+    pub protect_monitors: bool,
     /// The window is hidden in the tray right now.
     pub window_hidden: bool,
     /// The last failure worth telling the user about (a device write that
@@ -2635,6 +2641,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         last_activity: Instant::now(),
         tray_active: false,
         keep_in_tray: true,
+        protect_monitors: false,
         window_hidden: false,
         notice: stuck_notice(&stuck),
         notice_undo: None,
@@ -2798,6 +2805,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         window_size: state.window_size,
         // Only a choice to leave the default is worth writing down.
         keep_in_tray: (!state.keep_in_tray).then_some(false),
+        protect_monitors: state.protect_monitors,
         main_out: state.main_out,
         ext_input: state.ext_input,
         ext_gain_db: Some(state.ext_gain_db),
@@ -2878,6 +2886,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.show_original_names = prefs.show_original_names;
     state.window_size = prefs.window_size;
     state.keep_in_tray = prefs.keep_in_tray.unwrap_or(true);
+    state.protect_monitors = prefs.protect_monitors;
     state.main_out = prefs
         .main_out
         .filter(|&p| p < state.device.output_pair_count());
@@ -3112,6 +3121,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetStripsFit(_)
             | Message::WheelZoom(_)
             | Message::SetKeepInTray(_)
+            | Message::SetProtectMonitors(_)
             | Message::SetMainOut(_)
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
@@ -4107,6 +4117,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::WindowClosed(_)
             | Message::Tray(_)
             | Message::SetKeepInTray(_)
+            | Message::SetProtectMonitors(_)
             | Message::SetRemoteServer(_)
             | Message::RemoteTick
             | Message::SetAutostart(_)
@@ -4543,6 +4554,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         },
         Message::SetKeepInTray(on) => state.keep_in_tray = on,
+        Message::SetProtectMonitors(on) => state.protect_monitors = on,
         Message::SetKeepCpuAwake(on) => {
             state.keep_cpu_awake = on;
             sync_cpu_awake(state);
@@ -5764,7 +5776,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 load_scene_file(&format!("Mix {n}"))
             };
             if let Some(scene) = scene {
-                if let Err(e) = state.device.apply_scene(&scene) {
+                let mut keep = Vec::new();
+                if state.protect_monitors {
+                    keep.extend([main_pair(state), state.main_b, state.phones].into_iter().flatten());
+                }
+                if let Err(e) = state.device.apply_snapshot(&scene, &keep) {
                     fail(state, "snapshot", &e);
                 }
                 osc_snapshot(state);
@@ -13701,6 +13717,69 @@ mod tests {
         let _ = update(&mut state, recall);
         assert_eq!(state.active_snapshot, Some(5));
         assert!((state.device.volume(cid, 0).unwrap() - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn protected_recall_keeps_live_monitors_from_gui_osc_and_remote() {
+        use tuxmix_remote::mixer::Command;
+        let mut state = new(true, None, None);
+        assert!(!state.protect_monitors);
+        let mut saved = state.device.capture_scene();
+        for out in &mut saved.outputs {
+            out.volume = 0.9;
+            out.mute = false;
+        }
+        saved.inputs[0].volumes[0] = 0.4;
+        state.mock_snapshots[2] = Some(saved);
+        state.stored_snapshots[2] = true;
+        let _ = update(&mut state, Message::SetProtectMonitors(true));
+        assert!(state.prefs_dirty && state.undo_stack.is_empty());
+        let mut next = new(true, None, None);
+        apply_prefs(&mut next, prefs_of(&state));
+        assert!(next.protect_monitors);
+
+        // The assignments at recall time win, even on a split pair.
+        state.main_out = Some(2);
+        state.main_b = Some(3);
+        state.phones = Some(0);
+        let remote = super::remote_message(&mut state, Command::SnapshotRecall(3)).unwrap();
+        for message in [
+            Message::SnapshotClicked(3),
+            Message::OscCommand(OscCommand::SnapshotLoad(3)),
+            remote,
+        ] {
+            state.device.set_output_linked(2, false).unwrap();
+            state.device.set_dim(true).unwrap();
+            for (i, out) in state.device.outputs_mut().iter_mut().enumerate() {
+                out.volume = i as f32 * 0.01;
+                out.mute = true;
+            }
+            state.device.inputs_mut()[0].volumes[0] = 0.1;
+            let _ = update(&mut state, message);
+            assert!(state.device.settings().dim);
+            assert_eq!(state.device.inputs()[0].volumes[0], 0.4);
+            for (i, out) in state.device.outputs().iter().enumerate() {
+                let keep = matches!(i / 2, 0 | 2 | 3);
+                assert_eq!(out.volume, if keep { i as f32 * 0.01 } else { 0.9 });
+                assert_eq!(out.mute, keep);
+            }
+            let _ = update(&mut state, Message::Undo);
+            assert_eq!(state.device.inputs()[0].volumes[0], 0.1);
+        }
+        let _ = update(&mut state, Message::SetProtectMonitors(false));
+        let _ = update(&mut state, Message::SnapshotClicked(3));
+        assert!(state.device.outputs().iter().all(|o| o.volume == 0.9 && !o.mute));
+    }
+
+    #[test]
+    fn protected_recall_rejects_missing_outputs_before_changing_the_mix() {
+        let mut state = new(true, None, None);
+        let mut scene = state.device.capture_scene();
+        scene.outputs.clear();
+        let before = state.device.inputs()[0].volumes[0];
+        scene.inputs[0].volumes[0] = before + 0.1;
+        assert!(state.device.apply_snapshot(&scene, &[0]).is_err());
+        assert_eq!(state.device.inputs()[0].volumes[0], before);
     }
 
     #[test]

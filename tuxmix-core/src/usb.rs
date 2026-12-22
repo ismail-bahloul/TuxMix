@@ -1496,7 +1496,12 @@ impl RmeDevice for BabyfaceProUsb {
     }
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.apply_snapshot(scene, &[])
+    }
+
+    fn apply_snapshot(&mut self, scene: &Scene, keep: &[usize]) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
+        let scene = scene.with_live_masters(self, keep)?;
         // Write every crosspoint (standard + low map), then the masters
         // and the preamp block — mirroring a TotalMix scene load.
         // The analog inputs follow once their pan, phase and mute are
@@ -1519,6 +1524,9 @@ impl RmeDevice for BabyfaceProUsb {
             }
         }
         for (o, out) in scene.outputs.iter().enumerate() {
+            if keep.contains(&(o / 2)) {
+                continue;
+            }
             // `o` is a physical channel index (see the `outputs` doc
             // comment in `open()`) — write each channel independently
             // so a saved split pair is restored faithfully rather than

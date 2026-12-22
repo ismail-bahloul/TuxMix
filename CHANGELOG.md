@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- GUI: Settings > General can keep the levels and mutes of Main, Main B and
+  assigned Phones when recalling a snapshot, including over OSC and TotalMix
+  Remote. Routing still changes. The option is off by default.
 - Core: MIDI SysEx support for class-compliant Fireface interfaces.
   The cc-probe example listens by default. Use --request to ask for levels
   and, on a UCX II, a register dump.
