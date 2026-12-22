@@ -1063,20 +1063,23 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
         }
     } else {
         let h = scale.max(1.0);
-        let mut mark = |db, offset: f32, width: f32| {
+        let mut mark = |db, offset: f32, width: f32, color| {
             frame.fill_rectangle(
                 Point::new(r.center_x() + offset * scale, y_at(db) - h / 2.0),
                 Size::new(width * scale, h),
-                theme::STRIP_INK,
+                color,
             );
         };
-        for db in [3.0, -3.0, -15.0, -25.0, -30.0, -50.0, -70.0] {
-            mark(db, -1.5, 3.0);
+        let ink = theme::STRIP_INK;
+        mark(3.0, -1.5, 3.0, theme::MRED);
+        mark(-3.0, -1.5, 3.0, theme::MGREEN);
+        for db in [-15.0, -25.0, -30.0, -50.0, -70.0] {
+            mark(db, -1.5, 3.0, ink);
         }
         for db in [0.0, -6.0, -10.0, -20.0, -40.0, -60.0] {
             let width = if db == 0.0 { 4.0 } else { 2.0 };
-            mark(db, -10.0, width);
-            mark(db, 10.0 - width, width);
+            mark(db, -10.0, width, ink);
+            mark(db, 10.0 - width, width, ink);
         }
     }
 
