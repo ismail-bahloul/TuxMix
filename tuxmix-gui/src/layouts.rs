@@ -51,13 +51,22 @@ fn parse(content: &str) -> Option<Layout> {
     }
 }
 
+/// The unit tests keep their layouts in memory: these are the user's files.
+const ON_DISK: bool = !cfg!(test);
+
 pub fn load_layout_file(slot: u8) -> Option<Layout> {
+    if !ON_DISK {
+        return None;
+    }
     let content =
         std::fs::read_to_string(layouts_dir().join(format!("Layout {slot}.json"))).ok()?;
     parse(&content)
 }
 
 pub fn save_layout_file(slot: u8, layout: &Layout) -> Result<(), String> {
+    if !ON_DISK {
+        return Ok(());
+    }
     let json = serde_json::to_string_pretty(layout).map_err(|e| e.to_string())?;
     std::fs::write(layouts_dir().join(format!("Layout {slot}.json")), json)
         .map_err(|e| e.to_string())
