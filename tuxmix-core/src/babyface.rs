@@ -95,7 +95,7 @@ fn fx_send_name(src: usize) -> String {
 }
 
 /// The driver's switches that send an analog input pair to the effects as
-/// stereo, by input pair (kernel drivers after 0.2.11).
+/// stereo, by input pair (kernel driver 0.2.12).
 const FX_SEND_STEREO: [&str; 2] = ["AN1/2 FX Send Stereo", "AN3/4 FX Send Stereo"];
 
 /// The driver's width control for a strip: one per stereo source, so none
