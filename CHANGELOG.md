@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The width of a strip was left out of undo, snapshots and scenes: undo after
+  a width change undid the edit before it. A snapshot saved by an older
+  version does not hold the widths and leaves them as they are.
+
 ## 0.4.1 (2026-12-23)
 
 ### Added

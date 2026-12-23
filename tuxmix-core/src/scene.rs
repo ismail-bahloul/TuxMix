@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::channel::{InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{ChannelId, InputChannel, OutputChannel, PlaybackChannel};
 use crate::device::DeviceSettings;
 use crate::error::Error;
 
@@ -101,6 +101,12 @@ pub struct Scene {
 
     /// Global device-level settings.
     pub settings: DeviceSettings,
+
+    /// The width of each stereo source that has one, by its left channel
+    /// (`RmeDevice::source_widths`). Empty in a scene saved before this
+    /// field existed: the widths of the card are then left alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths: Vec<(ChannelId, f32)>,
 }
 
 impl Scene {
@@ -133,6 +139,7 @@ impl Scene {
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
             },
+            widths: Vec::new(),
         }
     }
 

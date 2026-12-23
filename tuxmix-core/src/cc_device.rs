@@ -650,6 +650,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: Vec::new(),
         }
     }
 

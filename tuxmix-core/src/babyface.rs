@@ -3351,6 +3351,7 @@ impl RmeDevice for BabyfacePro {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: self.source_widths(),
         }
     }
 
@@ -3430,6 +3431,7 @@ impl RmeDevice for BabyfacePro {
             let _ = self.set_ms_proc(self.settings.ms_proc);
         }
         self.write_scene_strip_settings(&scene);
+        self.apply_source_widths(&scene.widths);
         let _ = self.set_an12(self.settings.an12);
         if self.settings.width != 0.0 {
             let _ = self.set_width(self.settings.width);

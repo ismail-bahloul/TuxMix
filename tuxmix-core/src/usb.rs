@@ -1495,6 +1495,7 @@ impl RmeDevice for BabyfaceProUsb {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: self.source_widths(),
         }
     }
 
@@ -1639,6 +1640,7 @@ impl RmeDevice for BabyfaceProUsb {
         for c in splits {
             self.set_stereo_split(c, true)?;
         }
+        self.apply_source_widths(&scene.widths);
         Ok(())
     }
 

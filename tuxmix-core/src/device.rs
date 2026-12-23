@@ -1021,6 +1021,31 @@ pub trait RmeDevice {
         None
     }
 
+    /// The widths a [`Scene`] keeps: each stereo source that has one, by its
+    /// left channel.
+    fn source_widths(&self) -> Vec<(ChannelId, f32)> {
+        if !self.has_source_width() {
+            return Vec::new();
+        }
+        (0..self.inputs().len())
+            .step_by(2)
+            .map(ChannelId::Input)
+            .chain((0..self.playbacks().len()).step_by(2).map(ChannelId::Playback))
+            .filter_map(|c| Some((c, self.width_of(c)?)))
+            .collect()
+    }
+
+    /// Puts the widths of a scene back, once its stereo links are adopted.
+    /// Best effort, like the other strip settings, and only what differs:
+    /// an undo comes through here for every fader move.
+    fn apply_source_widths(&mut self, widths: &[(ChannelId, f32)]) {
+        for &(c, width) in widths {
+            if self.width_of(c).is_some_and(|now| (now - width).abs() > 0.001) {
+                let _ = self.set_width_of(c, width);
+            }
+        }
+    }
+
     /// Whether the card has the strip settings of TotalMix FX on every bus:
     /// phase, trim and MS processing on each source, phase and "no trim" on
     /// each output (kernel driver 0.2.13).
