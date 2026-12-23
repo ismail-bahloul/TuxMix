@@ -1691,6 +1691,9 @@ pub enum Message {
     /// to the clipboard.
     CopyDebugInfo,
     DebugInfoReady(String),
+    /// Puts the card on PipeWire's Pro Audio profile, which the effects need.
+    UseProAudio,
+    ProAudioSet(Result<(), String>),
     /// Opens the folder holding `gui.json`.
     OpenConfigFolder,
     ClockSourceSelected(String),
@@ -1909,6 +1912,10 @@ pub struct TuxMix {
     pub fx_checked: Option<Instant>,
     /// Why the effect does not run, when it does not.
     pub fx_status: Option<String>,
+    /// The reason is the card's profile: the panel offers to change it.
+    pub fx_needs_pro_audio: bool,
+    /// That change is under way.
+    pub fx_switching: bool,
     pub sel_out: usize,
     /// Last front-panel OUT selection seen by `Message::Tick` — when it
     /// changes, `sel_out` follows (TotalMix highlights the panel's
@@ -2727,6 +2734,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         fx_dirty: None,
         fx_checked: None,
         fx_status: None,
+        fx_needs_pro_audio: false,
+        fx_switching: false,
     }
 }
 
@@ -4156,6 +4165,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetOscDialect(_)
             | Message::CopyDebugInfo
             | Message::DebugInfoReady(_)
+            | Message::UseProAudio
+            | Message::ProAudioSet(_)
             | Message::OpenConfigFolder
             | Message::Undo
             | Message::Redo
@@ -4608,6 +4619,32 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::DebugInfoReady(info) => {
             state.notice = Some(("Debug info copied.".to_string(), Instant::now()));
             return iced::clipboard::write(info);
+        }
+        Message::UseProAudio => {
+            // The simulation has no card to change.
+            if state.device.is_mock() || state.fx_switching {
+                return Task::none();
+            }
+            state.fx_switching = true;
+            return Task::perform(
+                async {
+                    tokio::task::spawn_blocking(tuxmix_core::pw_meter::use_pro_audio)
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                },
+                Message::ProAudioSet,
+            );
+        }
+        Message::ProAudioSet(result) => {
+            state.fx_switching = false;
+            match result {
+                Ok(()) => state.fx_dirty = Some(Instant::now()),
+                Err(e) => {
+                    log::warn!("Could not switch to Pro Audio: {e}");
+                    state.notice =
+                        Some((format!("Could not switch to Pro Audio: {e}"), Instant::now()));
+                }
+            }
         }
         Message::OpenConfigFolder => {
             if let Some(dir) = crate::prefs::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -14354,6 +14391,21 @@ mod tests {
         let info = super::describe_fx(&state);
         assert!(info.contains("echo on") && info.contains("No FX channels"));
         assert!(info.contains("no FX bus above 48 kHz"));
+    }
+
+    #[test]
+    fn the_effects_start_again_after_the_switch_to_pro_audio() {
+        let mut state = new(true, None, None);
+        state.fx_switching = true;
+        let _ = update(&mut state, Message::ProAudioSet(Err("no".into())));
+        assert!(!state.fx_switching && state.fx_dirty.is_none());
+        assert!(state.notice.as_ref().unwrap().0.contains("Pro Audio"));
+        state.fx_switching = true;
+        let _ = update(&mut state, Message::ProAudioSet(Ok(())));
+        assert!(!state.fx_switching && state.fx_dirty.is_some());
+        // The simulation never touches the machine's real card.
+        let _ = update(&mut state, Message::UseProAudio);
+        assert!(!state.fx_switching);
     }
 
     #[test]

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- GUI: when the reverb and echo cannot run because the card is not on
+  PipeWire's Pro Audio profile, the reverb panel says so and a button
+  switches the profile.
+
+### Changed
+- GUI: the tray icon follows the light or dark colours of the KDE panel, with
+  a slightly thicker line. Other desktops keep the white icon.
+- GUI: the app icon has an anthracite tile and is easier to read at small sizes.
+
 ## 0.4.0 (2026-12-22)
 
 The three views, the effects and the Control Room have been redrawn, closer to

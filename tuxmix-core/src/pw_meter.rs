@@ -361,6 +361,93 @@ pub fn fx_nodes() -> Option<(String, String)> {
     (source.channels == 14 && sink.channels == 14).then_some((source.name, sink.name))
 }
 
+const PRO_AUDIO: &str = "pro-audio";
+
+fn pactl_json(args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("pactl")
+        .arg("--format=json")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// The one Babyface card that offers the Pro Audio profile without using
+/// it. `None` when it is already on, or with several cards: which of them
+/// the user means is then not known.
+fn card_off_pro_audio(json: &[u8]) -> Option<String> {
+    let list: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let mut cards = list
+        .as_array()?
+        .iter()
+        .filter(|c| c["name"].as_str().is_some_and(|n| n.contains("Babyface")));
+    let card = cards.next()?;
+    if cards.next().is_some()
+        || card["active_profile"].as_str()? == PRO_AUDIO
+        || card["profiles"].get(PRO_AUDIO).is_none()
+    {
+        return None;
+    }
+    card["name"].as_str().map(str::to_owned)
+}
+
+/// Whether the missing FX channels come from the card's profile, which
+/// [`use_pro_audio`] can change.
+pub fn needs_pro_audio() -> bool {
+    pactl_json(&["list", "cards"]).is_some_and(|json| card_off_pro_audio(&json).is_some())
+}
+
+fn pactl_run(args: &[&str]) -> Result<(), String> {
+    let output = Command::new("pactl")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run pactl ({e})"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// Puts the card on the Pro Audio profile. Its devices are replaced by new
+/// ones, so sound through the card stops for a moment; a default output or
+/// input that was the card's stays the card's. Blocks: run it off the UI
+/// thread.
+pub fn use_pro_audio() -> Result<(), String> {
+    let cards = pactl_json(&["list", "cards"]).ok_or("cannot list the audio cards with pactl")?;
+    let Some(card) = card_off_pro_audio(&cards) else {
+        return Ok(());
+    };
+    let was_default = |key: &str| {
+        pactl_json(&["info"])
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+            .and_then(|info| info[key].as_str().map(|n| n.contains("Babyface")))
+            .unwrap_or(false)
+    };
+    let defaults = [
+        (was_default("default_sink_name"), TapKind::Sink, "set-default-sink"),
+        (was_default("default_source_name"), TapKind::Source, "set-default-source"),
+    ];
+    pactl_run(&["set-card-profile", &card, PRO_AUDIO])?;
+    // The new devices take a moment to appear.
+    let pro = |kind| discover_monitor(kind).filter(|m| m.name.contains(".pro-"));
+    for _ in 0..20 {
+        if pro(TapKind::Sink).is_some() && pro(TapKind::Source).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for (was, kind, command) in defaults {
+        if let Some(node) = was.then(|| pro(kind)).flatten() {
+            pactl_run(&[command, &node.name])?;
+        }
+    }
+    Ok(())
+}
+
 /// A read-only report for the GUI. Run off the UI thread, only on request.
 /// Keep node names, client details and card serials out of the clipboard.
 pub fn fx_diagnostics() -> String {
@@ -560,6 +647,29 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"name": "Babyface-other"}));
         assert!(report(&list).contains("multiple Babyface"));
+    }
+
+    #[test]
+    fn only_a_single_card_off_pro_audio_can_be_switched() {
+        let card = |name: &str, active: &str| {
+            serde_json::json!({"name": name, "active_profile": active,
+                "profiles": {"off": {}, "output:stereo-fallback": {}, "pro-audio": {}}})
+        };
+        let find = |cards: &[serde_json::Value]| {
+            super::card_off_pro_audio(serde_json::json!(cards).to_string().as_bytes())
+        };
+        let stereo = card("alsa_card.Babyface_1", "output:stereo-fallback");
+        let other = card("alsa_card.pci", "off");
+        assert_eq!(
+            find(&[other.clone(), stereo.clone()]).as_deref(),
+            Some("alsa_card.Babyface_1")
+        );
+        assert_eq!(find(&[card("alsa_card.Babyface_1", "pro-audio")]), None);
+        assert_eq!(find(&[stereo.clone(), card("alsa_card.Babyface_2", "off")]), None);
+        assert_eq!(find(&[other]), None);
+        let mut no_profile = stereo;
+        no_profile["profiles"] = serde_json::json!({"off": {}});
+        assert_eq!(find(&[no_profile]), None);
     }
 
     #[test]

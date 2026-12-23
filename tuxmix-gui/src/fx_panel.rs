@@ -12,9 +12,9 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, container, pick_list, row, text};
+use iced::widget::{button, column, container, pick_list, row, text};
 use iced::{Element, Length};
-use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType};
+use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType, RunError};
 use tuxmix_core::RmeDevice;
 
 use crate::app::{Message, TuxMix};
@@ -99,6 +99,7 @@ pub fn apply(state: &mut TuxMix) {
         // The simulation: nothing to run.
         return;
     };
+    state.fx_needs_pro_audio = false;
     match runner.apply(&fx, None) {
         Ok(()) => {
             state.fx_status = None;
@@ -107,6 +108,7 @@ pub fn apply(state: &mut TuxMix) {
             }
         }
         Err(e) => {
+            state.fx_needs_pro_audio = e == RunError::NotProAudio;
             state.fx_status = Some(e.to_string());
             let _ = state.device.set_host_fx(false);
         }
@@ -370,6 +372,13 @@ pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Ele
     };
     if let Some(n) = note {
         col = col.push(text(n).size(theme::TEXT_XS * scale).color(theme::TEXT_SEC));
+        if state.fx_needs_pro_audio {
+            col = col.push(
+                button(text("Use Pro Audio").size(theme::TEXT_XS * scale))
+                    .style(theme::action_button)
+                    .on_press_maybe((!state.fx_switching).then_some(Message::UseProAudio)),
+            );
+        }
     }
     card(head, col.into(), width, stretch, scale)
 }

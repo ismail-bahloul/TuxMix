@@ -656,6 +656,9 @@ pub struct Runner {
 /// Why the filter could not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
+    /// The card is on another PipeWire profile than Pro Audio, the only one
+    /// with the FX channels (see [`crate::pw_meter::use_pro_audio`]).
+    NotProAudio,
     /// The card's pro-audio nodes are missing or have 12 channels: the
     /// effect needs kernel driver 0.2.5 and PipeWire's Pro Audio profile.
     NoFxChannels,
@@ -666,6 +669,10 @@ pub enum RunError {
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            RunError::NotProAudio => write!(
+                f,
+                "No FX channels: reverb and echo need the card's Pro Audio profile"
+            ),
             RunError::NoFxChannels => write!(
                 f,
                 "No FX channels: reverb and echo need kernel driver 0.2.5 and the Pro Audio profile"
@@ -719,7 +726,13 @@ impl Runner {
         }
         let (capture, playback) = nodes
             .or_else(crate::pw_meter::fx_nodes)
-            .ok_or(RunError::NoFxChannels)?;
+            .ok_or_else(|| {
+                if crate::pw_meter::needs_pro_audio() {
+                    RunError::NotProAudio
+                } else {
+                    RunError::NoFxChannels
+                }
+            })?;
         std::fs::create_dir_all(&self.dir).map_err(|e| RunError::Io(e.to_string()))?;
         // A new response file each time: the old filter may still read its
         // own while this one starts.
