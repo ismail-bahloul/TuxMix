@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-23)
 
 ### Added
 - GUI: when the reverb and echo cannot run because the card is not on
@@ -17,7 +17,9 @@
   move the trim, `x` is the strip's MS processing, or "no trim" on an output.
 
 Phase, trim, "no trim", MS and Width on the new strips need kernel driver
-0.2.13. With an older one they stay greyed out.
+0.2.13. With an older one, or with the USB backend, they stay greyed out. Their
+sound is checked on playbacks and outputs; on the AS1/2 and ADAT inputs only
+the values sent to the card are.
 
 ### Changed
 - The global "MS Proc" switch only shows with a kernel driver older than
