@@ -975,6 +975,7 @@ impl RmeDevice for MockBabyfacePro {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: self.source_widths(),
         }
     }
 
@@ -984,6 +985,7 @@ impl RmeDevice for MockBabyfacePro {
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
+        self.apply_source_widths(&scene.widths);
         Ok(())
     }
 

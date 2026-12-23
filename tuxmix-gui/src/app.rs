@@ -2392,6 +2392,7 @@ pub enum UndoGesture {
     LowCut(ChannelId),
     Pitch,
     Width,
+    SourceWidth(ChannelId),
 }
 
 /// See `UndoGesture`. Long enough to bridge the gaps inside one wheel spin
@@ -2427,6 +2428,7 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
         Message::Eq(cid, EqParam::LowCutFreq(_)) => UndoGesture::LowCut(*cid),
         Message::PitchChanged(_) => UndoGesture::Pitch,
         Message::WidthChanged(_) => UndoGesture::Width,
+        Message::SourceWidthChanged(cid, _) => UndoGesture::SourceWidth(*cid),
         _ => return None,
     })
 }
@@ -4239,7 +4241,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
             | Message::TalkbackDestChanged(..)
-            | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
             | Message::MatrixFxReturn(..)
@@ -14312,7 +14313,7 @@ mod tests {
     }
 
     #[test]
-    fn the_width_knob_sets_the_source_and_stays_out_of_undo() {
+    fn the_width_knob_sets_the_source_and_can_be_undone() {
         let mut state = new(true, None, None);
         assert!(state.device.has_source_width() && !state.device.has_width());
         let pb = ChannelId::Playback(2);
@@ -14335,7 +14336,33 @@ mod tests {
         state.device.set_input_pair_linked(0, true).unwrap();
         assert_eq!(state.device.width_of(ChannelId::Input(0)), Some(1.0), "the split reset it");
         assert_eq!(state.device.width_of(ChannelId::Output(0)), None);
-        assert!(state.undo_stack.is_empty(), "widths are not in a scene");
+
+        // One undo step per gesture, and a snapshot holds the widths.
+        let _ = update(&mut state, Message::SourceWidthChanged(pb, 0.5));
+        let _ = update(&mut state, Message::SourceWidthChanged(pb, 0.75));
+        assert_eq!(state.undo_stack.len(), 1);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.width_of(pb), Some(0.25));
+        let _ = update(&mut state, Message::Redo);
+        assert_eq!(state.device.width_of(pb), Some(0.75));
+        let json = state.device.capture_scene().to_json().unwrap();
+        let mut scene = tuxmix_core::Scene::from_json(&json).unwrap();
+        let mut fresh = new(true, None, None);
+        fresh.device.apply_scene(&scene).unwrap();
+        assert_eq!(fresh.device.width_of(pb), Some(0.75));
+        // One saved before widths were in it leaves them alone.
+        scene.widths.clear();
+        assert!(!scene.to_json().unwrap().contains("widths"));
+        let _ = update(&mut fresh, Message::SourceWidthChanged(pb, 0.1));
+        fresh.device.apply_scene(&scene).unwrap();
+        assert_eq!(fresh.device.width_of(pb), Some(0.1));
+
+        // Undoing the split of a linked pair brings its width back too.
+        let _ = update(&mut state, Message::SourceWidthChanged(ChannelId::Input(0), 0.5));
+        let _ = update(&mut state, Message::StereoLinkChanged(ChannelId::Input(0), false));
+        assert_eq!(state.device.width_of(ChannelId::Input(0)), None);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.width_of(ChannelId::Input(0)), Some(0.5));
     }
 
     #[test]
