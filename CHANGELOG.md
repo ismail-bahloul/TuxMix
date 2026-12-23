@@ -6,11 +6,32 @@
 - GUI: when the reverb and echo cannot run because the card is not on
   PipeWire's Pro Audio profile, the reverb panel says so and a button
   switches the profile.
+- Phase left and right on every strip: AS1/2 and ADAT inputs, playbacks and
+  outputs. Phase over OSC reaches the playbacks and the outputs too.
+- Trim (T) on the AS1/2 and ADAT inputs and on the playbacks, and "no trim"
+  on an output whose mix must ignore the trims.
+- MS processing on every stereo strip, and Width on linked AN1/2 and AN3/4.
+- "talkback" on an output makes it a talkback destination, besides the Phones.
+- EQ for Record works with the kernel driver.
+- TUI: `i` and `I` invert the left and right phase of any strip, `b` and `B`
+  move the trim, `x` is the strip's MS processing, or "no trim" on an output.
+
+Phase, trim, "no trim", MS and Width on the new strips need kernel driver
+0.2.13. With an older one they stay greyed out.
 
 ### Changed
+- The global "MS Proc" switch only shows with a kernel driver older than
+  0.2.13: it muted AN2 in two mixes, and each strip now has its own.
 - GUI: the tray icon follows the light or dark colours of the KDE panel, with
   a slightly thicker line. Other desktops keep the white icon.
 - GUI: the app icon has an anthracite tile and is easier to read at small sizes.
+
+### Fixed
+- The trim of a linked AN1/2 or AN3/4 strip moved the left input only.
+- A snapshot, a scene and undo brought the phase and the trim back on screen
+  but not on the card (kernel driver).
+- USB backend: the phase switch of AN1 to AN4 only inverted the left side of
+  the mixes. The kernel driver has the same fix in 0.2.13.
 
 ## 0.4.0 (2026-12-22)
 

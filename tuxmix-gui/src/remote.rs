@@ -51,7 +51,7 @@ pub fn message<D: RmeDevice + ?Sized>(cmd: Command, device: &D) -> Option<Messag
         Command::Gain(ch, g) => osc(OscCommand::Gain(ch, g)),
         Command::Phantom(ch, on) => osc(OscCommand::Phantom(ch, on)),
         Command::Pad(ch, on) => osc(OscCommand::Pad(ch, on)),
-        Command::Phase(ch, on) => osc(OscCommand::InputPhase(ch, on)),
+        Command::Phase(ch, on) => osc(OscCommand::Phase(ChannelId::Input(ch), on)),
         Command::Link(cid, on) => {
             let linked = match cid {
                 ChannelId::Input(i) => device.input_pair_linked(i / 2),

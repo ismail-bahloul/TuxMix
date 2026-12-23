@@ -316,7 +316,7 @@ fn row_source(state: &TuxMix, cid: ChannelId) -> Option<RowSource> {
             volumes: ch.volumes.clone(),
             pans: None,
             muted: ch.mute,
-            phase: false,
+            phase: ch.phase,
         }),
         ChannelId::Output(_) => None,
     }
