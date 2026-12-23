@@ -209,6 +209,24 @@ impl RmeDevice for DeviceHandle {
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_cue(idx, on))
     }
+    fn has_strip_settings(&self) -> bool {
+        delegate!(self, has_strip_settings())
+    }
+    fn set_phase_of(&mut self, ch: ChannelId, invert: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_phase_of(ch, invert))
+    }
+    fn set_trim_of(&mut self, ch: ChannelId, db: f32) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_trim_of(ch, db))
+    }
+    fn set_ms_of(&mut self, ch: ChannelId, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_ms_of(ch, on))
+    }
+    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_no_trim(pair, on))
+    }
+    fn has_ms_proc(&self) -> bool {
+        delegate!(self, has_ms_proc())
+    }
     fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
         delegate!(self, sync_fx_send_links())
     }
@@ -635,6 +653,71 @@ fn shown_width(dev: &DeviceHandle, cid: ChannelId) -> Option<f32> {
     } else {
         dev.width_of(cid)
     }
+}
+
+/// `i` and `I`: the phase of the selected channel, or of the right side of
+/// its pair.
+fn toggle_phase(dev: &mut DeviceHandle, cid: ChannelId, right: bool) {
+    let cid = match cid {
+        ChannelId::Input(i) if right => ChannelId::Input(i | 1),
+        ChannelId::Playback(i) if right => ChannelId::Playback(i | 1),
+        ChannelId::Output(i) if right => ChannelId::Output(i | 1),
+        cid => cid,
+    };
+    if let Some(on) = dev.phase_of(cid) {
+        let _ = dev.set_phase_of(cid, !on);
+    }
+}
+
+/// `x`: MS processing of the selected linked pair, "no trim" of an output,
+/// or the one global MS switch of a card that has that instead.
+fn toggle_ms(dev: &mut DeviceHandle, cid: ChannelId) {
+    if !dev.protocol_features() {
+        return;
+    }
+    if dev.has_ms_proc() {
+        let on = dev.settings().ms_proc;
+        let _ = dev.set_ms_proc(!on);
+        return;
+    }
+    let linked = match cid {
+        ChannelId::Input(i) => dev.input_pair_linked(i / 2),
+        ChannelId::Playback(i) => dev.playback_linked(i / 2),
+        ChannelId::Output(i) => {
+            if let Some(on) = dev.no_trim(i / 2) {
+                let _ = dev.set_no_trim(i / 2, !on);
+            }
+            return;
+        }
+    };
+    if let Some(on) = dev.ms_of(cid).filter(|&on| on || linked) {
+        let _ = dev.set_ms_of(cid, !on);
+    }
+}
+
+/// The badges of a strip's phase (left, right), trim and MS settings.
+fn strip_badges(dev: &DeviceHandle, cid: ChannelId, linked: bool) -> Vec<(String, Color)> {
+    let right = match cid {
+        ChannelId::Input(i) => ChannelId::Input(i | 1),
+        ChannelId::Playback(i) => ChannelId::Playback(i | 1),
+        ChannelId::Output(i) => ChannelId::Output(i | 1),
+    };
+    let on = |c| dev.phase_of(c) == Some(true);
+    let mut badges = Vec::new();
+    match (on(cid), linked && on(right)) {
+        (true, true) => badges.push("\u{00D8}LR".to_string()),
+        (true, false) if linked => badges.push("\u{00D8}L".to_string()),
+        (true, false) => badges.push("\u{00D8}".to_string()),
+        (false, true) => badges.push("\u{00D8}R".to_string()),
+        (false, false) => {}
+    }
+    if dev.ms_of(cid) == Some(true) {
+        badges.push("MS".to_string());
+    }
+    if let Some(db) = dev.trim_of(cid).filter(|&db| db != 0.0) {
+        badges.push(format!("T{db:+.0}"));
+    }
+    badges.into_iter().map(|b| (b, BADGE_COLOR)).collect()
 }
 
 fn step_width(dev: &mut DeviceHandle, cid: ChannelId, step: f32) {
@@ -1155,10 +1238,8 @@ fn run(
                         // Global device toggles — mirrors tuxmix-gui's
                         // device_panel (MS Proc / AN 1>2 / Input Link).
                         KeyCode::Char('x') => {
-                            let on = dev.settings().ms_proc;
-                            if dev.protocol_features() {
-                                let _ = dev.set_ms_proc(!on);
-                            }
+                            let cid = selected_channel_id(dev, section, channel);
+                            toggle_ms(dev, cid);
                         }
                         KeyCode::Char('a') => {
                             let on = dev.settings().an12;
@@ -1233,18 +1314,18 @@ fn run(
                                 }
                             }
                         }
-                        // Phase Ø invert — Input section, the 4 analog
-                        // inputs only, mirrors tuxmix-gui's "Ø" icon-col
-                        // button.
-                        KeyCode::Char('i') => {
-                            if section == 0 {
-                                let idx = selected_input_idx(dev, channel);
-                                if idx < 4 {
-                                    let on = dev.inputs()[idx].phase;
-                                    if dev.protocol_features() {
-                                        let _ = dev.set_phase(idx, !on);
-                                    }
-                                }
+                        // Phase Ø invert of the selected channel, `I` for
+                        // the right side of a linked pair.
+                        KeyCode::Char(key @ ('i' | 'I')) => {
+                            let cid = selected_channel_id(dev, section, channel);
+                            toggle_phase(dev, cid, key == 'I');
+                        }
+                        // Trim of a source, 1 dB a step.
+                        KeyCode::Char(key @ ('b' | 'B')) => {
+                            let cid = selected_channel_id(dev, section, channel);
+                            if let Some(db) = dev.trim_of(cid) {
+                                let step = if key == 'B' { 1.0 } else { -1.0 };
+                                let _ = dev.set_trim_of(cid, db + step);
                             }
                         }
                         // Stereo split — Playback section only, mirrors
@@ -1470,9 +1551,8 @@ fn ui(
                 if ch.pad {
                     badges.push(("PAD".to_string(), BADGE_COLOR));
                 }
-                if ch.phase {
-                    badges.push(("\u{00D8}".to_string(), BADGE_COLOR));
-                }
+                let linked = matches!(in_items[i], PairItem::Linked(_));
+                badges.extend(strip_badges(dev, ChannelId::Input(ch_idx), linked));
                 if let Some(gain) = ch.gain {
                     // Gain is tracked in dB (0-65) like TotalMix.
                     badges.push((format!("{gain:.0}dB"), Color::Gray));
@@ -1531,6 +1611,8 @@ fn ui(
                 if ch.split {
                     badges.push(("SPLIT".to_string(), BADGE_COLOR));
                 }
+                let linked = matches!(pb_items[i], PairItem::Linked(_));
+                badges.extend(strip_badges(dev, ChannelId::Playback(ch_idx), linked));
                 StripView {
                     name,
                     tag: Some("PB".to_string()),
@@ -1578,6 +1660,11 @@ fn ui(
                 if ch.cue {
                     badges.push(("CUE".to_string(), BADGE_COLOR));
                 }
+                let linked = matches!(out_items[i], PairItem::Linked(_));
+                badges.extend(strip_badges(dev, ChannelId::Output(ch_idx), linked));
+                if ch.no_trim {
+                    badges.push(("NO TRIM".to_string(), BADGE_COLOR));
+                }
                 StripView {
                     name,
                     tag: Some("OUT".to_string()),
@@ -1605,7 +1692,7 @@ fn ui(
             0 => (
                 "Input",
                 if proto {
-                    "m:mute s:solo ,/.:pan p:48V P:pad [/]:gain v:sens i:phase e:eq t:stereo"
+                    "m:mute s:solo ,/.:pan p:48V P:pad [/]:gain v:sens i/I:phase b/B:trim e:eq t:stereo"
                 } else {
                     "m:mute s:solo ,/.:pan p:48V P:pad [/]:gain v:sens t:stereo"
                 },
@@ -1613,7 +1700,7 @@ fn ui(
             1 => (
                 "Playback",
                 if proto {
-                    "m:mute s:solo ,/.:pan n:split t:stereo"
+                    "m:mute s:solo ,/.:pan i/I:phase b/B:trim n:split t:stereo"
                 } else {
                     "m:mute s:solo ,/.:pan t:stereo"
                 },
@@ -1621,7 +1708,7 @@ fn ui(
             _ => (
                 "Output",
                 if proto {
-                    "m:mute l:loop c:cue e:eq t:stereo"
+                    "m:mute l:loop c:cue i/I:phase x:no trim e:eq t:stereo"
                 } else {
                     "m:mute t:stereo"
                 },
@@ -2355,6 +2442,26 @@ mod tests {
         // 0.5 linear ≈ -6.0 dB — same `20.0 * log10(v)` formula as
         // `tuxmix-gui::app::db_text`, just without the space/∞ glyph.
         assert_eq!(db_text(0.5), "-6.0dB");
+    }
+
+    #[test]
+    fn the_strip_keys_reach_every_bus() {
+        let mut dev = DeviceHandle::Mock(MockBabyfacePro::open().unwrap());
+        for cid in [ChannelId::Input(4), ChannelId::Playback(2), ChannelId::Output(6)] {
+            toggle_phase(&mut dev, cid, true);
+            assert_eq!(strip_badges(&dev, cid, true)[0].0, "\u{00D8}R");
+            toggle_phase(&mut dev, cid, true);
+            assert!(strip_badges(&dev, cid, true).is_empty());
+        }
+        toggle_ms(&mut dev, ChannelId::Playback(2));
+        dev.set_trim_of(ChannelId::Playback(2), -3.0).unwrap();
+        let badges = strip_badges(&dev, ChannelId::Playback(2), true);
+        assert_eq!(badges.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["MS", "T-3"]);
+        // Two inputs on their own are not mid and side.
+        toggle_ms(&mut dev, ChannelId::Input(0));
+        assert_eq!(dev.ms_of(ChannelId::Input(0)), Some(false));
+        toggle_ms(&mut dev, ChannelId::Output(2));
+        assert_eq!(dev.no_trim(1), Some(true));
     }
 
     #[test]

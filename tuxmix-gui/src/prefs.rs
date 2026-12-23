@@ -66,6 +66,9 @@ pub struct Prefs {
     pub talkback_dim_db: Option<f32>,
     /// The input channel the talkback mic is on.
     pub talkback_input: Option<usize>,
+    /// The output pairs talkback goes to, besides the Phones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub talkback_dests: Vec<usize>,
     /// Main Out B, the output pair that copies the Main.
     pub main_b: Option<usize>,
     /// Speaker B on: B's own levels, to put back when it goes off.
@@ -175,6 +178,7 @@ mod tests {
             ext_gain_db: Some(-6.0),
             talkback_dim_db: Some(-12.0),
             talkback_input: Some(1),
+            talkback_dests: vec![2, 4],
             main_b: Some(0),
             speaker_b: Some([0.5, 0.25]),
             phones: Some(2),

@@ -752,6 +752,9 @@ pub trait RmeDevice {
     /// writes anything.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         let was_linked = self.input_pair_linked(pair);
+        if was_linked && !linked {
+            self.reset_pair_processing(ChannelId::Input(pair * 2))?;
+        }
         let defaults: Vec<bool> = (0..=pair)
             .map(|p| self.input_pair_linked_by_default(p))
             .collect();
@@ -902,6 +905,9 @@ pub trait RmeDevice {
     /// Sets whether playback pair `pair` is linked — the inverse of
     /// [`Self::set_stereo_split`], which already writes both channels.
     fn set_playback_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        if !linked {
+            self.reset_pair_processing(ChannelId::Playback(pair * 2))?;
+        }
         self.set_stereo_split(pair * 2, !linked)
     }
 
@@ -1013,6 +1019,120 @@ pub trait RmeDevice {
     fn width_of(&self, channel: ChannelId) -> Option<f32> {
         let _ = channel;
         None
+    }
+
+    /// Whether the card has the strip settings of TotalMix FX on every bus:
+    /// phase, trim and MS processing on each source, phase and "no trim" on
+    /// each output (kernel driver 0.2.13).
+    fn has_strip_settings(&self) -> bool {
+        false
+    }
+
+    /// Whether a channel is phase inverted, `None` when it has no switch.
+    fn phase_of(&self, channel: ChannelId) -> Option<bool> {
+        let every = self.has_strip_settings();
+        if !self.protocol_features() {
+            return None;
+        }
+        match channel {
+            ChannelId::Input(i) => self
+                .inputs()
+                .get(i)
+                .filter(|ch| every || (self.profile().input_has_phase(i) && ch.eq.is_some()))
+                .map(|ch| ch.phase),
+            ChannelId::Playback(i) => self.playbacks().get(i).filter(|_| every).map(|ch| ch.phase),
+            ChannelId::Output(i) => self.outputs().get(i).filter(|_| every).map(|ch| ch.phase),
+        }
+    }
+
+    /// Inverts one channel, whichever bus it is on.
+    fn set_phase_of(&mut self, channel: ChannelId, invert: bool) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(i) => self.set_phase(i, invert),
+            _ => Err(Error::InvalidChannel(format!("{channel} has no phase switch"))),
+        }
+    }
+
+    /// The trim of a source in dB, `None` when it has none.
+    fn trim_of(&self, channel: ChannelId) -> Option<f32> {
+        let every = self.has_strip_settings();
+        if !self.protocol_features() {
+            return None;
+        }
+        match channel {
+            // Without them, the Babyface backends have a trim on AN1-4 only.
+            ChannelId::Input(i) => {
+                self.inputs().get(i).filter(|_| every || i < 4).map(|ch| ch.trim)
+            }
+            ChannelId::Playback(i) => self.playbacks().get(i).filter(|_| every).map(|ch| ch.trim),
+            ChannelId::Output(_) => None,
+        }
+    }
+
+    /// Sets the trim of a source, both channels of a linked pair together.
+    fn set_trim_of(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        let ChannelId::Input(i) = channel else {
+            return Err(Error::InvalidChannel(format!("{channel} has no trim")));
+        };
+        self.set_trim(i, db)?;
+        if self.input_pair_linked(i / 2) && self.trim_of(ChannelId::Input(i ^ 1)).is_some() {
+            self.set_trim(i ^ 1, db)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a source pair is processed as mid and side, `None` when it
+    /// cannot be.
+    fn ms_of(&self, channel: ChannelId) -> Option<bool> {
+        if !self.has_strip_settings() {
+            return None;
+        }
+        match channel {
+            ChannelId::Input(i) => self.inputs().get(i).map(|ch| ch.ms),
+            ChannelId::Playback(i) => self.playbacks().get(i).map(|ch| ch.ms),
+            ChannelId::Output(_) => None,
+        }
+    }
+
+    /// MS processing of a linked source pair: its channels become mid and
+    /// side instead of left and right.
+    fn set_ms_of(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(format!("{channel} has no MS processing")))
+    }
+
+    /// Whether output pair `pair` ignores the sources' trims, `None` when
+    /// the card cannot do that.
+    fn no_trim(&self, pair: usize) -> Option<bool> {
+        if !self.has_strip_settings() {
+            return None;
+        }
+        self.outputs().get(pair * 2).map(|out| out.no_trim)
+    }
+
+    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(format!("Output pair {pair} has no \"no trim\"")))
+    }
+
+    /// Two channels that are no longer a pair are no longer mid and side,
+    /// and two analog inputs have no width between them: called when a pair
+    /// is split, since its strips do not show these settings any more.
+    fn reset_pair_processing(&mut self, channel: ChannelId) -> Result<(), Error> {
+        if self.ms_of(channel) == Some(true) {
+            self.set_ms_of(channel, false)?;
+        }
+        let analog = matches!(channel, ChannelId::Input(i)
+            if self.inputs().get(i).is_some_and(|ch| ch.is_mono()));
+        if analog && self.width_of(channel).is_some_and(|w| w != 1.0) {
+            self.set_width_of(channel, 1.0)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the card has the old global MS switch, [`Self::set_ms_proc`].
+    fn has_ms_proc(&self) -> bool {
+        !self.has_strip_settings()
     }
 
     /// Stereo width (-1..+1, 0 = normal).

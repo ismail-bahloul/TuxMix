@@ -98,18 +98,65 @@ fn fx_send_name(src: usize) -> String {
 /// stereo, by input pair (kernel driver 0.2.12).
 const FX_SEND_STEREO: [&str; 2] = ["AN1/2 FX Send Stereo", "AN3/4 FX Send Stereo"];
 
-/// The driver's width control for a strip: one per stereo source, so none
-/// for the four analog inputs.
-fn width_control(channel: ChannelId) -> Option<String> {
-    let src = match channel {
+/// The driver's name for the pair a source channel is in: the source, or
+/// the two analog inputs together (their width and MS controls, kernel
+/// driver 0.2.13).
+fn source_pair_name(channel: ChannelId) -> Option<&'static str> {
+    match channel {
         ChannelId::Input(i) => match input_crosspoint_slot(i)? {
-            (_, _, true) => return None,
-            (src, _, false) => src,
+            (src, _, true) => Some(PAIR_LABELS_AN[src / 2]),
+            (src, _, false) => Some(BF_SOURCES[src]),
         },
-        ChannelId::Playback(i) => playback_crosspoint_slot(i)?.0,
-        ChannelId::Output(_) => return None,
-    };
-    Some(format!("{} Width", BF_SOURCES[src]))
+        ChannelId::Playback(i) => Some(BF_SOURCES[playback_crosspoint_slot(i)?.0]),
+        ChannelId::Output(_) => None,
+    }
+}
+
+const PAIR_LABELS_AN: [&str; 2] = ["AN1/2", "AN3/4"];
+
+/// The driver's width control for a strip, one per pair.
+fn width_control(channel: ChannelId) -> Option<String> {
+    source_pair_name(channel).map(|name| format!("{name} Width"))
+}
+
+/// The control of a channel's phase switch, its index, and the side the
+/// channel is on.
+fn phase_control(channel: ChannelId) -> Option<(String, u32, SelemChannelId)> {
+    use SelemChannelId::{FrontLeft, FrontRight};
+    match channel {
+        ChannelId::Output(i) => {
+            let side = if i % 2 == 0 { FrontLeft } else { FrontRight };
+            Some((format!("{} Output Phase", PAIR_LABELS.get(i / 2)?), 0, side))
+        }
+        _ => {
+            let (src, side) = source_slot(channel)?;
+            Some((format!("{} Phase", BF_SOURCES[src]), source_index(src), side))
+        }
+    }
+}
+
+/// The control of a source's trim, and its index.
+fn trim_control(channel: ChannelId) -> Option<(String, u32)> {
+    let (src, _) = source_slot(channel)?;
+    Some((format!("{} Trim", BF_SOURCES[src]), source_index(src)))
+}
+
+fn source_slot(channel: ChannelId) -> Option<(usize, SelemChannelId)> {
+    match channel {
+        ChannelId::Input(i) => input_crosspoint_slot(i).map(|(src, side, _)| (src, side)),
+        ChannelId::Playback(i) => playback_crosspoint_slot(i),
+        ChannelId::Output(_) => None,
+    }
+}
+
+/// The index the driver gives a source's phase and trim controls: its
+/// number for the analog inputs, 0 for the others.
+fn source_index(src: usize) -> u32 {
+    if src < 4 {
+        src as u32
+    } else {
+        0
+    }
 }
 
 fn fx_return_name(pair: usize) -> Option<String> {
@@ -1206,6 +1253,101 @@ impl BabyfacePro {
         Ok(())
     }
 
+    fn write_trim(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        self.require_proprietary("Trim")?;
+        let none = || Error::InvalidChannel(format!("{channel} has no trim control"));
+        let (name, index) = trim_control(channel).ok_or_else(none)?;
+        let db = db.clamp(-65.0, 6.0).round();
+        let selem = self.mixer.find_selem(&name, index).ok_or_else(none)?;
+        selem.put_volume(SelemChannelId::mono(), db as i64)?;
+        match channel {
+            ChannelId::Input(i) if self.inputs[i].is_mono() => self.inputs[i].trim = db,
+            ChannelId::Input(i) => {
+                self.inputs[i].trim = db;
+                self.inputs[i ^ 1].trim = db;
+            }
+            ChannelId::Playback(i) => {
+                self.playbacks[i].trim = db;
+                self.playbacks[i ^ 1].trim = db;
+            }
+            ChannelId::Output(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Reads phase, trim, MS and "no trim" of every strip that has them.
+    fn read_strip_settings(&mut self) {
+        if self.grammar != ControlGrammar::Proprietary {
+            return;
+        }
+        let mono = SelemChannelId::mono();
+        let switch = |name: &str, index, side| -> Option<bool> {
+            let v = self.mixer.find_selem(name, index)?.get_playback_switch(side).ok()?;
+            Some(v != 0)
+        };
+        let phase = |c| phase_control(c).and_then(|(name, index, side)| switch(&name, index, side));
+        let ms = |c| source_pair_name(c).and_then(|n| switch(&format!("{n} MS Processor"), 0, mono));
+        let trim = |c| -> Option<f32> {
+            let (name, index) = trim_control(c)?;
+            let v = self.mixer.find_selem(&name, index)?.get_playback_volume(mono).ok()?;
+            Some(v as f32)
+        };
+        for (i, ch) in self.inputs.iter_mut().enumerate() {
+            let c = ChannelId::Input(i);
+            ch.phase = phase(c).unwrap_or(ch.phase);
+            ch.trim = trim(c).unwrap_or(ch.trim);
+            ch.ms = ms(c).unwrap_or(ch.ms);
+        }
+        for (i, ch) in self.playbacks.iter_mut().enumerate() {
+            let c = ChannelId::Playback(i);
+            ch.phase = phase(c).unwrap_or(ch.phase);
+            ch.trim = trim(c).unwrap_or(ch.trim);
+            ch.ms = ms(c).unwrap_or(ch.ms);
+        }
+        for (i, ch) in self.outputs.iter_mut().enumerate() {
+            ch.phase = phase(ChannelId::Output(i)).unwrap_or(ch.phase);
+            if let Some(label) = PAIR_LABELS.get(i / 2) {
+                let on = switch(&format!("{label} Output No Trim"), 0, mono);
+                ch.no_trim = on.unwrap_or(ch.no_trim);
+            }
+        }
+    }
+
+    /// Writes the strip settings of a scene. Best effort: an older driver
+    /// has some of them only. The driver sends nothing for a value it
+    /// already has.
+    fn write_scene_strip_settings(&mut self, scene: &Scene) {
+        if self.grammar != ControlGrammar::Proprietary {
+            return;
+        }
+        for (i, ch) in scene.inputs.iter().enumerate().take(self.inputs.len()) {
+            let c = ChannelId::Input(i);
+            let _ = self.set_phase_of(c, ch.phase);
+            let _ = self.write_trim(c, ch.trim);
+            if i % 2 == 0 {
+                let _ = self.set_ms_of(c, ch.ms);
+                // Two inputs on their own have no width between them.
+                if ch.is_mono() && !self.input_pair_linked(i / 2) {
+                    let _ = self.set_width_of(c, 1.0);
+                }
+            }
+        }
+        for (i, ch) in scene.playbacks.iter().enumerate().take(self.playbacks.len()) {
+            let c = ChannelId::Playback(i);
+            let _ = self.set_phase_of(c, ch.phase);
+            if i % 2 == 0 {
+                let _ = self.write_trim(c, ch.trim);
+                let _ = self.set_ms_of(c, ch.ms);
+            }
+        }
+        for (i, ch) in scene.outputs.iter().enumerate().take(self.outputs.len()) {
+            let _ = self.set_phase_of(ChannelId::Output(i), ch.phase);
+            if i % 2 == 0 {
+                let _ = self.set_no_trim(i / 2, ch.no_trim);
+            }
+        }
+    }
+
     /// Writes the EQs of a scene `apply_scene` just adopted, for the channels
     /// that differ from `before`, the model's EQs until then: an EQ is 15
     /// controls, and an undo comes through here for every fader move. A
@@ -1575,33 +1717,9 @@ impl BabyfacePro {
             }
         }
 
-        // ── Phase Ø invert — AN1-4 = inputs[0..4], one distinctly-
-        // named control per mic (`babyface-pro-linux`'s own "<name>
-        // Phase" Switch, added 2026-09-06).
-        for i in 0..4.min(self.inputs.len()) {
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{} Phase", BF_SOURCES[i]), i as u32)
-            {
-                if let Ok(v) = selem.get_playback_switch(mono) {
-                    self.inputs[i].phase = v != 0;
-                }
-            }
-        }
-
-        // ── Trim (T) — AN1-4, same per-mic naming as Phase above
-        // (`babyface-pro-linux`'s own "<name> Trim Volume", added
-        // 2026-09-06).
-        for i in 0..4.min(self.inputs.len()) {
-            if let Some(selem) = self
-                .mixer
-                .find_selem(&format!("{} Trim", BF_SOURCES[i]), i as u32)
-            {
-                if let Ok(v) = selem.get_playback_volume(mono) {
-                    self.inputs[i].trim = v as f32;
-                }
-            }
-        }
+        // ── Phase, trim, MS, "no trim" ──────────────────────────────
+        // On AN1-4 only up to driver 0.2.12, on every strip since.
+        self.read_strip_settings();
 
         // ── Stereo split — playback pairs PB1-PB6, one control per
         // pair (`babyface-pro-linux`'s own "PBx Stereo Split" Switch,
@@ -1833,6 +1951,11 @@ impl BabyfacePro {
         if let Some(selem) = self.mixer.find_selem("AN1/2 Link", 0) {
             if let Ok(v) = selem.get_playback_switch(mono) {
                 self.linked = v != 0;
+            }
+        }
+        if let Some(selem) = self.mixer.find_selem("EQ for Record", 0) {
+            if let Ok(v) = selem.get_playback_switch(mono) {
+                self.settings.eq_for_record = v != 0;
             }
         }
         if let Some(selem) = self.mixer.find_selem("MS Processor", 0) {
@@ -2771,10 +2894,28 @@ impl RmeDevice for BabyfacePro {
 
     fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("MS processing")?;
-        if let Some(selem) = self.mixer.find_selem("MS Processor", 0) {
-            selem.put_switch(SelemChannelId::mono(), on as i32)?;
-        }
+        // Gone since driver 0.2.13, see `set_ms_of`.
+        let selem = self
+            .mixer
+            .find_selem("MS Processor", 0)
+            .ok_or_else(|| Error::InvalidChannel("The driver has no global MS switch".into()))?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
         self.settings.ms_proc = on;
+        Ok(())
+    }
+
+    fn has_ms_proc(&self) -> bool {
+        self.mixer.find_selem("MS Processor", 0).is_some()
+    }
+
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        self.require_proprietary("EQ for Record")?;
+        let selem = self
+            .mixer
+            .find_selem("EQ for Record", 0)
+            .ok_or_else(|| Error::InvalidChannel("The driver has no EQ for Record".into()))?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
+        self.settings.eq_for_record = on;
         Ok(())
     }
 
@@ -2797,25 +2938,77 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
-    /// Phase Ø invert, AN1-4 only — `babyface-pro-linux`'s own
-    /// per-mic `"<name> Phase" Switch` controls (added 2026-09-06,
-    /// named directly from its own `bf_sources[]`, matching
-    /// `BF_SOURCES` here). Errors rather than silently no-opping if
-    /// missing (e.g. an older module without this control), since this
-    /// is a real toggle a user would notice not taking effect.
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.set_phase_of(ChannelId::Input(idx), invert)
+    }
+
+    fn has_strip_settings(&self) -> bool {
+        self.grammar == ControlGrammar::Proprietary
+            && self.mixer.find_selem("PB1 Phase", 0).is_some()
+    }
+
+    /// Errors rather than doing nothing when the control is missing (an
+    /// older driver): a user would notice a switch without an effect.
+    fn set_phase_of(&mut self, channel: ChannelId, invert: bool) -> Result<(), Error> {
         self.require_proprietary("Phase invert")?;
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!(
-                "Input {idx} has no phase switch"
-            )));
+        let none = || Error::InvalidChannel(format!("{channel} has no phase switch"));
+        let (name, index, side) = phase_control(channel).ok_or_else(none)?;
+        let selem = self.mixer.find_selem(&name, index).ok_or_else(none)?;
+        selem.put_switch(side, invert as i32)?;
+        match channel {
+            ChannelId::Input(i) => self.inputs[i].phase = invert,
+            ChannelId::Playback(i) => self.playbacks[i].phase = invert,
+            ChannelId::Output(i) => self.outputs[i].phase = invert,
         }
+        Ok(())
+    }
+
+    fn set_trim_of(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        self.write_trim(channel, db)?;
+        // Two linked analog inputs are one strip.
+        if let ChannelId::Input(i) = channel {
+            if self.inputs[i].is_mono() && self.input_pair_linked(i / 2) {
+                self.write_trim(ChannelId::Input(i ^ 1), db)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_ms_of(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        self.require_proprietary("MS processing")?;
+        let none = || Error::InvalidChannel(format!("{channel} has no MS processing"));
+        let name = source_pair_name(channel).ok_or_else(none)?;
         let selem = self
             .mixer
-            .find_selem(&format!("{} Phase", BF_SOURCES[idx]), idx as u32)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no phase switch")))?;
-        selem.put_switch(SelemChannelId::mono(), invert as i32)?;
-        self.inputs[idx].phase = invert;
+            .find_selem(&format!("{name} MS Processor"), 0)
+            .ok_or_else(none)?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
+        match channel {
+            ChannelId::Input(i) => {
+                self.inputs[i].ms = on;
+                self.inputs[i ^ 1].ms = on;
+            }
+            ChannelId::Playback(i) => {
+                self.playbacks[i].ms = on;
+                self.playbacks[i ^ 1].ms = on;
+            }
+            ChannelId::Output(_) => {}
+        }
+        Ok(())
+    }
+
+    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), Error> {
+        self.require_proprietary("No trim")?;
+        let none = || Error::InvalidChannel(format!("Output pair {pair} has no \"no trim\""));
+        let label = PAIR_LABELS.get(pair).ok_or_else(none)?;
+        let selem = self
+            .mixer
+            .find_selem(&format!("{label} Output No Trim"), 0)
+            .ok_or_else(none)?;
+        selem.put_switch(SelemChannelId::mono(), on as i32)?;
+        for out in self.outputs.iter_mut().skip(pair * 2).take(2) {
+            out.no_trim = on;
+        }
         Ok(())
     }
 
@@ -2849,32 +3042,8 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
-    /// The trait default is a silent `Ok(())` no-op (see its own doc
-    /// comment) — real now, targeting `babyface-pro-linux`'s own
-    /// "<name> Trim Volume" controls (added 2026-09-06, the last of
-    /// the driver's 5 upstream follow-ups). Restricted to AN1-4
-    /// (`idx < 4`) even though the GUI's own `has_trim` gate is
-    /// unconditional for every hardware input — PROTOCOL.md's Trim
-    /// captures (`cap_trim2/3/4.pcap`) only ever verified the 4 analog
-    /// inputs; the USB backend's own `set_trim` doesn't have this
-    /// guard and would silently write into an unrelated channel's
-    /// crosspoint if called on e.g. AS1/2 (flagged, not fixed here —
-    /// out of scope for this backend's own wiring).
     fn set_trim(&mut self, idx: usize, db: f32) -> Result<(), Error> {
-        self.require_proprietary("Trim")?;
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!(
-                "Input {idx} has no trim control"
-            )));
-        }
-        let db = db.clamp(-65.0, 6.0).round();
-        let selem = self
-            .mixer
-            .find_selem(&format!("{} Trim", BF_SOURCES[idx]), idx as u32)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no trim control")))?;
-        selem.put_volume(SelemChannelId::mono(), db as i64)?;
-        self.inputs[idx].trim = db;
-        Ok(())
+        self.write_trim(ChannelId::Input(idx), db)
     }
 
     /// CUE on output pair `idx`: Main plays that pair's submix, through the
@@ -3106,6 +3275,12 @@ impl RmeDevice for BabyfacePro {
     }
 
     fn width_of(&self, channel: ChannelId) -> Option<f32> {
+        // Two mono inputs have a width only as a linked pair.
+        if matches!(channel, ChannelId::Input(i)
+            if self.inputs.get(i)?.is_mono() && !self.input_pair_linked(i / 2))
+        {
+            return None;
+        }
         let selem = self.mixer.find_selem(&width_control(channel)?, 0)?;
         let raw = selem.get_playback_volume(SelemChannelId::mono()).ok()?;
         Some(raw as f32 / 100.0)
@@ -3211,10 +3386,14 @@ impl RmeDevice for BabyfacePro {
             }
         }
         let eq_before: Vec<_> = self.eq_candidates().map(|c| (c, self.eq(c))).collect();
+        // A setting of the card, not of the mix: scenes saved before this
+        // backend could write it all say "on".
+        let eq_for_record = self.settings.eq_for_record;
         self.inputs = scene.inputs.clone();
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
+        self.settings.eq_for_record = eq_for_record;
         // Re-issue the actual ALSA writes for mute/solo/global toggles —
         // previously this only ever updated the in-memory model above
         // (`self.inputs`/etc.), so loading a scene looked right in the
@@ -3247,7 +3426,10 @@ impl RmeDevice for BabyfacePro {
         // which kernel driver mode is loaded. A missing optional control
         // shouldn't abort the rest of the scene load.
         let _ = self.sync_fx_send_links();
-        let _ = self.set_ms_proc(self.settings.ms_proc);
+        if self.has_ms_proc() {
+            let _ = self.set_ms_proc(self.settings.ms_proc);
+        }
+        self.write_scene_strip_settings(&scene);
         let _ = self.set_an12(self.settings.an12);
         if self.settings.width != 0.0 {
             let _ = self.set_width(self.settings.width);
@@ -3596,10 +3778,29 @@ mod tests {
         assert!(!dim_presses_toggle(top, 1));
     }
 
+    /// The names and indexes of the driver's `babyface_create_trim`.
     #[test]
-    fn only_the_stereo_sources_have_a_width_control() {
+    fn the_strip_settings_find_the_drivers_controls() {
+        use SelemChannelId::{FrontLeft as L, FrontRight as R};
+        let phase = |c| phase_control(c).map(|(n, i, s)| (n, i, s as i32));
+        let is = |n: &str, i, s: SelemChannelId| Some((n.to_string(), i, s as i32));
+        assert_eq!(phase(ChannelId::Input(2)), is("AN3 Phase", 2, L));
+        assert_eq!(phase(ChannelId::Input(5)), is("AS1/2 Phase", 0, R));
+        assert_eq!(phase(ChannelId::Playback(7)), is("PB4 Phase", 0, R));
+        assert_eq!(phase(ChannelId::Output(10)), is("ADAT7/8 Output Phase", 0, L));
+        assert_eq!(phase(ChannelId::Output(12)), None);
+        assert_eq!(trim_control(ChannelId::Input(3)), Some(("AN4 Trim".into(), 3)));
+        assert_eq!(trim_control(ChannelId::Playback(1)), Some(("PB1 Trim".into(), 0)));
+        assert_eq!(trim_control(ChannelId::Output(0)), None);
+        assert_eq!(source_pair_name(ChannelId::Input(3)), Some("AN3/4"));
+        assert_eq!(source_pair_name(ChannelId::Playback(11)), Some("PB6"));
+    }
+
+    #[test]
+    fn every_source_pair_has_a_width_control() {
         let name = |c| width_control(c);
-        assert!((0..4).all(|i| name(ChannelId::Input(i)).is_none()));
+        assert_eq!(name(ChannelId::Input(1)).as_deref(), Some("AN1/2 Width"));
+        assert_eq!(name(ChannelId::Input(2)).as_deref(), Some("AN3/4 Width"));
         // Both channels of a pair share it.
         assert_eq!(name(ChannelId::Input(4)).as_deref(), Some("AS1/2 Width"));
         assert_eq!(name(ChannelId::Input(5)), name(ChannelId::Input(4)));
@@ -3976,6 +4177,63 @@ mod tests {
         let dev3 = BabyfacePro::open().expect("real device attached");
         assert!(!dev3.inputs()[idx].phase);
         drop(dev3);
+    }
+
+    #[test]
+    #[ignore = "requires the real Babyface Pro FS attached; run manually with --ignored"]
+    fn live_hardware_strip_settings_on_every_bus() {
+        // Driver 0.2.13. A second handle reads the card back.
+        let mut dev = BabyfacePro::open().expect("real device attached");
+        assert!(dev.has_strip_settings() && !dev.has_ms_proc());
+        let baseline = dev.capture_scene();
+        let links = dev.settings.input_pair_link.clone();
+        dev.set_input_pair_linked(1, true).unwrap();
+        let sources: Vec<_> = (0..12)
+            .map(ChannelId::Input)
+            .chain((0..12).map(ChannelId::Playback))
+            .collect();
+        let outputs = (0..12).map(ChannelId::Output);
+        for c in sources.iter().copied().chain(outputs) {
+            let was = dev.phase_of(c).unwrap();
+            dev.set_phase_of(c, !was).unwrap();
+            assert_eq!(BabyfacePro::open().unwrap().phase_of(c), Some(!was), "{c} phase");
+            dev.set_phase_of(c, was).unwrap();
+        }
+        for &c in &sources {
+            dev.set_trim_of(c, -7.0).unwrap();
+            assert_eq!(BabyfacePro::open().unwrap().trim_of(c), Some(-7.0), "{c} trim");
+        }
+        let paired = [ChannelId::Input(3), ChannelId::Input(5), ChannelId::Playback(9)];
+        for c in paired {
+            dev.set_ms_of(c, true).unwrap();
+            assert_eq!(BabyfacePro::open().unwrap().ms_of(c), Some(true), "{c} MS");
+            dev.set_width_of(c, 0.5).unwrap();
+            assert_eq!(dev.width_of(c), Some(0.5), "{c} width");
+        }
+        for pair in 0..6 {
+            dev.set_no_trim(pair, true).unwrap();
+            assert_eq!(BabyfacePro::open().unwrap().no_trim(pair), Some(true));
+        }
+        // Splitting the analog pair ends its MS and its width.
+        dev.set_input_pair_linked(1, false).unwrap();
+        assert_eq!(dev.ms_of(ChannelId::Input(2)), Some(false));
+        dev.set_input_pair_linked(1, true).unwrap();
+        assert_eq!(dev.width_of(ChannelId::Input(2)), Some(1.0));
+
+        for c in [ChannelId::Input(5), ChannelId::Playback(9)] {
+            dev.set_width_of(c, 1.0).unwrap();
+        }
+        dev.settings.input_pair_link = links;
+        dev.apply_scene(&baseline).expect("restore baseline");
+        let read = BabyfacePro::open().unwrap();
+        for &c in &sources {
+            assert_eq!(read.trim_of(c), dev.trim_of(c), "{c} trim restored");
+            assert_eq!(read.ms_of(c), dev.ms_of(c), "{c} MS restored");
+        }
+        let on = dev.settings.eq_for_record;
+        dev.set_eq_for_record(!on).unwrap();
+        assert_eq!(BabyfacePro::open().unwrap().settings.eq_for_record, !on);
+        dev.set_eq_for_record(on).unwrap();
     }
 
     #[test]

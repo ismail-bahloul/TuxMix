@@ -467,8 +467,9 @@ pub struct TakeoverState {
     pub main: usize,
     pub saved: SubmixSends,
     pub fx_return: Option<f32>,
-    /// Talkback with Phones assigned: the Phones pair and its own submix.
-    pub phones: Option<(usize, SubmixSends)>,
+    /// The pairs talkback goes to, the Phones and the destinations: their
+    /// own submix, and the FX return where it is cut.
+    pub dests: Vec<(usize, SubmixSends, Option<f32>)>,
 }
 
 /// Starts takeover `kind` on the Main (`None` ends the one in place).
@@ -481,8 +482,11 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
         if let Some(db) = t.fx_return {
             state.device.set_fx_return(t.main, db)?;
         }
-        if let Some((pair, saved)) = t.phones {
+        for (pair, saved, fx_return) in t.dests {
             write_submix(state, pair, &saved)?;
+            if let Some(db) = fx_return {
+                state.device.set_fx_return(pair, db)?;
+            }
         }
     }
     let Some(kind) = kind else {
@@ -543,14 +547,20 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
     } else {
         None
     };
-    // Talkback with Phones assigned also talks into the Phones: their
-    // mix drops by the same cut and the talkback input comes in at 0 dB,
-    // a mono one in the centre (TotalMix FX 2.10, usbmon 2026-12-05).
-    let phones = match (kind, state.phones, state.talkback_input) {
-        (Takeover::Talkback, Some(pair), Some(input)) if pair != main => {
-            if state.soft_cue.is_some() {
-                set_soft_cue(state, 0, false)?;
-            }
+    // Talkback also talks into the Phones and into every output whose
+    // "talkback" is on: their mix drops by the same cut and the talkback
+    // input comes in at 0 dB, a mono one in the centre (TotalMix FX 2.10,
+    // usbmon 2026-12-05). A destination's FX return is cut too (usbmon
+    // 2026-12-23).
+    let mut dests = Vec::new();
+    if let (Takeover::Talkback, Some(input)) = (kind, state.talkback_input) {
+        let mut pairs = state.talkback_dests.clone();
+        pairs.extend(state.phones.filter(|p| !state.talkback_dests.contains(p)));
+        pairs.retain(|&p| p != main);
+        if !pairs.is_empty() && state.soft_cue.is_some() {
+            set_soft_cue(state, 0, false)?;
+        }
+        for pair in pairs {
             let own = submix_of(state, pair);
             let cut = 10f32.powf(state.talkback_dim_db / 20.0);
             let mono = state
@@ -566,16 +576,22 @@ fn set_takeover(state: &mut TuxMix, kind: Option<Takeover>) -> Result<(), tuxmix
                 })
                 .collect();
             write_submix(state, pair, &sends)?;
-            Some((pair, own))
+            let mut fx_return = None;
+            if state.talkback_dests.contains(&pair) && state.device.has_fx_levels() {
+                fx_return = Some(state.device.fx_return(pair));
+                state
+                    .device
+                    .set_fx_return(pair, tuxmix_core::device::FX_LEVEL_OFF_DB)?;
+            }
+            dests.push((pair, own, fx_return));
         }
-        _ => None,
-    };
+    }
     state.takeover = Some(TakeoverState {
         kind,
         main,
         saved,
         fx_return,
-        phones,
+        dests,
     });
     Ok(())
 }
@@ -1023,6 +1039,24 @@ impl RmeDevice for DeviceHandle {
     }
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_phase(idx, invert))
+    }
+    fn has_strip_settings(&self) -> bool {
+        delegate!(self, has_strip_settings())
+    }
+    fn set_phase_of(&mut self, ch: ChannelId, invert: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_phase_of(ch, invert))
+    }
+    fn set_trim_of(&mut self, ch: ChannelId, db: f32) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_trim_of(ch, db))
+    }
+    fn set_ms_of(&mut self, ch: ChannelId, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_ms_of(ch, on))
+    }
+    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_no_trim(pair, on))
+    }
+    fn has_ms_proc(&self) -> bool {
+        delegate!(self, has_ms_proc())
     }
     fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
         delegate!(self, sync_fx_send_links())
@@ -1549,11 +1583,15 @@ pub enum Message {
     Gain(usize, u32),
     /// `true` = +4dBu, `false` = -10dBV.
     Sensitivity(usize, bool),
-    /// Trim in dB (-65..+6, see `RmeDevice::set_trim`) — `usize` is the
-    /// input index, same scale as every other Hardware Input, unlike
-    /// `Gain` which is raw per-model hardware units.
-    TrimChanged(usize, f32),
-    TrimReset(usize),
+    /// Trim in dB (-65..+6, see `RmeDevice::set_trim_of`), on any source.
+    TrimChanged(ChannelId, f32),
+    TrimReset(ChannelId),
+    /// "no trim" of an output pair, see `RmeDevice::set_no_trim`.
+    NoTrimChanged(usize, bool),
+    /// MS processing of a source pair, see `RmeDevice::set_ms_of`.
+    MsChanged(ChannelId, bool),
+    /// Output pair `.0` is a talkback destination, see `set_takeover`.
+    TalkbackDestChanged(usize, bool),
 
     /// One setting of an input's or output's EQ, see `RmeDevice::set_eq`.
     /// The `EqBand*` ones below carry the band (0-2) as second field.
@@ -1602,7 +1640,7 @@ pub enum Message {
     /// output (see `RmeDevice::set_cue`'s own doc comment), so this
     /// always carries the *target* state, not a relative toggle.
     CueChanged(ChannelId, bool),
-    /// Phase Ø invert — Hardware Input strips, the 4 analog inputs only.
+    /// Phase Ø invert of one channel, see `RmeDevice::set_phase_of`.
     PhaseChanged(ChannelId, bool),
 
     VolumeChanged(ChannelId, usize, f32),
@@ -2040,6 +2078,9 @@ pub struct TuxMix {
     /// TotalMix's Mixer Settings > Talkback > Input: the input channel the
     /// talkback mic is on. Talkback does nothing without one.
     pub talkback_input: Option<usize>,
+    /// The output pairs talkback also goes to, besides the Phones (their
+    /// strips' "talkback" button). Saved in the prefs.
+    pub talkback_dests: Vec<usize>,
     /// The scale, as TotalMix FX's "Set Scale to": between
     /// `theme::SCALE_MIN` and `theme::SCALE_MAX` on the
     /// `theme::SCALE_FINE_STEP` grid, picked in Settings (quick picks
@@ -2346,7 +2387,7 @@ pub enum UndoGesture {
     Volume(ChannelId, usize),
     Pan(ChannelId, usize),
     Gain(usize),
-    Trim(usize),
+    Trim(ChannelId),
     EqBand(ChannelId, usize),
     LowCut(ChannelId),
     Pitch,
@@ -2637,6 +2678,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         ext_gain_db: -3.0,
         talkback_dim_db: -20.0,
         talkback_input: None,
+        talkback_dests: Vec::new(),
         ui_scale: theme::SCALE_DEFAULT,
         strips_fit: true,
         strips_fit_chosen: false,
@@ -2820,6 +2862,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         ext_gain_db: Some(state.ext_gain_db),
         talkback_dim_db: Some(state.talkback_dim_db),
         talkback_input: state.talkback_input,
+        talkback_dests: state.talkback_dests.clone(),
         main_b: state.main_b,
         speaker_b: state.speaker_b,
         phones: state.phones,
@@ -2907,6 +2950,8 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.talkback_input = prefs
         .talkback_input
         .filter(|&i| i < state.device.inputs().len());
+    state.talkback_dests = prefs.talkback_dests;
+    state.talkback_dests.retain(|&p| p < state.device.output_pair_count());
     // B as it was left on the unit (muted, or playing with Speaker B).
     let pairs = state.device.output_pair_count();
     state.main_b = prefs
@@ -3135,6 +3180,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
+            | Message::TalkbackDestChanged(..)
             | Message::SetMainB(_)
             | Message::SetPhones(_)
             | Message::SetCueToPhones(_)
@@ -3729,18 +3775,20 @@ fn osc_channel(state: &mut TuxMix, cid: ChannelId) {
             }
             notify_osc(state, OscOutbound::Phantom(i, ch.phantom));
             notify_osc(state, OscOutbound::Pad(i, ch.pad));
-            notify_osc(state, OscOutbound::InputPhase(i, ch.phase));
+            notify_osc(state, OscOutbound::Phase(cid, ch.phase));
         }
         ChannelId::Playback(i) => {
             let ch = state.device.playbacks()[i].clone();
             notify_osc(state, OscOutbound::Mute(cid, ch.mute));
             notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            notify_osc(state, OscOutbound::Phase(cid, ch.phase));
         }
         ChannelId::Output(i) => {
             let ch = state.device.outputs()[i].clone();
             notify_osc(state, OscOutbound::OutputVolume(i, ch.volume));
             notify_osc(state, OscOutbound::Mute(cid, ch.mute));
             notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+            notify_osc(state, OscOutbound::Phase(cid, ch.phase));
             if i % 2 == 0 {
                 notify_osc(state, OscOutbound::Loopback(i / 2, ch.loopback));
             }
@@ -4190,6 +4238,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetExtInput(_)
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
+            | Message::TalkbackDestChanged(..)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
@@ -4257,6 +4306,9 @@ fn needs_protocol_features(message: &Message) -> bool {
     matches!(
         message,
         Message::TrimChanged(..)
+            | Message::NoTrimChanged(..)
+            | Message::MsChanged(..)
+            | Message::TalkbackDestChanged(..)
             | Message::PasteFx(_)
             | Message::TrimReset(_)
             | Message::PhaseChanged(..)
@@ -4890,14 +4942,36 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             }
         }
-        Message::TrimChanged(idx, db) => {
-            if let Err(e) = state.device.set_trim(idx, db) {
+        Message::TrimChanged(cid, db) => {
+            if let Err(e) = state.device.set_trim_of(cid, db) {
                 fail(state, "set_trim", &e);
             }
         }
-        Message::TrimReset(idx) => {
-            if let Err(e) = state.device.set_trim(idx, 0.0) {
+        Message::TrimReset(cid) => {
+            if let Err(e) = state.device.set_trim_of(cid, 0.0) {
                 fail(state, "set_trim", &e);
+            }
+        }
+        Message::NoTrimChanged(pair, on) => {
+            if let Err(e) = state.device.set_no_trim(pair, on) {
+                fail(state, "set_no_trim", &e);
+            }
+        }
+        Message::MsChanged(cid, on) => {
+            if let Err(e) = state.device.set_ms_of(cid, on) {
+                fail(state, "set_ms", &e);
+            }
+        }
+        Message::TalkbackDestChanged(pair, on) => {
+            state.talkback_dests.retain(|&p| p != pair);
+            if on && pair < state.device.output_pair_count() {
+                state.talkback_dests.push(pair);
+                state.talkback_dests.sort_unstable();
+            }
+            if takeover_on(state, Takeover::Talkback) {
+                if let Err(e) = set_takeover(state, Some(Takeover::Talkback)) {
+                    fail(state, "talkback", &e);
+                }
             }
         }
         Message::Eq(cid, param) => set_eq(state, cid, &[param]),
@@ -5074,12 +5148,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::PhaseChanged(cid, invert) => {
-            if let ChannelId::Input(idx) = cid {
-                if let Err(e) = state.device.set_phase(idx, invert) {
-                    fail(state, "set_phase", &e);
-                } else {
-                    notify_osc(state, OscOutbound::InputPhase(idx, invert));
-                }
+            if let Err(e) = state.device.set_phase_of(cid, invert) {
+                fail(state, "set_phase", &e);
+            } else {
+                notify_osc(state, OscOutbound::Phase(cid, invert));
             }
         }
         Message::VolumeChanged(cid, out, v) => {
@@ -5295,11 +5367,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                     notify_osc(state, OscOutbound::Pad(idx, on));
                 }
             }
-            OscCommand::InputPhase(idx, on) => {
-                if let Err(e) = state.device.set_phase(idx, on) {
+            OscCommand::Phase(cid, on) => {
+                if let Err(e) = state.device.set_phase_of(cid, on) {
                     fail(state, "set_phase", &e);
                 } else {
-                    notify_osc(state, OscOutbound::InputPhase(idx, on));
+                    notify_osc(state, OscOutbound::Phase(cid, on));
                 }
             }
             OscCommand::Loopback(pair, on) => {
@@ -7045,8 +7117,13 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
 
         // The global flags as a two-column grid of equal toggles, the same
         // family as the sidebar's group cells.
-        let flags: [(&'static str, bool, fn(bool) -> Message); 5] = [
-            ("MS Proc", settings.ms_proc, Message::MsProcChanged),
+        // The global MS switch is gone from the driver since 0.2.13: every
+        // strip has its own.
+        let ms_proc = state
+            .device
+            .has_ms_proc()
+            .then_some(("MS Proc", settings.ms_proc, Message::MsProcChanged as fn(bool) -> Message));
+        let flags: [(&'static str, bool, fn(bool) -> Message); 4] = [
             ("AN 1>2", settings.an12, Message::An12Changed),
             ("Input Link", settings.input_link, Message::InputLinkChanged),
             (
@@ -7063,7 +7140,7 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         // Settings that stay on, so slide switches, as in the Settings
         // window, rather than buttons that read like actions.
         let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_MD * scale);
-        for &(label, active, on_toggle) in &flags {
+        for (label, active, on_toggle) in ms_proc.into_iter().chain(flags) {
             grid = grid.push(
                 row![
                     text(label)
@@ -8508,8 +8585,7 @@ fn strip_params<'a>(
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
                 has_eq: ch.eq.is_some(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
-                // Both Babyface backends only implement Trim on AN1–4.
-                has_trim: i < 4 && state.device.protocol_features(),
+                has_trim: state.device.trim_of(cid).is_some(),
                 trim: ch.trim,
                 stereo_linked: state.device.input_pair_linked(i / 2),
                 mute: ch.mute,
@@ -8531,6 +8607,8 @@ fn strip_params<'a>(
                     .unwrap_or_else(|| fader::MeterFrame::still(0.0)),
                 meter_available: playback_meter_available(state, i),
                 clip: state.playback_meters.get(i).is_some_and(|m| m.clipped),
+                has_trim: state.device.trim_of(cid).is_some(),
+                trim: ch.trim,
                 stereo_linked: state.device.playback_linked(i / 2),
                 mute: ch.mute,
                 solo: ch.solo,
@@ -8793,16 +8871,10 @@ fn flyout_card<'a>(
         .into()
 }
 
-/// The phase switch addresses a physical input, even on a linked strip.
+/// The phase switch addresses one physical channel, even on a linked strip.
 fn settings_phase(state: &TuxMix, cid: ChannelId) -> Option<Message> {
-    let ChannelId::Input(i) = cid else {
-        return None;
-    };
-    let input = state.device.inputs().get(i)?;
-    (state.device.protocol_features()
-        && state.device.profile().input_has_phase(i)
-        && input.eq.is_some())
-    .then_some(Message::PhaseChanged(cid, !input.phase))
+    let on = state.device.phase_of(cid)?;
+    Some(Message::PhaseChanged(cid, !on))
 }
 
 fn settings_popover(
@@ -9043,7 +9115,8 @@ fn settings_popover(
     let phases: Element<'_, Message> = if p.stereo_linked {
         let (left, right) = match cid {
             ChannelId::Input(i) => (ChannelId::Input(i & !1), ChannelId::Input(i | 1)),
-            _ => (cid, cid),
+            ChannelId::Playback(i) => (ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)),
+            ChannelId::Output(i) => (ChannelId::Output(i & !1), ChannelId::Output(i | 1)),
         };
         row![phase("Ø L", left), phase("Ø R", right)]
             .spacing(scale)
@@ -9052,14 +9125,29 @@ fn settings_popover(
         phase("phase", cid)
     };
     let mut bottom = column![].spacing(6.0 * scale);
-    if output {
+    if let ChannelId::Output(o) = cid {
+        let pair = output_pair_of(state, o);
+        let no_trim = state.device.no_trim(pair);
+        // The Main is what talkback takes over, never a destination.
+        let talkback = (p.protocol_features && main_pair(state).is_some_and(|m| m != pair))
+            .then(|| state.talkback_dests.contains(&pair));
         bottom = bottom
             .push(phases)
             .push(spacer(6.0))
-            .push(switch("no trim", false, None, "Exclude from trim"))
+            .push(switch(
+                "no trim",
+                no_trim == Some(true),
+                no_trim.map(|on| Message::NoTrimChanged(pair, !on)),
+                "The sources' trims do not act on this output",
+            ))
             .push(spacer(6.0))
             .push(iced::widget::rule::horizontal(1))
-            .push(switch("talkback", false, None, "Talkback destination"))
+            .push(switch(
+                "talkback",
+                talkback == Some(true),
+                talkback.map(|on| Message::TalkbackDestChanged(pair, !on)),
+                "Talkback destination",
+            ))
             .push(switch(
                 "loopback",
                 p.loopback,
@@ -9068,9 +9156,14 @@ fn settings_popover(
                 "Loopback",
             ));
     } else {
-        // The global MS command targets AN2. It cannot address this strip.
-        if p.stereo_linked {
-            bottom = bottom.push(switch("MS proc.", false, None, "Mid/side processing"));
+        let ms = state.device.ms_of(cid);
+        if p.stereo_linked || ms == Some(true) {
+            bottom = bottom.push(switch(
+                "MS proc.",
+                ms == Some(true),
+                ms.map(|on| Message::MsChanged(cid, !on)),
+                "Mid/side processing",
+            ));
         } else {
             bottom = bottom.push(spacer(20.0));
         }
@@ -9088,13 +9181,11 @@ fn settings_popover(
         .into()
 }
 
-/// Trim addresses the hardware input, never a playback channel.
 fn trim_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element<'_, Message> {
-    let ChannelId::Input(idx) = cid else {
+    let Some(trim) = state.device.trim_of(cid) else {
         return container(iced::widget::Space::new()).into();
     };
     let modifiers = state.modifiers;
-    let trim = state.device.inputs()[idx].trim;
 
     let col = column![
         text("trim")
@@ -9110,8 +9201,8 @@ fn trim_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Eleme
             log_scale: false,
             modifiers,
             scale,
-            on_change: Box::new(move |v| Message::TrimChanged(idx, v)),
-            on_reset: Box::new(move || Message::TrimReset(idx)),
+            on_change: Box::new(move |v| Message::TrimChanged(cid, v)),
+            on_reset: Box::new(move || Message::TrimReset(cid)),
         }))
         .width(Length::Fill)
         .center_x(Length::Fill),
@@ -9732,12 +9823,12 @@ fn pushed_panel_width(state: &TuxMix, cid: ChannelId, scale: f32) -> f32 {
     let open = |kind| state.flyout_open.contains(&(cid, kind));
     if open(strip::FlyoutKind::Settings) {
         SETTINGS_PANEL_W * scale
+    } else if open(strip::FlyoutKind::Trim) {
+        strip::FLYOUT_W
     } else if !matches!(cid, ChannelId::Input(_)) {
         0.0
     } else if open(strip::FlyoutKind::Eq) {
         strip::EQ_FLYOUT_W * scale
-    } else if open(strip::FlyoutKind::Trim) {
-        strip::FLYOUT_W
     } else {
         0.0
     }
@@ -9983,6 +10074,13 @@ fn mixer_body<'a>(state: &'a TuxMix, size: iced::Size) -> Element<'a, Message> {
                 pb_strips = pb_strips.push(strip_with_panel(
                     strip_widget,
                     settings_popover(state, cid, panel_w, scale),
+                ));
+                item_width += panel_w;
+            } else if state.flyout_open.contains(&(cid, strip::FlyoutKind::Trim)) {
+                let panel_w = strip::FLYOUT_W;
+                pb_strips = pb_strips.push(strip_with_panel(
+                    strip_widget,
+                    trim_popover(state, cid, panel_w, scale),
                 ));
                 item_width += panel_w;
             } else {
@@ -12031,7 +12129,7 @@ mod tests {
 
         // The mock drives the full set by default, so the message the TRIM
         // control sends really does reach the device.
-        let _ = update(&mut state, Message::TrimChanged(0, 6.0));
+        let _ = update(&mut state, Message::TrimChanged(ChannelId::Input(0), 6.0));
         assert_eq!(state.device.inputs()[0].trim, 6.0);
 
         // On the class-compliant personality those setters can only fail,
@@ -12039,7 +12137,7 @@ mod tests {
         // key binding or an OSC message would still send.
         let pushed = state.undo_stack.len();
         state.device.set_protocol_features(false);
-        let _ = update(&mut state, Message::TrimChanged(0, -3.0));
+        let _ = update(&mut state, Message::TrimChanged(ChannelId::Input(0), -3.0));
         assert_eq!(state.device.inputs()[0].trim, 6.0, "trim must not move");
         let _ = update(&mut state, Message::Eq(ChannelId::Input(0), EqParam::Enabled(true)));
         assert!(
@@ -12725,7 +12823,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_phase_is_independent_on_linked_inputs_and_absent_on_other_buses() {
+    fn settings_phase_is_independent_on_linked_strips_of_every_bus() {
         let mut state = new(true, None, None);
         let left = ChannelId::Input(2);
         let right = ChannelId::Input(3);
@@ -12737,9 +12835,90 @@ mod tests {
         assert_eq!(state.device.inputs()[2].phase, before);
         assert_eq!(state.device.inputs()[3].phase, !old_right);
         assert!(super::settings_phase(&state, left).is_some());
-        for cid in [ChannelId::Input(4), ChannelId::Playback(0), ChannelId::Output(0)] {
-            assert!(super::settings_phase(&state, cid).is_none());
+        for (cid, other) in [
+            (ChannelId::Input(5), ChannelId::Input(4)),
+            (ChannelId::Playback(1), ChannelId::Playback(0)),
+            (ChannelId::Output(3), ChannelId::Output(2)),
+        ] {
+            let action = super::settings_phase(&state, cid).unwrap();
+            let _ = update(&mut state, action);
+            assert_eq!(state.device.phase_of(cid), Some(true));
+            assert_eq!(state.device.phase_of(other), Some(false));
+            let _ = update(&mut state, Message::Undo);
+            assert_eq!(state.device.phase_of(cid), Some(false));
         }
+    }
+
+    /// MS and trim act on the pair, "no trim" on the output, a snapshot
+    /// holds all three, and a split pair is no longer mid and side.
+    #[test]
+    fn ms_trim_and_no_trim_work_on_every_source() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::StereoLinkChanged(ChannelId::Input(0), true));
+        for (cid, other) in [
+            (ChannelId::Input(0), ChannelId::Input(1)),
+            (ChannelId::Input(4), ChannelId::Input(5)),
+            (ChannelId::Playback(6), ChannelId::Playback(7)),
+        ] {
+            let _ = update(&mut state, Message::MsChanged(cid, true));
+            assert_eq!(state.device.ms_of(other), Some(true));
+            let _ = update(&mut state, Message::TrimChanged(cid, -6.0));
+            assert_eq!(state.device.trim_of(other), Some(-6.0));
+        }
+        let _ = update(&mut state, Message::NoTrimChanged(2, true));
+        assert_eq!(state.device.no_trim(2), Some(true));
+        assert_eq!(state.device.no_trim(1), Some(false));
+        assert_eq!(state.device.ms_of(ChannelId::Output(0)), None);
+
+        let json = state.device.capture_scene().to_json().unwrap();
+        let mut fresh = new(true, None, None);
+        let scene = tuxmix_core::Scene::from_json(&json).unwrap();
+        fresh.device.apply_scene(&scene).unwrap();
+        assert_eq!(fresh.device.trim_of(ChannelId::Playback(7)), Some(-6.0));
+        assert_eq!(fresh.device.ms_of(ChannelId::Input(0)), Some(true));
+        assert_eq!(fresh.device.no_trim(2), Some(true));
+
+        for cid in [ChannelId::Input(0), ChannelId::Playback(6)] {
+            let _ = update(&mut state, Message::StereoLinkChanged(cid, false));
+            assert_eq!(state.device.ms_of(cid), Some(false));
+        }
+        // Split, an analog input has its own trim.
+        let _ = update(&mut state, Message::TrimChanged(ChannelId::Input(0), 3.0));
+        assert_eq!(state.device.trim_of(ChannelId::Input(1)), Some(-6.0));
+    }
+
+    /// An output whose "talkback" is on gets the talkback input like the
+    /// Phones, without its FX return, and gets both back after.
+    #[test]
+    fn talkback_goes_into_its_destinations() {
+        let mut state = new(true, None, None);
+        let main = super::main_pair(&state).unwrap();
+        let dest = 4;
+        state.device.set_volume(ChannelId::Playback(2), dest, 1.0).unwrap();
+        state.device.set_fx_return(dest, -10.0).unwrap();
+        let before = super::submix_of(&state, dest);
+        let _ = update(&mut state, Message::SetTalkbackInput(Some(1)));
+        let _ = update(&mut state, Message::TalkbackToggle);
+        assert_eq!(super::submix_of(&state, dest), before);
+        // Added while talking: it applies at once.
+        let _ = update(&mut state, Message::TalkbackDestChanged(dest, true));
+        let level = |st: &TuxMix, ch| {
+            let sends = super::submix_of(st, dest);
+            sends.into_iter().find(|s| s.0 == ch).unwrap().1
+        };
+        assert!((level(&state, ChannelId::Input(1)) - 1.0).abs() < 1e-6);
+        assert!((level(&state, ChannelId::Playback(2)) - 0.1).abs() < 1e-6);
+        let off = tuxmix_core::device::FX_LEVEL_OFF_DB;
+        assert_eq!(state.device.fx_return(dest), off);
+        let _ = update(&mut state, Message::TalkbackToggle);
+        assert_eq!(super::submix_of(&state, dest), before);
+        assert_eq!(state.device.fx_return(dest), -10.0);
+        let prefs = super::prefs_of(&state);
+        assert_eq!(prefs.talkback_dests, vec![dest]);
+        // On the Main it changes nothing more: talkback already takes it.
+        let _ = update(&mut state, Message::TalkbackDestChanged(main, true));
+        let _ = update(&mut state, Message::TalkbackToggle);
+        assert!(state.takeover.as_ref().unwrap().dests.iter().all(|d| d.0 != main));
     }
 
     #[test]
@@ -14146,8 +14325,15 @@ mod tests {
             "the pair shares it"
         );
         assert_eq!(state.device.width_of(ChannelId::Playback(0)), Some(1.0));
-        // A mic has none, and neither has an output.
+        // Two mics have one as a linked pair only, an output has none.
+        let _ = update(&mut state, Message::StereoLinkChanged(ChannelId::Input(0), true));
+        let _ = update(&mut state, Message::SourceWidthChanged(ChannelId::Input(0), 0.5));
+        assert_eq!(state.device.width_of(ChannelId::Input(1)), Some(0.5));
+        state.undo_stack.clear();
+        state.device.set_input_pair_linked(0, false).unwrap();
         assert_eq!(state.device.width_of(ChannelId::Input(0)), None);
+        state.device.set_input_pair_linked(0, true).unwrap();
+        assert_eq!(state.device.width_of(ChannelId::Input(0)), Some(1.0), "the split reset it");
         assert_eq!(state.device.width_of(ChannelId::Output(0)), None);
         assert!(state.undo_stack.is_empty(), "widths are not in a scene");
     }
@@ -14163,8 +14349,9 @@ mod tests {
         assert!(params(ChannelId::Output(4)).active_submix);
         assert!(!params(ChannelId::Playback(4)).active_submix);
         assert!(params(ChannelId::Input(3)).has_trim);
-        assert!(!params(ChannelId::Input(4)).has_trim);
-        assert!(!params(ChannelId::Playback(0)).has_trim);
+        assert!(params(ChannelId::Input(4)).has_trim);
+        assert!(params(ChannelId::Playback(0)).has_trim);
+        assert!(!params(ChannelId::Output(0)).has_trim);
     }
 
     #[test]

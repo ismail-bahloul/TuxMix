@@ -79,6 +79,10 @@ pub struct InputChannel {
     /// same as `gain`. `#[serde(default)]` so old scene JSON still loads.
     #[serde(default)]
     pub trim: f32,
+    /// MS processing: the pair's channels are mid and side. Both channels
+    /// of a pair share it, see `RmeDevice::set_ms_of`.
+    #[serde(default)]
+    pub ms: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
@@ -213,6 +217,15 @@ pub struct PlaybackChannel {
     pub split: bool,
     pub mute: bool,
     pub solo: bool,
+    /// Phase invert of this side, see `RmeDevice::set_phase_of`.
+    #[serde(default)]
+    pub phase: bool,
+    /// Trim in dB, one per pair, as [`InputChannel::trim`].
+    #[serde(default)]
+    pub trim: f32,
+    /// MS processing of the pair, as [`InputChannel::ms`].
+    #[serde(default)]
+    pub ms: bool,
 }
 
 /// A physical hardware output (stereo pair) on the device.
@@ -242,6 +255,12 @@ pub struct OutputChannel {
     /// state, not a mix setting.
     #[serde(default, skip_serializing)]
     pub cue: bool,
+    /// Phase invert of this side of the pair's mix.
+    #[serde(default)]
+    pub phase: bool,
+    /// The pair's mix ignores the sources' trims (TotalMix's "no trim").
+    #[serde(default)]
+    pub no_trim: bool,
 }
 
 impl InputChannel {
@@ -263,6 +282,7 @@ impl InputChannel {
             mute: false,
             solo: false,
             trim: 0.0,
+            ms: false,
         }
     }
 
@@ -292,6 +312,9 @@ impl PlaybackChannel {
             split: false,
             mute: false,
             solo: false,
+            phase: false,
+            trim: 0.0,
+            ms: false,
         }
     }
 
@@ -350,6 +373,8 @@ impl OutputChannel {
             mute: false,
             solo: false,
             cue: false,
+            phase: false,
+            no_trim: false,
         }
     }
 }
