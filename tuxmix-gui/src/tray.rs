@@ -118,6 +118,30 @@ pub struct Status {
 
 struct Icon {
     status: Status,
+    symbolic: bool,
+}
+
+const SYMBOLIC_ICON: &str = "tuxmix-tray-symbolic";
+
+// Plasma recolors a named SVG with the panel's text color. A bare binary
+// may have no installed icon, and other trays may ignore KDE's SVG palette.
+fn use_symbolic_icon() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !desktop.split(':').any(|s| s.eq_ignore_ascii_case("KDE")) {
+        return false;
+    }
+
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let asset = format!("icons/hicolor/scalable/status/{SYMBOLIC_ICON}.svg");
+    home.into_iter()
+        .chain(std::env::split_paths(&dirs))
+        .any(|dir| dir.is_absolute() && dir.join(&asset).is_file())
 }
 
 impl ksni::Tray for Icon {
@@ -140,7 +164,19 @@ impl ksni::Tray for Icon {
         true
     }
 
+    fn icon_name(&self) -> String {
+        if self.symbolic {
+            SYMBOLIC_ICON.into()
+        } else {
+            String::new()
+        }
+    }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        // A pixmap can take precedence over the theme icon in the tray.
+        if self.symbolic {
+            return Vec::new();
+        }
         crate::icon::tray_rgba()
             .into_iter()
             .map(|(width, height, rgba)| ksni::Icon {
@@ -254,7 +290,11 @@ pub enum Start {
 /// `TRAY_WAIT`.
 pub fn start(status: Status, wait: bool) -> Start {
     use ksni::blocking::TrayMethods;
-    match (Icon { status }).assume_sni_available(true).spawn() {
+    let icon = Icon {
+        status,
+        symbolic: use_symbolic_icon(),
+    };
+    match icon.assume_sni_available(true).spawn() {
         Ok(handle) => {
             // The service runs while the handle lives: keep it for the whole
             // process.
@@ -382,6 +422,28 @@ pub fn set_autostart(on: bool) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ksni::Tray;
+
+    #[test]
+    fn plasma_gets_a_named_icon_without_fixed_color_pixmaps() {
+        let icon = Icon {
+            status: Status::default(),
+            symbolic: true,
+        };
+        assert_eq!(icon.icon_name(), "tuxmix-tray-symbolic");
+        assert!(icon.icon_pixmap().is_empty());
+    }
+
+    #[test]
+    fn the_fallback_supplies_all_four_embedded_sizes() {
+        let icon = Icon {
+            status: Status::default(),
+            symbolic: false,
+        };
+        assert!(icon.icon_name().is_empty());
+        let sizes: Vec<_> = icon.icon_pixmap().iter().map(|p| p.width).collect();
+        assert_eq!(sizes, [16, 22, 32, 48]);
+    }
 
     #[test]
     fn the_icon_is_converted_to_argb_in_network_byte_order() {

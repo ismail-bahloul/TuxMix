@@ -4167,11 +4167,16 @@ each other read as one setting); the two popovers exclude each other and share
 The tile (`tuxmix.svg`) reduced to 22 px is a grey smear on a dark panel.
 `assets/tuxmix-tray.svg` is the mark as a thick white line with a soft dark
 edge (stroked copy of `tuxmix-logo.svg`, square viewBox), rasterized to
-16/22/32/48 px with `rsvg-convert -w N -h N` and sent as the StatusNotifierItem
-pixmaps. Reads well on dark panels; on light ones the white fill is faint at
-16-22 px (pixmaps are not recolored by the panel). If that matters, a
-`tuxmix-symbolic` icon-theme file would let Plasma recolor it. Both copies of
-`assets/` (repo root and `tuxmix-gui/`) carry the files.
+16/22/32/48 px with `rsvg-convert -w N -h N`. These StatusNotifierItem pixmaps
+are the fallback for other desktops and standalone builds without the SVG.
+
+On KDE Plasma, the tray uses `tuxmix-tray-symbolic` when installed under
+`icons/hicolor/scalable/status/` in an XDG data directory. It uses the original
+paths with `ColorScheme-Text` so Plasma can match the panel foreground on both
+light and dark themes. The symbolic mark keeps its width and adds 8% in height.
+The waves sit under a 0.1 scale, so each path gets its own stroke width to
+add about 20% in visual weight at tray sizes. Keep the two copies in
+`assets/` and `tuxmix-gui/assets/` in sync.
 
 ## Quick view opens the strips' panels (2026-10-23)
 

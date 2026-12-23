@@ -53,6 +53,11 @@ package() {
         "${pkgdir}/usr/share/applications/tuxmix.desktop"
     install -Dm644 "tuxmix-gui/assets/tuxmix.svg" \
         "${pkgdir}/usr/share/icons/hicolor/scalable/apps/tuxmix.svg"
+    # The 0.4.0 source archive predates the symbolic tray icon.
+    if [[ -f tuxmix-gui/assets/tuxmix-tray-symbolic.svg ]]; then
+        install -Dm644 tuxmix-gui/assets/tuxmix-tray-symbolic.svg \
+            "${pkgdir}/usr/share/icons/hicolor/scalable/status/tuxmix-tray-symbolic.svg"
+    fi
     install -Dm644 "tuxmix-gui/assets/tuxmix-128.png" \
         "${pkgdir}/usr/share/icons/hicolor/128x128/apps/tuxmix.png"
     install -Dm644 "tuxmix-gui/assets/tuxmix-256.png" \
