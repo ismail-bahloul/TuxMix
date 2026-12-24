@@ -62,247 +62,39 @@ enum DeviceHandle {
     #[cfg(feature = "alsa")]
     Cc(FirefaceCc<AlsaMidi>),
 }
-macro_rules! delegate {
-    ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
-        DeviceHandle::Mock(d) => d.$method($($arg),*),
-        DeviceHandle::Usb(d) => d.$method($($arg),*),
-        DeviceHandle::Ucx(d) => d.$method($($arg),*),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Real(d) => d.$method($($arg),*),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Cc(d) => d.$method($($arg),*),
-    } };
-    ($self:expr, $method:ident) => { match $self {
-        DeviceHandle::Mock(d) => d.$method(),
-        DeviceHandle::Usb(d) => d.$method(),
-        DeviceHandle::Ucx(d) => d.$method(),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Real(d) => d.$method(),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Cc(d) => d.$method(),
-    } };
-}
-impl RmeDevice for DeviceHandle {
-    fn model_name(&self) -> &str {
-        delegate!(self, model_name)
-    }
-    fn protocol_features(&self) -> bool {
-        delegate!(self, protocol_features)
-    }
-    fn has_eq_control(&self) -> bool {
-        delegate!(self, has_eq_control)
-    }
-    fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
-        delegate!(self, low_cut_memory(channel))
-    }
-    fn read_only(&self) -> bool {
-        delegate!(self, read_only)
-    }
-    fn is_connected(&self) -> bool {
-        delegate!(self, is_connected)
-    }
-    fn stuck_controls(&self) -> Vec<String> {
-        delegate!(self, stuck_controls)
-    }
-    fn output_pair_count(&self) -> usize {
-        delegate!(self, output_pair_count)
-    }
-    fn profile(&self) -> &'static tuxmix_core::profile::DeviceProfile {
-        delegate!(self, profile)
-    }
-    fn open() -> Result<Self, tuxmix_core::Error> {
-        unreachable!()
-    }
-    fn inputs(&self) -> &[tuxmix_core::InputChannel] {
-        delegate!(self, inputs)
-    }
-    fn inputs_mut(&mut self) -> &mut [tuxmix_core::InputChannel] {
-        delegate!(self, inputs_mut)
-    }
-    fn playbacks(&self) -> &[tuxmix_core::PlaybackChannel] {
-        delegate!(self, playbacks)
-    }
-    fn playbacks_mut(&mut self) -> &mut [tuxmix_core::PlaybackChannel] {
-        delegate!(self, playbacks_mut)
-    }
-    fn outputs(&self) -> &[tuxmix_core::OutputChannel] {
-        delegate!(self, outputs)
-    }
-    fn outputs_mut(&mut self) -> &mut [tuxmix_core::OutputChannel] {
-        delegate!(self, outputs_mut)
-    }
-    fn settings(&self) -> &tuxmix_core::DeviceSettings {
-        delegate!(self, settings)
-    }
-    fn settings_mut(&mut self) -> &mut tuxmix_core::DeviceSettings {
-        delegate!(self, settings_mut)
-    }
-    fn set_volume(&mut self, ch: ChannelId, out: usize, v: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_volume(ch, out, v))
-    }
-    fn volume(&self, ch: ChannelId, out: usize) -> Result<f32, tuxmix_core::Error> {
-        delegate!(self, volume(ch, out))
-    }
-    fn set_pan(&mut self, ch: ChannelId, out: usize, p: i8) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pan(ch, out, p))
-    }
-    fn pan(&self, ch: ChannelId, out: usize) -> Result<i8, tuxmix_core::Error> {
-        delegate!(self, pan(ch, out))
-    }
-    fn write_crosspoint_raw(
-        &mut self,
-        ch: ChannelId,
-        out: usize,
-        volume: f32,
-        pan: i8,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, write_crosspoint_raw(ch, out, volume, pan))
-    }
-    fn set_mute(&mut self, ch: ChannelId, m: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_mute(ch, m))
-    }
-    fn mute(&self, ch: ChannelId) -> Result<bool, tuxmix_core::Error> {
-        delegate!(self, mute(ch))
-    }
-    fn set_solo(&mut self, ch: ChannelId, s: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_solo(ch, s))
-    }
-    fn solo(&self, ch: ChannelId) -> Result<bool, tuxmix_core::Error> {
-        delegate!(self, solo(ch))
-    }
-    fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phantom(idx, on))
-    }
-    fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pad(idx, on))
-    }
-    fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_gain(idx, gain))
-    }
-    fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pitch(pitch_percent))
-    }
-    fn set_sensitivity(
-        &mut self,
-        idx: usize,
-        sensitivity: tuxmix_core::Sensitivity,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_sensitivity(idx, sensitivity))
-    }
-    fn set_clock_source(&mut self, source: &str) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_clock_source(source))
-    }
-    fn set_sample_rate(&mut self, rate: u32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_sample_rate(rate))
-    }
-    fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_loopback(out, on))
-    }
-    fn set_ms_proc(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ms_proc(on))
-    }
-    fn set_an12(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_an12(on))
-    }
-    fn set_dim(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_dim(on))
-    }
-    fn set_eq_for_record(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_for_record(on))
-    }
-    fn meter_post_fx(&self) -> Option<bool> {
-        delegate!(self, meter_post_fx())
-    }
-    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_meter_post_fx(on))
-    }
-    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_optical_out_format(spdif))
-    }
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_cue(idx, on))
-    }
-    fn has_strip_settings(&self) -> bool {
-        delegate!(self, has_strip_settings())
-    }
-    fn set_phase_of(&mut self, ch: ChannelId, invert: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phase_of(ch, invert))
-    }
-    fn set_trim_of(&mut self, ch: ChannelId, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_trim_of(ch, db))
-    }
-    fn set_ms_of(&mut self, ch: ChannelId, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ms_of(ch, on))
-    }
-    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_no_trim(pair, on))
-    }
-    fn has_ms_proc(&self) -> bool {
-        delegate!(self, has_ms_proc())
-    }
-    fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, sync_fx_send_links())
-    }
-    fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_input_pair_linked(pair, linked))
-    }
-    fn set_input_link(&mut self, linked: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_input_link(linked))
-    }
-    // Not the trait's default: it says no input pair has a balance.
-    fn input_pan_is_balance(&self, idx: usize) -> bool {
-        delegate!(self, input_pan_is_balance(idx))
-    }
-    fn set_trim(&mut self, idx: usize, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_trim(idx, db))
-    }
-    fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phase(idx, invert))
-    }
-    fn set_fx_send(&mut self, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_fx_send(db))
-    }
-    fn set_stereo_split(&mut self, pb: usize, split: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_stereo_split(pb, split))
-    }
-    fn has_width(&self) -> bool {
-        delegate!(self, has_width())
-    }
-    fn set_width_of(&mut self, ch: ChannelId, width: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_width_of(ch, width))
-    }
-    fn width_of(&self, ch: ChannelId) -> Option<f32> {
-        delegate!(self, width_of(ch))
-    }
-    fn set_width(&mut self, width: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_width(width))
-    }
-    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ref_choice(channel, choice))
-    }
-    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_hi_z(idx, on))
-    }
-    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ref_level(idx, raw))
-    }
-    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq(channel, param))
-    }
-    fn capture_scene(&self) -> tuxmix_core::Scene {
-        delegate!(self, capture_scene)
-    }
-    fn apply_scene(&mut self, s: &tuxmix_core::Scene) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, apply_scene(s))
-    }
-    // Not the trait's default, which would hide the ALSA backend's own.
-    fn restore_auto_scene(&mut self, s: &tuxmix_core::Scene) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, restore_auto_scene(s))
-    }
-    fn poll_events(&mut self) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, poll_events)
+
+/// Every call to the unit goes straight to its backend: there is no list of
+/// methods to keep up to date. A method left out of such a list ran the
+/// trait's default instead of the backend's own, without a word (#145, #218).
+impl std::ops::Deref for DeviceHandle {
+    type Target = dyn RmeDevice;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            DeviceHandle::Mock(d) => d,
+            DeviceHandle::Usb(d) => d,
+            DeviceHandle::Ucx(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d,
+        }
     }
 }
+
+impl std::ops::DerefMut for DeviceHandle {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            DeviceHandle::Mock(d) => d,
+            DeviceHandle::Usb(d) => d,
+            DeviceHandle::Ucx(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d,
+        }
+    }
+}
+
 impl DeviceHandle {
     /// Opens the real hardware. `backend` forces a specific path
     /// (`"alsa"` or `"usb"`) — anything else (including `None`) auto-
@@ -923,21 +715,13 @@ fn run(
     dev: &mut DeviceHandle,
     loaded_json: Option<String>,
 ) -> io::Result<()> {
-    let mut show_matrix = false;
-    let mut section: usize = 0; // 0=inputs, 1=playbacks, 2=outputs // 0=inputs, 1=playbacks
+    let mut screen = Screen::default();
+    let mut section: usize = 0; // 0=inputs, 1=playbacks, 2=outputs
     let mut channel: usize = 0;
     // The active SUBMIX output (TotalMix: clicking a hardware output
     // shows every input/playback's fader INTO that output). `o`/`O`
     // cycle it; the strip rows read `volumes[sel_out]`.
     let mut sel_out: usize = 0;
-    // Horizontal scroll offset (in individual output *channels*) for
-    // the Matrix view — there are up to 12 output columns, more than
-    // fit most terminal widths at once. Left/Right move it while the
-    // Matrix view is showing (see the `show_matrix` guard below);
-    // clamped properly at render time (`render_matrix`) once the
-    // actual visible column count is known, so an increment here can't
-    // scroll arbitrarily far past the real end.
-    let mut matrix_col: usize = 0;
     // `e` on an input or output opens the EQ editor for it, see
     // `render_eq`/`adjust_eq_field`.
     let mut eq_view: Option<EqView> = None;
@@ -1003,17 +787,17 @@ fn run(
                 &pb_meters,
                 tap_channels,
                 &out_meters,
-                show_matrix,
+                &mut screen,
                 section,
                 channel,
                 sel_out,
-                matrix_col,
                 eq_view.as_ref(),
             )
         })?;
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
+                    screen.refused = None;
                     if let Some(view) = eq_view.as_mut() {
                         match k.code {
                             KeyCode::Esc => eq_view = None,
@@ -1027,7 +811,22 @@ fn run(
                         }
                         continue;
                     }
+                    if screen.help {
+                        match k.code {
+                            KeyCode::Up => screen.help_row = screen.help_row.saturating_sub(1),
+                            KeyCode::Down => screen.help_row += 1,
+                            KeyCode::Char('?' | 'q') | KeyCode::Esc => screen.help = false,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    // The strips are out of sight there: a key of theirs
+                    // would change one (48 V included) without showing it.
+                    if screen.matrix && !works_in_matrix(k.code) {
+                        continue;
+                    }
                     match k.code {
+                        KeyCode::Char('?') => screen.help = true,
                         KeyCode::Char('q') | KeyCode::Esc => {
                             // Final state save — the next UI (GUI or TUI)
                             // restores this from the shared auto.json.
@@ -1044,20 +843,17 @@ fn run(
                             let _ = tuxmix_core::scene::save_auto_scene(&scene);
                             break;
                         }
-                        KeyCode::Tab => show_matrix = !show_matrix,
-                        // Scroll the Matrix view's output columns
-                        // instead of moving the (currently invisible,
-                        // since Matrix hides the per-section views
-                        // entirely) channel cursor — these guarded arms
-                        // only match while Matrix is showing, so the
-                        // plain `Left`/`Right` arms right below still
-                        // handle every other view exactly as before.
-                        KeyCode::Left if show_matrix => {
-                            matrix_col = matrix_col.saturating_sub(1);
+                        KeyCode::Tab => screen.matrix = !screen.matrix,
+                        // The Matrix view scrolls; drawing it keeps the
+                        // offsets within the grid.
+                        KeyCode::Left if screen.matrix => {
+                            screen.matrix_col = screen.matrix_col.saturating_sub(1);
                         }
-                        KeyCode::Right if show_matrix => {
-                            matrix_col += 1;
+                        KeyCode::Right if screen.matrix => screen.matrix_col += 1,
+                        KeyCode::Up if screen.matrix => {
+                            screen.matrix_row = screen.matrix_row.saturating_sub(1);
                         }
+                        KeyCode::Down if screen.matrix => screen.matrix_row += 1,
                         KeyCode::Left => {
                             if channel > 0 {
                                 channel -= 1;
@@ -1259,6 +1055,10 @@ fn run(
                                     let _ = dev.set_pan(cid, sel_out, (p + 5).min(100));
                                 }
                             }
+                        }
+                        // The control room's Dim and Mono, on the unit's Main.
+                        KeyCode::Char(c @ ('D' | 'M')) if dev.protocol_features() => {
+                            screen.refused = toggle_main(dev, c == 'M').err().map(|e| e.to_string());
                         }
                         // Active SUBMIX output cycle (TotalMix: each hardware
                         // output has its own matrix — the input/playback
@@ -1484,18 +1284,310 @@ fn run(
     Ok(())
 }
 
-/// The top bar's key list. On the class-compliant personality the keys
-/// that drive RME's own protocol are dead (their setters refuse, see
-/// `RmeDevice::protocol_features`), so the bar stops advertising them,
-/// the same rule the bottom footer already follows. `w` (optical out
-/// format) and `c` (cue) leave with them: the ALSA backend implements
-/// neither, and a class-compliant card is only ever reached over ALSA.
-fn top_hints(protocol_features: bool) -> &'static str {
-    if protocol_features {
-        "  o:submix  r:rate  y/h:pitch  u/j:width  x:MS  a:AN1>2  k:input link  f:EQ rec  w:SPDIF out"
+/// Flips the unit's own Dim, or its Main Mono: the GUI's DIM and MONO
+/// buttons.
+fn toggle_main(dev: &mut DeviceHandle, mono: bool) -> Result<(), tuxmix_core::Error> {
+    if mono {
+        let on = dev.settings().main_mono;
+        dev.set_main_mono(!on)
     } else {
-        "  o:submix  r:rate"
+        let on = dev.settings().dim;
+        dev.set_dim(!on)
     }
+}
+
+/// Which full-screen view is on, and how far each one is scrolled.
+#[derive(Default)]
+struct Screen {
+    matrix: bool,
+    /// First output channel and first line shown in the Matrix view.
+    matrix_col: usize,
+    matrix_row: usize,
+    /// `?`: the list of every key.
+    help: bool,
+    help_row: usize,
+    /// Why the last key was refused, until the next one.
+    refused: Option<String>,
+}
+
+/// Where a key acts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyScope {
+    /// On the selected strip, in these sections (0 inputs, 1 playbacks,
+    /// 2 outputs).
+    Strip(&'static [usize]),
+    /// On the whole unit.
+    Unit,
+    /// On what is shown.
+    Screen,
+}
+
+/// One entry of the footer and of the `?` screen, which are both made from
+/// `KEYS` so that they cannot disagree.
+struct KeyHelp {
+    keys: &'static str,
+    short: &'static str,
+    long: &'static str,
+    scope: KeyScope,
+    needs: Needs,
+}
+
+/// What a key needs to do something: it is only listed where it has it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    /// RME's own protocol, which the class-compliant personality refuses
+    /// (`RmeDevice::protocol_features`).
+    Protocol,
+    Eq,
+    Sensitivity,
+    RefLevel,
+    HiZ,
+}
+
+/// What the unit, or one of its strips, has for the keys that need it.
+#[derive(Clone, Copy)]
+struct Can {
+    protocol: bool,
+    eq: bool,
+    sensitivity: bool,
+    ref_level: bool,
+    hi_z: bool,
+}
+
+impl Can {
+    /// Anywhere on the unit, for the `?` screen.
+    fn unit(dev: &DeviceHandle) -> Self {
+        let mut channels = (0..dev.inputs().len())
+            .map(ChannelId::Input)
+            .chain((0..dev.outputs().len()).map(ChannelId::Output));
+        Can {
+            protocol: dev.protocol_features(),
+            eq: dev.has_eq_control(),
+            sensitivity: dev.inputs().iter().any(|c| c.sensitivity.is_some()),
+            ref_level: channels.any(|c| dev.ref_choice(c).is_some()),
+            hi_z: dev.inputs().iter().any(|c| c.hi_z.is_some()),
+        }
+    }
+
+    /// On the strip `cid`, for the footer.
+    fn strip(dev: &DeviceHandle, cid: ChannelId) -> Self {
+        let unit = Self::unit(dev);
+        Can {
+            eq: unit.eq && (unit.protocol || dev.eq(cid).is_some()),
+            ref_level: dev.ref_choice(cid).is_some(),
+            hi_z: matches!(cid, ChannelId::Input(i)
+                if dev.inputs().get(i).is_some_and(|c| c.hi_z.is_some())),
+            ..unit
+        }
+    }
+
+    fn has(self, needs: Needs) -> bool {
+        match needs {
+            Needs::Nothing => true,
+            Needs::Protocol => self.protocol,
+            Needs::Eq => self.eq,
+            Needs::Sensitivity => self.sensitivity,
+            Needs::RefLevel => self.ref_level,
+            Needs::HiZ => self.hi_z,
+        }
+    }
+}
+
+const fn key(
+    keys: &'static str,
+    short: &'static str,
+    long: &'static str,
+    scope: KeyScope,
+    needs: Needs,
+) -> KeyHelp {
+    KeyHelp {
+        keys,
+        short,
+        long,
+        scope,
+        needs,
+    }
+}
+
+const KEYS: &[KeyHelp] = &[
+    key("+/-", "level", "level, 1 dB a step", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("PgUp/PgDn", "0.1dB", "level, 0.1 dB a step", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("m", "mute", "mute", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("s", "solo", "solo (not on outputs)", KeyScope::Strip(&[0, 1]), Needs::Nothing),
+    key(",/.", "pan", "pan left/right", KeyScope::Strip(&[0, 1]), Needs::Nothing),
+    key("p", "48V", "48 V (microphone inputs)", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("P", "pad", "pad (microphone inputs)", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("[/]", "gain", "input gain, also d/g", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("v", "sens", "sensitivity of AN3/4", KeyScope::Strip(&[0]), Needs::Sensitivity),
+    key("v", "ref level", "reference level", KeyScope::Strip(&[0, 2]), Needs::RefLevel),
+    key("z", "Hi-Z", "Hi-Z", KeyScope::Strip(&[0]), Needs::HiZ),
+    key("i/I", "phase", "phase, I: right side", KeyScope::Strip(&[0, 1, 2]), Needs::Protocol),
+    key("b/B", "trim", "trim, 1 dB a step", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("u/j", "width", "stereo width", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("x", "MS", "MS processing", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("n", "split", "stereo split", KeyScope::Strip(&[1]), Needs::Protocol),
+    key("l", "loop", "loopback of an output", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("c", "cue", "CUE of an output", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("x", "no trim", "output ignores the trims", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("e", "eq", "EQ (inputs and outputs)", KeyScope::Strip(&[0, 2]), Needs::Eq),
+    key("t", "stereo", "link or split the pair", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("o/O", "submix", "next/previous submix", KeyScope::Unit, Needs::Nothing),
+    key("D", "dim", "dim the Main output", KeyScope::Unit, Needs::Protocol),
+    key("M", "mono", "Main output in mono", KeyScope::Unit, Needs::Protocol),
+    key("r", "rate", "next sample rate", KeyScope::Unit, Needs::Nothing),
+    key("y/h", "pitch", "pitch 0.1 %, Y/H: 1 %", KeyScope::Unit, Needs::Protocol),
+    key("a", "AN1>2", "AN 1>2 switch", KeyScope::Unit, Needs::Protocol),
+    key("k", "input link", "link AN1 and AN2", KeyScope::Unit, Needs::Protocol),
+    key("f", "EQ rec", "EQ for record", KeyScope::Unit, Needs::Protocol),
+    key("w", "SPDIF out", "optical output SPDIF/ADAT", KeyScope::Unit, Needs::Protocol),
+    key("arrows", "move", "move between the strips", KeyScope::Screen, Needs::Nothing),
+    key("Tab", "matrix", "matrix and back", KeyScope::Screen, Needs::Nothing),
+    key("?", "help", "this screen", KeyScope::Screen, Needs::Nothing),
+    key("q", "quit", "quit", KeyScope::Screen, Needs::Nothing),
+];
+
+/// The keys of `KEYS` that do something there.
+fn live_keys(can: Can) -> impl Iterator<Item = &'static KeyHelp> {
+    KEYS.iter().filter(move |k| can.has(k.needs))
+}
+
+/// Whether a key acts on something the Matrix view shows, or on the unit.
+fn works_in_matrix(code: KeyCode) -> bool {
+    match code {
+        KeyCode::Char(c) => "q?oODMryhYHakfw".contains(c),
+        KeyCode::PageUp | KeyCode::PageDown => false,
+        _ => true,
+    }
+}
+
+/// The footer: the keys of the selected strip, then the unit's while they
+/// fit in the footer's two lines.
+fn footer_text(section: usize, can: Can, width: usize) -> String {
+    let short = |k: &KeyHelp| format!("{}:{}", k.keys, k.short.replace(' ', "\u{a0}"));
+    let mut text = live_keys(can)
+        .filter(|k| matches!(k.scope, KeyScope::Strip(on) if on.contains(&section)))
+        .map(short)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut rest = vec![live_keys(can)
+        .filter(|k| k.scope == KeyScope::Unit)
+        .map(short)
+        .collect::<Vec<_>>()
+        .join(" ")];
+    if !can.protocol {
+        rest.insert(0, "class compliant: no RME-protocol features".into());
+    }
+    for more in rest {
+        // A line can lose the length of a key where it breaks.
+        if text.chars().count() + more.chars().count() + 3 + 15 <= width * 2 {
+            text = format!("{text} \u{2502} {more}");
+        }
+    }
+    text
+}
+
+/// The `?` screen: every key, in two columns when the terminal is wide
+/// enough, scrolled with the arrows when it is too short.
+fn render_help(f: &mut Frame, area: Rect, can: Can, scroll: &mut usize) {
+    let block = Block::default().borders(Borders::ALL).title("Keys (Esc: back)");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let group = |title: &'static str, on: fn(KeyScope) -> bool| {
+        let mut lines = vec![Line::from(title.bold())];
+        lines.extend(live_keys(can).filter(|k| on(k.scope)).map(|k| {
+            Line::from(vec![
+                Span::styled(format!("  {:<10}", k.keys), Style::default().fg(BADGE_COLOR)),
+                Span::styled(k.long, Style::default().fg(Color::Gray)),
+            ])
+        }));
+        lines
+    };
+    let strip = group("Selected strip", |s| matches!(s, KeyScope::Strip(_)));
+    let mut unit = group("Unit", |s| s == KeyScope::Unit);
+    unit.push(Line::default());
+    unit.extend(group("Screen", |s| s == KeyScope::Screen));
+    if !can.protocol {
+        unit.push(Line::default());
+        unit.push(Line::from("Class compliant: the keys of".fg(Color::DarkGray)));
+        unit.push(Line::from("RME's own protocol are off".fg(Color::DarkGray)));
+    }
+    let columns = if inner.width >= 74 {
+        vec![strip, unit]
+    } else {
+        let mut all = strip;
+        all.push(Line::default());
+        all.extend(unit);
+        vec![all]
+    };
+    let longest = columns.iter().map(Vec::len).max().unwrap_or(0);
+    *scroll = (*scroll).min(longest.saturating_sub(inner.height as usize));
+    let width = inner.width / columns.len() as u16;
+    for (i, lines) in columns.into_iter().enumerate() {
+        f.render_widget(
+            Paragraph::new(lines).scroll((*scroll as u16, 0)),
+            Rect::new(inner.x + i as u16 * width, inner.y, width, inner.height),
+        );
+    }
+}
+
+/// The unit's state on one line: what is always worth knowing first, then
+/// only what is switched on.
+fn status_line(dev: &DeviceHandle, sel_out: usize, selected: ChannelId) -> Line<'static> {
+    let settings = dev.settings();
+    let rate = settings.sample_rate as f32 / 1000.0;
+    let mut spans = vec![
+        Span::raw("Submix: "),
+        OUT_LABELS[sel_out].bold(),
+    ];
+    // They change what the monitors play: before the rest, and in color.
+    for (on, label) in [(settings.dim, "DIM"), (settings.main_mono, "MONO")] {
+        if on {
+            spans.push(Span::raw("  "));
+            spans.push(label.fg(SOLO_COLOR).bold());
+        }
+    }
+    spans.push(Span::raw(format!(
+        "  {rate} kHz  Clock: {}",
+        settings.clock_source
+    )));
+    if let Some(w) = shown_width(dev, selected) {
+        spans.push(Span::raw(format!("  Width: {w:+0.2}")));
+    }
+    if settings.pitch_percent != 0.0 {
+        spans.push(Span::raw(format!("  Pitch: {:+0.1}%", settings.pitch_percent)));
+    }
+    for (on, label) in [
+        (settings.ms_proc, "MS"),
+        (settings.an12, "AN1>2"),
+        (settings.input_link, "Link"),
+        (settings.eq_for_record, "EQ rec"),
+        (settings.optical_out_spdif, "SPDIF out"),
+    ] {
+        if on {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(label, Style::default().fg(BADGE_COLOR).bold()));
+        }
+    }
+    Line::from(spans)
+}
+
+/// Shares the height between the three sections, the inputs first since
+/// they have the most to show. Too short for three, the terminal shows the
+/// section the cursor is in.
+fn section_areas(content: Rect, focused: usize) -> [Rect; 3] {
+    let mut areas = [Rect::default(); 3];
+    if content.height < 15 {
+        areas[focused.min(2)] = content;
+        return areas;
+    }
+    let mut y = content.y;
+    for (i, area) in areas.iter_mut().enumerate() {
+        let h = content.height / 3 + u16::from((i as u16) < content.height % 3);
+        *area = Rect::new(content.x, y, content.width, h);
+        y += h;
+    }
+    areas
 }
 
 fn ui(
@@ -1505,89 +1597,64 @@ fn ui(
     pb_meters: &[f32],
     pb_channels: usize,
     out_meters: &[f32],
-    show_matrix: bool,
+    screen: &mut Screen,
     sel_sec: usize,
     sel_chan: usize,
     sel_out: usize,
-    matrix_col: usize,
     // The EQ editor when it is open (`e` on an input or output) — takes
     // over the whole content area, same as the Matrix view does.
     eq_view: Option<&EqView>,
 ) {
-    let area = f.area();
-    let top = Layout::default()
+    let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Length(3)])
-        .split(area);
-    let bottom = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
-        .split(Rect::new(
-            area.left(),
-            top[1].bottom(),
-            area.width,
-            area.bottom() - top[1].bottom(),
-        ));
-    let content = bottom[0];
-    let footer_area = bottom[1];
-    let (inputs_area, playbacks_area, outputs_area, matrix_area) = if show_matrix {
-        (Rect::default(), Rect::default(), Rect::default(), content)
-    } else {
-        let c = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Min(1), Constraint::Min(1)])
-            .split(content);
-        (c[0], c[1], c[2], Rect::default())
-    };
-    let view_tag = if eq_view.is_some() {
-        " [EQ]".yellow().bold().to_string()
-    } else if show_matrix {
-        " [Matrix]".yellow().bold().to_string()
-    } else {
-        String::new()
-    };
-    let mode = if dev.is_mock() {
-        " [SIMULATED]".yellow().bold()
-    } else {
-        "".into()
-    };
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(3),
+        ])
+        .split(f.area());
+    let (title_area, status_area, content, footer_area) = (rows[0], rows[1], rows[2], rows[3]);
+    let mut title = vec![
+        "TuxMix".bold(),
+        Span::raw(format!(" - {}", dev.model_name())),
+    ];
+    if dev.is_mock() {
+        title.push(" [SIMULATED]".yellow().bold());
+    }
+    if eq_view.is_some() {
+        title.push(" [EQ]".yellow().bold());
+    } else if screen.matrix {
+        title.push(" [Matrix]".yellow().bold());
+    }
+    f.render_widget(Paragraph::new(Line::from(title)), title_area);
+    const TOP_KEYS: &str = " ?:help Tab:matrix q:quit";
+    let keys_w = (TOP_KEYS.len() as u16).min(title_area.width);
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("TuxMix", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw(format!(" - {}  ", dev.model_name())),
-            mode,
-            Span::raw(format!("{}", view_tag)),
-            Span::raw(top_hints(dev.protocol_features())),
-        ]))
-        .block(Block::default().borders(Borders::ALL)),
-        top[0],
+        Paragraph::new(TOP_KEYS.fg(Color::Gray)),
+        Rect::new(title_area.right() - keys_w, title_area.y, keys_w, 1),
     );
-
-    let s = format!(
-        "HW Inputs: {}  |  SW Playbacks: {}  |  Submix: {}  |  Rate: {} kHz  |  Clock: {}  |  Pitch: {:+0.1}%  |  Width: {}  |  MS:{}  AN1>2:{}  Link:{}  EQRec:{}  SPDIFOut:{}",
-        dev.inputs().len(),
-        dev.playbacks().len(),
-        OUT_LABELS[sel_out],
-        dev.settings().sample_rate / 1000,
-        dev.settings().clock_source,
-        dev.settings().pitch_percent,
-        shown_width(dev, selected_channel_id(dev, sel_sec, sel_chan))
-            .map_or("-".to_string(), |w| format!("{w:+0.2}")),
-        if dev.settings().ms_proc { "on" } else { "off" },
-        if dev.settings().an12 { "on" } else { "off" },
-        if dev.settings().input_link { "on" } else { "off" },
-        if dev.settings().eq_for_record { "on" } else { "off" },
-        if dev.settings().optical_out_spdif { "on" } else { "off" },
-    );
-    f.render_widget(
-        Paragraph::new(s).block(Block::default().borders(Borders::ALL).title("Overview")),
-        top[1],
-    );
+    if screen.help {
+        let area = Rect::new(
+            status_area.x,
+            status_area.y,
+            status_area.width,
+            footer_area.bottom() - status_area.y,
+        );
+        render_help(f, area, Can::unit(dev), &mut screen.help_row);
+        return;
+    }
+    let status = match &screen.refused {
+        Some(why) => Line::from(why.clone().fg(Color::Red)),
+        None => status_line(dev, sel_out, selected_channel_id(dev, sel_sec, sel_chan)),
+    };
+    f.render_widget(Paragraph::new(status), status_area);
+    let [inputs_area, playbacks_area, outputs_area] = section_areas(content, sel_sec);
 
     if let Some(view) = eq_view {
         render_eq(f, content, dev, view);
-    } else if show_matrix {
-        render_matrix(f, "Matrix Mixer", matrix_area, dev, matrix_col);
+    } else if screen.matrix {
+        render_matrix(f, "Matrix Mixer", content, dev, screen);
     } else {
         // All three sections grouped by pair, TotalMix-style: a linked
         // pair (the default) shows as ONE entry driving both channels; a
@@ -1766,62 +1833,18 @@ fn ui(
     }
     let footer: String = if eq_view.is_some() {
         "arrows:navigate/adjust  PgUp/PgDn:coarse  Esc:close".into()
-    } else if show_matrix {
-        "Tab: return to mixer".into()
+    } else if screen.matrix {
+        "arrows:scroll Tab:return to mixer".into()
     } else {
-        // Only the keys of the focused section, and of what the connection
-        // can do: the keys that drive RME's own protocol are listed only
-        // when they work (the class-compliant personality says what is
-        // missing instead of advertising it).
-        let proto = dev.protocol_features();
-        let (section_name, keys) = match sel_sec {
-            0 => (
-                "Input",
-                if proto {
-                    "m:mute s:solo ,/.:pan p:48V P:pad [/]:gain v:sens i/I:phase b/B:trim e:eq t:stereo"
-                } else {
-                    "m:mute s:solo ,/.:pan p:48V P:pad [/]:gain v:sens t:stereo"
-                },
-            ),
-            1 => (
-                "Playback",
-                if proto {
-                    "m:mute s:solo ,/.:pan i/I:phase b/B:trim n:split t:stereo"
-                } else {
-                    "m:mute s:solo ,/.:pan t:stereo"
-                },
-            ),
-            _ => (
-                "Output",
-                if proto {
-                    "m:mute l:loop c:cue i/I:phase x:no trim e:eq t:stereo"
-                } else {
-                    "m:mute t:stereo"
-                },
-            ),
-        };
-        let cid = selected_channel_id(dev, sel_sec, sel_chan);
-        let mut extra = String::new();
-        if dev.ref_choice(cid).is_some() {
-            extra.push_str(" v:ref level");
+        {
+            let strip = selected_channel_id(dev, sel_sec, sel_chan);
+            footer_text(sel_sec, Can::strip(dev, strip), footer_area.width as usize)
         }
-        if matches!(cid, ChannelId::Input(i) if dev.inputs().get(i).is_some_and(|c| c.hi_z.is_some())) {
-            extra.push_str(" z:Hi-Z");
-        }
-        if !proto && dev.has_eq_control() && dev.eq(cid).is_some() {
-            extra.push_str(" e:eq");
-        }
-        format!(
-            "{section_name} {sel_chan}  \u{2502}  +/-:level PgUp/PgDn:0.1dB  {keys}{extra}  \u{2502}  arrows:move Tab:matrix q:quit{}",
-            if proto {
-                ""
-            } else {
-                "  \u{2502}  class compliant: no RME-protocol features"
-            },
-        )
     };
     f.render_widget(
-        Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
+        Paragraph::new(footer)
+            .wrap(Wrap { trim: true })
+            .block(Block::default().borders(Borders::TOP)),
         footer_area,
     );
 }
@@ -1875,6 +1898,41 @@ fn fit(text: &str, width: usize) -> String {
 /// (`tuxmix-gui`'s `widgets::fader::SIGNAL_LEVEL`).
 const SIGNAL_LEVEL: f32 = 3.162e-5;
 
+/// A strip's narrowest cell that still shows a fader, a meter, a level and
+/// a name like "ADAT7/8": seven of them fit in 80 columns.
+const MIN_CELL_W: u16 = 11;
+
+/// How a section lays its strips out: as many as fit on a row, on rows of
+/// even length, scrolled to the selected one when they do not all fit.
+#[derive(Debug, PartialEq)]
+struct StripGrid {
+    cols: usize,
+    row_h: u16,
+    /// The strips shown.
+    shown: std::ops::Range<usize>,
+}
+
+fn strip_grid(count: usize, width: u16, height: u16, selected: usize) -> StripGrid {
+    let fit = (width / MIN_CELL_W).max(1) as usize;
+    let rows = count.div_ceil(fit).max(1);
+    let cols = count.div_ceil(rows).max(1);
+    // A row needs its name, level and pan.
+    let visible = rows.min((height / 3).max(1) as usize);
+    let first = (selected / cols + 1).saturating_sub(visible);
+    StripGrid {
+        cols,
+        row_h: height / visible as u16,
+        shown: first * cols..((first + visible) * cols).min(count),
+    }
+}
+
+/// A strip's name without the "PCM"/"OUT" its section's title already says.
+fn bare_name(name: &str) -> &str {
+    name.strip_prefix("PCM ")
+        .or_else(|| name.strip_prefix("OUT "))
+        .unwrap_or(name)
+}
+
 fn render_strips(
     f: &mut Frame,
     title: &str,
@@ -1884,29 +1942,40 @@ fn render_strips(
     selected: usize,
     view_fn: impl Fn(usize) -> StripView,
 ) {
-    let block = Block::default().borders(Borders::ALL).title(title);
+    let mut block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
+    let grid = strip_grid(
+        count,
+        inner.width,
+        inner.height,
+        if is_focused { selected } else { 0 },
+    );
+    block = if grid.shown.len() < count {
+        block.title(format!(
+            "{title} ({}-{} of {count})",
+            grid.shown.start + 1,
+            grid.shown.end
+        ))
+    } else {
+        block.title(title)
+    };
     f.render_widget(block, area);
     if count == 0 || inner.width == 0 || inner.height < 3 {
         return;
     }
-    let cols = count.min(6) as u16;
-    let rows = ((count as u16) + cols - 1) / cols;
-    let row_h = (inner.height / rows.max(1)).max(3);
-    for i in 0..count {
+    let w = inner.width / grid.cols as u16;
+    let left = inner.left() + u16::from(inner.width > w * grid.cols as u16);
+    // A blank line between two rows, when there is room for one.
+    let gap = u16::from(grid.shown.len() > grid.cols && grid.row_h > 3);
+    for i in grid.shown.clone() {
         let v = view_fn(i);
-        let col = i as u16 % cols;
-        let row = i as u16 / cols;
-        let w = inner.width / cols;
-        // Rows past the panel's bottom are cut, not drawn over the next
-        // panel or outside the terminal: the 3-line minimum row height
-        // overflows short panels, and a unit with many channels (94 on a
-        // UFX+) has more rows than any panel holds.
+        let at = i - grid.shown.start;
+        let (col, row) = ((at % grid.cols) as u16, (at / grid.cols) as u16);
         let cell = Rect::new(
-            inner.left() + col * w,
-            inner.top() + row * row_h,
+            left + col * w,
+            inner.top() + row * grid.row_h,
             w.saturating_sub(1),
-            row_h.saturating_sub(1),
+            grid.row_h - gap,
         )
         .intersection(inner);
         if cell.width < 8 || cell.height < 2 {
@@ -1920,9 +1989,12 @@ fn render_strips(
         };
         f.render_widget(Block::default().style(base), cell);
 
-        // Name line: bold, the type tag dimmed, cut to the cell.
-        let tag_w = v.tag.as_ref().map_or(0, |t| t.chars().count() + 1);
-        let name = fit(&v.name, (cell.width as usize).saturating_sub(tag_w + 2));
+        // Name line: bold, then the type tag, dimmed, when it fits too.
+        // A narrow cell keeps to the name alone.
+        let narrow = cell.width < 15;
+        let name = if narrow { bare_name(&v.name) } else { &v.name };
+        let name = fit(name, (cell.width as usize).saturating_sub(2));
+        let room = (cell.width as usize).saturating_sub(2 + name.chars().count());
         let mut spans = vec![
             Span::styled(
                 if is_sel { "\u{25B8} " } else { "  " },
@@ -1930,7 +2002,7 @@ fn render_strips(
             ),
             Span::styled(name, base.add_modifier(Modifier::BOLD)),
         ];
-        if let Some(tag) = &v.tag {
+        if let Some(tag) = v.tag.as_ref().filter(|t| !narrow && t.chars().count() < room) {
             spans.push(Span::styled(
                 format!(" {tag}"),
                 base.fg(Color::DarkGray),
@@ -1947,8 +2019,9 @@ fn render_strips(
         if bar_h == 0 {
             continue;
         }
-        let fader_x = cell.x + 2;
-        let meter_x = cell.x + 4;
+        // A narrow cell packs them together to keep the readouts whole.
+        let fader_x = cell.x + if !narrow { 2 } else { u16::from(cell.width > MIN_CELL_W) };
+        let meter_x = fader_x + if narrow { 1 } else { 2 };
         let fader_fill = (taper(v.vol) * bar_h as f32).round() as u16;
         let meter_fill = (taper(v.meter) * bar_h as f32).round() as u16;
         let buf = f.buffer_mut();
@@ -1988,7 +2061,7 @@ fn render_strips(
         }
 
         // Readouts to the right of the bars.
-        let text_x = cell.x + 7;
+        let text_x = fader_x + if narrow { 3 } else { 5 };
         if text_x >= cell.right() {
             continue;
         }
@@ -2009,7 +2082,10 @@ fn render_strips(
             put(
                 f.buffer_mut(),
                 line_y,
-                vec![Span::styled(format!("pan {pan}"), base.fg(Color::Gray))],
+                vec![Span::styled(
+                    if narrow { pan.clone() } else { format!("pan {pan}") },
+                    base.fg(Color::Gray),
+                )],
             );
             line_y += 1;
         }
@@ -2147,20 +2223,25 @@ fn matrix_render_rows(
 /// columns as input/playback channels: the same backwards axes the GUI
 /// had before its own fix, found by checking whether this crate's
 /// independent copy of the same view carried the same mistake (it
-/// did). Horizontally scrollable (Left/Right while this view is
-/// showing, see `matrix_col` in `run()`) since a terminal is rarely
-/// wide enough for all 12 output columns at once, unlike the GUI's own
-/// scrollable canvas.
-fn render_matrix(f: &mut Frame, title: &str, area: Rect, dev: &DeviceHandle, col_offset: usize) {
+/// did). Scrolled with the arrows, since a terminal is rarely large
+/// enough for all 12 output columns and 24 rows at once.
+fn render_matrix(
+    f: &mut Frame,
+    title: &str,
+    area: Rect,
+    dev: &DeviceHandle,
+    screen: &mut Screen,
+) {
     let n_out = dev.outputs().len();
     let visible_cols =
         ((area.width as usize).saturating_sub(2 + MATRIX_LABEL_W) / MATRIX_COL_W).max(1);
     let max_offset = n_out.saturating_sub(visible_cols);
-    let offset = col_offset.min(max_offset);
+    screen.matrix_col = screen.matrix_col.min(max_offset);
+    let offset = screen.matrix_col;
     let cols: Vec<usize> = (offset..(offset + visible_cols).min(n_out)).collect();
 
     let block = Block::default().borders(Borders::ALL).title(format!(
-        "{title} — cols {}-{} of {} (\u{2190}/\u{2192} scroll)",
+        "{title} — cols {}-{} of {} (arrows scroll)",
         cols.first().map(|c| c + 1).unwrap_or(0),
         cols.last().map(|c| c + 1).unwrap_or(0),
         n_out
@@ -2170,11 +2251,21 @@ fn render_matrix(f: &mut Frame, title: &str, area: Rect, dev: &DeviceHandle, col
 
     let mut lines = Vec::new();
 
+    // The column names stay in place, the rest scrolls under them.
     let mut header = format!("{:<label_w$}", "", label_w = MATRIX_LABEL_W);
     for &o in &cols {
         header.push_str(&format!("{:>col_w$}", format!("Out{}", o + 1), col_w = MATRIX_COL_W));
     }
-    lines.push(header);
+    f.render_widget(
+        Paragraph::new(header),
+        Rect::new(inner.x, inner.y, inner.width, inner.height.min(1)),
+    );
+    let body = Rect::new(
+        inner.x,
+        inner.y + inner.height.min(1),
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
 
     matrix_render_rows(&mut lines, &cols, &matrix_input_groups(dev), "I", |idx| {
         dev.inputs()[idx].volumes.clone()
@@ -2200,7 +2291,12 @@ fn render_matrix(f: &mut Frame, title: &str, area: Rect, dev: &DeviceHandle, col
     }
     lines.push(footer);
 
-    f.render_widget(Paragraph::new(lines.join("\n")), inner);
+    let max_row = lines.len().saturating_sub(body.height as usize);
+    screen.matrix_row = screen.matrix_row.min(max_row);
+    f.render_widget(
+        Paragraph::new(lines.join("\n")).scroll((screen.matrix_row as u16, 0)),
+        body,
+    );
 }
 
 /// Number of selectable rows in the EQ editor: Enabled (1) + 3 bands ×
@@ -2443,32 +2539,169 @@ mod tests {
         assert_eq!(super::shown_width(&dev, ChannelId::Input(0)), None);
     }
 
+    /// The keys that drive RME's own protocol are refused by a
+    /// class-compliant card: neither the footer nor `?` advertises them.
     #[test]
-    fn top_hints_drop_the_protocol_keys_on_a_class_compliant_card() {
-        // `e`, `l`, `c`, `n`, `i` live in the footer now, per section; this
-        // bar keeps the device-wide keys.
-        let protocol_keys = [
-            "y/h:pitch",
-            "u/j:width",
-            "x:MS",
-            "a:AN1>2",
-            "k:input link",
-            "f:EQ rec",
-            "w:SPDIF out",
-        ];
-        let full = super::top_hints(true);
-        for key in protocol_keys {
-            assert!(full.contains(key), "full hint bar should list {key}");
+    fn the_protocol_keys_are_not_listed_on_a_class_compliant_card() {
+        for section in 0..3 {
+            let all = Can {
+                protocol: true,
+                eq: true,
+                sensitivity: true,
+                ref_level: true,
+                hi_z: true,
+            };
+            let full = footer_text(section, all, 400);
+            let cc = footer_text(section, Can { protocol: false, ..all }, 400);
+            for k in KEYS {
+                let label = format!("{}:{}", k.keys, k.short.replace(' ', "\u{a0}"));
+                let here = match k.scope {
+                    KeyScope::Strip(on) => on.contains(&section),
+                    KeyScope::Unit => true,
+                    KeyScope::Screen => false,
+                };
+                assert_eq!(full.contains(&label), here, "{label} in section {section}");
+                assert_eq!(cc.contains(&label), here && k.needs != Needs::Protocol, "{label}, class compliant");
+            }
+            assert!(cc.contains("class compliant"));
         }
-        let cc = super::top_hints(false);
-        for key in protocol_keys {
-            assert!(
-                !cc.contains(key),
-                "class-compliant hint bar must not advertise {key}"
-            );
+    }
+
+    /// What `ui` draws in a terminal of `w` by `h`, one string per line.
+    fn drawn(dev: &DeviceHandle, screen: &mut Screen, w: u16, h: u16, at: (usize, usize)) -> Vec<String> {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        let (ins, pbs) = (dev.input_meters(), dev.playback_meters());
+        let outs = dev.output_meters_from(&ins, &pbs);
+        term.draw(|f| ui(f, dev, &ins, &pbs, 0, &outs, screen, at.0, at.1, 0, None))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn every_strip_and_key_shows_in_80_by_24() {
+        let dev = DeviceHandle::open_mock();
+        for section in 0..3 {
+            let lines = drawn(&dev, &mut Screen::default(), 80, 24, (section, 0));
+            let text = lines.join("\n");
+            for name in ["AN1", "AN2", "IN3/4", "AS1/2", "ADAT3/4", "ADAT5/6", "ADAT7/8"] {
+                assert!(text.contains(name), "{name} is missing:\n{text}");
+            }
+            assert!(!text.contains('\u{2026}'), "something is cut:\n{text}");
+            assert!(lines[0].contains("?:help"), "{text}");
+            let footer = lines[22..].join(" ").replace('\u{a0}', " ");
+            for k in live_keys(Can::strip(&dev, selected_channel_id(&dev, section, 0))) {
+                if matches!(k.scope, KeyScope::Strip(on) if on.contains(&section)) {
+                    let label = format!("{}:{}", k.keys, k.short);
+                    assert!(footer.contains(&label), "{label} is missing:\n{text}");
+                }
+            }
         }
-        for key in ["o:submix", "r:rate"] {
-            assert!(cc.contains(key), "{key} still works on a class-compliant card");
+    }
+
+    #[test]
+    fn the_help_lists_every_key_in_80_by_24() {
+        let dev = DeviceHandle::open_mock();
+        let mut screen = Screen {
+            help: true,
+            help_row: 99,
+            ..Screen::default()
+        };
+        let text = drawn(&dev, &mut screen, 80, 24, (0, 0)).join("\n");
+        assert_eq!(screen.help_row, 0, "nothing to scroll");
+        for k in live_keys(Can::unit(&dev)) {
+            assert!(text.contains(k.long), "{} is missing:\n{text}", k.long);
+        }
+        // One column in a narrow terminal, down to the last key.
+        screen.help_row = 99;
+        let text = drawn(&dev, &mut screen, 50, 24, (0, 0)).join("\n");
+        assert!(text.contains("q         quit"), "{text}");
+    }
+
+    /// Every size draws, and the selected strip is always on screen.
+    #[test]
+    fn the_selected_strip_shows_at_any_size() {
+        let mut dev = DeviceHandle::open_mock();
+        for pair in 0..6 {
+            dev.set_input_pair_linked(pair, false).unwrap();
+        }
+        for (w, h) in [(80, 24), (40, 12), (120, 35), (200, 60), (60, 18), (30, 10)] {
+            for (i, item) in input_items(&dev).into_iter().enumerate() {
+                let PairItem::Single(c) = item else { panic!("{i} is linked") };
+                let text = drawn(&dev, &mut Screen::default(), w, h, (0, i)).join("\n");
+                let name = format!("\u{25B8} {}", dev.inputs()[c].name);
+                assert!(text.contains(&name), "{w}x{h}, {name}:\n{text}");
+            }
+        }
+        for (w, h) in [(1, 1), (5, 3), (10, 5)] {
+            for matrix in [false, true] {
+                for help in [false, true] {
+                    let mut screen = Screen { matrix, help, ..Screen::default() };
+                    drawn(&dev, &mut screen, w, h, (2, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strips_share_even_rows_and_scroll() {
+        let grid = |count, w, h, sel| strip_grid(count, w, h, sel);
+        assert_eq!(grid(7, 78, 5, 0), StripGrid { cols: 7, row_h: 5, shown: 0..7 });
+        assert_eq!(grid(12, 78, 5, 0), StripGrid { cols: 6, row_h: 5, shown: 0..6 });
+        assert_eq!(grid(12, 78, 5, 7), StripGrid { cols: 6, row_h: 5, shown: 6..12 });
+        assert_eq!(grid(12, 78, 8, 7), StripGrid { cols: 6, row_h: 4, shown: 0..12 });
+        assert_eq!(grid(12, 198, 9, 0), StripGrid { cols: 12, row_h: 9, shown: 0..12 });
+    }
+
+    #[test]
+    fn the_matrix_scrolls_down_to_the_outputs() {
+        let dev = DeviceHandle::open_mock();
+        let mut screen = Screen {
+            matrix: true,
+            matrix_row: 99,
+            matrix_col: 99,
+            ..Screen::default()
+        };
+        let text = drawn(&dev, &mut screen, 80, 24, (0, 0)).join("\n");
+        assert!(text.contains("Out12") && text.contains("P12"), "{text}");
+        assert!(screen.matrix_row < 24 && screen.matrix_col < 12, "clamped");
+    }
+
+    #[test]
+    fn dim_and_mono_show_and_come_off() {
+        let mut dev = DeviceHandle::open_mock();
+        let status = |dev: &DeviceHandle| drawn(dev, &mut Screen::default(), 80, 24, (0, 0))[1].clone();
+        assert!(!status(&dev).contains("DIM") && !status(&dev).contains("MONO"));
+        toggle_main(&mut dev, false).unwrap();
+        toggle_main(&mut dev, true).unwrap();
+        assert!(dev.settings().dim && dev.settings().main_mono);
+        assert!(status(&dev).contains("DIM  MONO"), "{}", status(&dev));
+        toggle_main(&mut dev, false).unwrap();
+        toggle_main(&mut dev, true).unwrap();
+        assert!(!dev.settings().dim && !dev.settings().main_mono);
+    }
+
+    /// 44100 Hz used to read "44 kHz".
+    #[test]
+    fn the_rate_keeps_its_decimals() {
+        let mut dev = DeviceHandle::open_mock();
+        dev.set_sample_rate(44100).unwrap();
+        let line = drawn(&dev, &mut Screen::default(), 80, 24, (0, 0))[1].clone();
+        assert!(line.contains("44.1 kHz"), "{line}");
+    }
+
+    /// In the Matrix view the strips are out of sight: their keys, 48 V
+    /// first, do nothing there.
+    #[test]
+    fn the_strip_keys_do_nothing_in_the_matrix() {
+        for c in "pPmsvztinlcebBujx+-=[]dg,.".chars() {
+            assert!(!works_in_matrix(KeyCode::Char(c)), "{c}");
+        }
+        assert!(!works_in_matrix(KeyCode::PageUp));
+        for code in [KeyCode::Tab, KeyCode::Up, KeyCode::Esc, KeyCode::Char('?'), KeyCode::Char('r')] {
+            assert!(works_in_matrix(code), "{code:?}");
         }
     }
 
