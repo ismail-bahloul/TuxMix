@@ -24,7 +24,8 @@ validated on real hardware.
 > see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
 > Fireface UCX II in class-compliant mode (`--backend cc`). An owner checked
 > the gain and volume readings and a volume change; the rest still needs
-> testing on a unit.
+> testing on a unit. The Fireface UCX can be shown, read-only, with the driver
+> [below](#other-rme-units-on-linux): never tried on a unit yet.
 
 - **Three views**: Quick, Mixer and Matrix
 - **The whole DSP mixer**: preamp, trim, EQ, width, loopback, mute/solo groups

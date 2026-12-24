@@ -15,9 +15,10 @@
 //! RME's USB units speak one of two control protocols, and a profile names
 //! the one its unit uses ([`ControlProtocol`]). Only the Babyface Pro FS is
 //! fully driven by a backend today. Every other profile is
-//! [`Support::SimulationOnly`]: `--mock` can show it. The one exception is
-//! the Fireface UCX II, which has an experimental class-compliant backend
-//! that has to be asked for (`crate::cc_device`).
+//! [`Support::SimulationOnly`]: `--mock` can show it. Two have more: the
+//! Fireface UCX II has an experimental class-compliant backend that has to
+//! be asked for (`crate::cc_device`), and the Fireface UCX can be read, see
+//! [`crate::ucx_device`].
 
 use crate::channel::{
     rme_band_types, ChannelEq, ChannelId, ChannelType, EqBandType, EqParam, InputChannel,
@@ -126,7 +127,8 @@ pub struct DeviceFeatures {
 pub enum Support {
     /// A backend reads and writes the unit; checked on hardware.
     Driven,
-    /// Topology only, for `--mock`: nothing in TuxMix talks to this unit.
+    /// Topology only, for `--mock`: nothing in TuxMix writes to this unit.
+    /// The Fireface UCX can also be shown, see [`crate::ucx_device`].
     SimulationOnly,
 }
 

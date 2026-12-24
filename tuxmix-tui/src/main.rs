@@ -46,7 +46,7 @@ use tuxmix_core::cc_sysex::AlsaMidi;
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::channel::{ChannelType, EqParam};
 use tuxmix_core::pw_meter::Tap;
-use tuxmix_core::{BabyfaceProUsb, ChannelId, MockBabyfacePro, RmeDevice};
+use tuxmix_core::{BabyfaceProUsb, ChannelId, FirefaceUcx, MockBabyfacePro, RmeDevice};
 
 enum DeviceHandle {
     #[cfg(feature = "alsa")]
@@ -55,6 +55,8 @@ enum DeviceHandle {
     /// The proprietary USB backend (the TotalMix protocol) — the path
     /// that actually works with the device in proprietary mode on Linux.
     Usb(BabyfaceProUsb),
+    /// A Fireface UCX through its own kernel driver: shown, not driven.
+    Ucx(FirefaceUcx),
     /// A Fireface UCX II in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
     #[cfg(feature = "alsa")]
@@ -64,6 +66,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
         DeviceHandle::Mock(d) => d.$method($($arg),*),
         DeviceHandle::Usb(d) => d.$method($($arg),*),
+        DeviceHandle::Ucx(d) => d.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method($($arg),*),
         #[cfg(feature = "alsa")]
@@ -72,6 +75,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
         DeviceHandle::Usb(d) => d.$method(),
+        DeviceHandle::Ucx(d) => d.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Real(d) => d.$method(),
         #[cfg(feature = "alsa")]
@@ -90,6 +94,9 @@ impl RmeDevice for DeviceHandle {
     }
     fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
         delegate!(self, low_cut_memory(channel))
+    }
+    fn read_only(&self) -> bool {
+        delegate!(self, read_only)
     }
     fn is_connected(&self) -> bool {
         delegate!(self, is_connected)
@@ -304,11 +311,11 @@ impl DeviceHandle {
     /// as opposed to no card at all (`None`). Quiet, so `wait_for_device`
     /// can call it every second.
     fn probe_real(backend: Option<&str>) -> Result<Self, Option<String>> {
-        #[cfg_attr(not(feature = "alsa"), allow(unused_mut))]
         let mut hint = None;
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
         let want_alsa = matches!(backend, None | Some("alsa"));
         let want_usb = matches!(backend, None | Some("usb"));
+        let want_ucx = matches!(backend, None | Some("ucx"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -350,6 +357,29 @@ impl DeviceHandle {
                     log::warn!("--backend usb requested but USB open failed: {e:?}");
                 }
                 Err(_) => {}
+            }
+        }
+        if want_ucx {
+            match FirefaceUcx::open() {
+                Ok(d) => {
+                    log::info!("Device backend: Fireface UCX (snd-fireface-ucx), read-only");
+                    return Ok(DeviceHandle::Ucx(d));
+                }
+                Err(tuxmix_core::Error::DeviceNotFound { .. }) => {
+                    if backend == Some("ucx") {
+                        log::warn!("--backend ucx requested but snd-fireface-ucx shows no unit");
+                    }
+                }
+                // The driver has a unit and its node does not open: most
+                // likely its permissions, which the user can fix.
+                Err(e) => {
+                    hint = hint.or_else(|| {
+                        Some(format!(
+                            "Fireface UCX found, but its control device could not be \
+                             read: {e}. It belongs to the audio group (/dev/snd/hwC*)."
+                        ))
+                    });
+                }
             }
         }
         // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
@@ -407,6 +437,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(d) => (0..n).map(|i| d.input_meter(i)).collect(),
             DeviceHandle::Usb(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
+            DeviceHandle::Ucx(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
@@ -421,6 +452,7 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(_) => vec![0.0; n],
             DeviceHandle::Usb(_) => vec![0.0; n],
+            DeviceHandle::Ucx(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
             #[cfg(feature = "alsa")]
             DeviceHandle::Cc(d) => d.playback_levels().unwrap_or_else(|| vec![0.0; n]),
         }
@@ -434,6 +466,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => true,
             DeviceHandle::Usb(_) => idx < 4,
+            DeviceHandle::Ucx(d) => idx < d.inputs().len(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Real(d) => idx < d.inputs().len() && d.meters_available(),
             #[cfg(feature = "alsa")]
@@ -469,6 +502,11 @@ impl DeviceHandle {
     fn is_mock(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
+    /// Whether the unit measures its playbacks and outputs itself, so
+    /// neither the PipeWire tap nor the computed outputs are needed.
+    fn measures_itself(&self) -> bool {
+        matches!(self, DeviceHandle::Ucx(d) if d.hw_meters_live())
+    }
 }
 
 /// Whether an output's host-computed meter is complete. The TUI has no
@@ -482,6 +520,8 @@ impl DeviceHandle {
 fn playback_meter_available(dev: &DeviceHandle, tap_channels: usize, idx: usize) -> bool {
     if dev.is_mock() {
         dev.has_playback_meters()
+    } else if dev.measures_itself() {
+        true
     } else {
         idx < tap_channels
     }
@@ -789,7 +829,7 @@ Usage: tuxmix-tui [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb|cc  force a backend (default: auto; cc: a Fireface
+  --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
                          UCX II in class-compliant mode, experimental)
   -h, --help             show this help
   -V, --version          show the version
@@ -816,9 +856,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--backend")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| match v.as_str() {
-            "alsa" | "usb" | "cc" => Some(v.as_str()),
+            "alsa" | "usb" | "ucx" | "cc" => Some(v.as_str()),
             other => {
-                eprintln!("Unknown --backend value {other:?} (use alsa|usb|cc), auto-detecting");
+                eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|cc), auto-detecting");
                 None
             }
         });
@@ -912,8 +952,9 @@ fn run(
             last_auto_save = Instant::now();
             // The mock has no hardware and its state would pollute the
             // SHARED auto.json with a "(mock)" model (making the real
-            // device reject it on load) — never persist it.
-            if dev.is_mock() {
+            // device reject it on load) — never persist it. Nor a unit
+            // that is only shown: see the GUI's own auto-save.
+            if dev.is_mock() || dev.read_only() {
                 last_saved_json = None;
                 continue;
             }
@@ -937,12 +978,16 @@ fn run(
         // Meters are draining on the USB backend — fetch once per draw.
         let in_meters = dev.input_meters();
         let (tap_levels, tap_channels) = playback_tap.drain();
-        let pb_meters = if dev.is_mock() {
+        let pb_meters = if dev.is_mock() || dev.measures_itself() {
             dev.playback_meters()
         } else {
             tap_levels.to_vec()
         };
-        let out_meters = dev.output_meters_from(&in_meters, &pb_meters);
+        let out_meters = match dev {
+            DeviceHandle::Ucx(d) if d.hw_meters_live() => d.output_levels(),
+            _ => None,
+        }
+        .unwrap_or_else(|| dev.output_meters_from(&in_meters, &pb_meters));
         term.draw(|f| {
             ui(
                 f,
@@ -980,6 +1025,9 @@ fn run(
                             // Final state save — the next UI (GUI or TUI)
                             // restores this from the shared auto.json.
                             // Sync first (see the 3 s auto-save above).
+                            if dev.read_only() {
+                                break;
+                            }
                             if let Some(their) = tuxmix_core::scene::auto_scene_written_by_other(
                                 last_saved_json.as_deref(),
                             ) {
