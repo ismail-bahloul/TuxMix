@@ -198,9 +198,10 @@ pub fn unsupported_hint_in(root: &Path) -> Option<String> {
             " `TUXMIX_MOCK_MODEL={id} tuxmix --mock` shows its layout."
         ));
     }
-    if u.profile == Some(crate::cc_device::PROFILE_ID) {
+    if u.profile.is_some_and(crate::cc_device::drives) {
         hint.push_str(
-            " In class-compliant mode, `--backend cc` drives its mixer over MIDI:              experimental, never checked on a unit.",
+            " In class-compliant mode, `--backend cc` drives its mixer over MIDI: \
+             experimental, hardly checked on a unit.",
         );
     }
     hint.push_str(" If you own one and can help, see CONTRIBUTING.md.");
@@ -238,6 +239,11 @@ mod tests {
     fn a_ucx2_is_pointed_at_the_experimental_backend() {
         let root = fake_bus("cc-ucx2", &[("1-2", "2a39", "3f82", "Fireface UCX II (1)")]);
         let hint = unsupported_hint_in(&root).unwrap();
+        assert!(hint.contains("--backend cc"), "{hint}");
+        std::fs::remove_dir_all(&root).unwrap();
+        let root = fake_bus("cc-802", &[("1-2", "0424", "3fdd", "Fireface 802 (1)")]);
+        let hint = unsupported_hint_in(&root).unwrap();
+        assert!(hint.starts_with("Fireface 802 in class-compliant mode"), "{hint}");
         assert!(hint.contains("--backend cc"), "{hint}");
         std::fs::remove_dir_all(&root).unwrap();
         let root = fake_bus("cc-ucx", &[("1-2", "2a39", "3fc9", "Fireface UCX (1)")]);

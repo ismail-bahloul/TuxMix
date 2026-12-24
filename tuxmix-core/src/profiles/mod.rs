@@ -6,8 +6,9 @@
 //! `babyface_pro` is the one model a backend fully drives. The `fireface_*`
 //! profiles are generated from oscmix's channel tables by
 //! `tools/profiles/gen_oscmix_profiles.py` and serve the simulation
-//! (`TUXMIX_MOCK_MODEL=<id> tuxmix --mock`). The Fireface UCX II's also
-//! serves its experimental class-compliant backend (`crate::cc_device`).
+//! (`TUXMIX_MOCK_MODEL=<id> tuxmix --mock`). The Fireface UCX II's
+//! and 802's also serve the experimental class-compliant backend
+//! (`crate::cc_device`).
 //!
 //! To add an ALSA-selem RME model, see the recipe in `CONTRIBUTING.md`
 //! at the repo root: copy `babyface_pro.rs` as a template for the profile
@@ -126,6 +127,7 @@ mod tests {
         assert_eq!(by_usb(0x2a39, 0x3fb0).unwrap().id, "babyface_pro");
         assert_eq!(by_usb(0x0424, 0x3fc9).unwrap().id, "ucx");
         assert_eq!(by_usb(0x2a39, 0x3f82).unwrap().id, "ucx2");
+        assert_eq!(by_usb(0x0424, 0x3fdd).unwrap().id, "ff802");
         assert!(by_usb(0x046d, 0xc52b).is_none());
     }
 

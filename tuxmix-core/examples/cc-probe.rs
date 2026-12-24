@@ -6,8 +6,8 @@
 //!
 //! By default it only listens for five seconds and prints what the unit
 //! sends by itself. With `--request` it also sends the requests oscmix
-//! sends: a round of levels, the keep-alive poll, and on a UCX II a
-//! register dump. None of them changes a setting. For owners who want to check
+//! sends: a round of levels, the keep-alive poll, and on a UCX II
+//! or 802 a register dump. None of them changes a setting. For owners who want to check
 //! TuxMix's reading of their unit:
 //!
 //!     cargo run -p tuxmix-core --example cc-probe [--request]

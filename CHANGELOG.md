@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Added
+- Fireface 802 in class-compliant mode (experimental, not the 802 FS): the
+  mixer, output volumes, mute, solo, phase, the gain of AN1-8, 48 V and Hi-Z
+  on AN9-12, the output reference levels and the meters. Not tested on a unit
+  yet: turn your monitors down first. Routes set outside TuxMix show as off,
+  and stay as they are until you move their fader. `--backend cc` forces it.
 - Fireface UCX II (experimental): the reference levels of the analog inputs
   and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
   TUI (`v`, `z`). Undo, snapshots and scenes leave the output levels alone, so
