@@ -44,7 +44,7 @@ use tuxmix_core::cc_device::FirefaceCc;
 use tuxmix_core::cc_sysex::AlsaMidi;
 #[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
-use tuxmix_core::channel::{ChannelType, EqBandType, EqParam};
+use tuxmix_core::channel::{ChannelType, EqParam};
 use tuxmix_core::pw_meter::Tap;
 use tuxmix_core::{BabyfaceProUsb, ChannelId, FirefaceUcx, MockBabyfacePro, RmeDevice};
 
@@ -715,7 +715,10 @@ fn run(
     dev: &mut DeviceHandle,
     loaded_json: Option<String>,
 ) -> io::Result<()> {
-    let mut screen = Screen::default();
+    let mut screen = Screen {
+        notice: dev.opening_notice(),
+        ..Screen::default()
+    };
     let mut section: usize = 0; // 0=inputs, 1=playbacks, 2=outputs
     let mut channel: usize = 0;
     // The active SUBMIX output (TotalMix: clicking a hardware output
@@ -797,7 +800,7 @@ fn run(
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
-                    screen.refused = None;
+                    screen.notice = None;
                     if let Some(view) = eq_view.as_mut() {
                         match k.code {
                             KeyCode::Esc => eq_view = None,
@@ -1007,8 +1010,8 @@ fn run(
                                 }
                             }
                         }
-                        // Input sensitivity (+4dBu / -10dBV), Instrument
-                        // inputs only.
+                        // Input sensitivity (+4dBu / -10dBV), or the
+                        // reference level of an input or output that has one.
                         KeyCode::Char('v') => {
                             if section == 0 {
                                 let idx = selected_input_idx(dev, channel);
@@ -1025,6 +1028,16 @@ fn run(
                                         let _ = dev.set_sensitivity(idx, next);
                                     }
                                 }
+                            }
+                            let cid = selected_channel_id(dev, section, channel);
+                            if dev.ref_choice(cid).is_some() {
+                                let _ = dev.next_ref_choice(cid);
+                            }
+                        }
+                        KeyCode::Char('z') if section == 0 => {
+                            let idx = selected_input_idx(dev, channel);
+                            if let Some(on) = dev.inputs().get(idx).and_then(|c| c.hi_z) {
+                                let _ = dev.set_input_hi_z(idx, !on);
                             }
                         }
                         // Pan, Input/Playback only — matches tuxmix-gui's
@@ -1048,7 +1061,7 @@ fn run(
                         }
                         // The control room's Dim and Mono, on the unit's Main.
                         KeyCode::Char(c @ ('D' | 'M')) if dev.protocol_features() => {
-                            screen.refused = toggle_main(dev, c == 'M').err().map(|e| e.to_string());
+                            screen.notice = toggle_main(dev, c == 'M').err().map(|e| e.to_string());
                         }
                         // Active SUBMIX output cycle (TotalMix: each hardware
                         // output has its own matrix — the input/playback
@@ -1136,7 +1149,7 @@ fn run(
                         // `render_eq`/`adjust_eq_field`.
                         KeyCode::Char('e') => {
                             let cid = selected_channel_id(dev, section, channel);
-                            if dev.eq(cid).is_some() && dev.protocol_features() {
+                            if dev.eq(cid).is_some() && dev.has_eq_control() {
                                 eq_view = Some(EqView {
                                     cid,
                                     row: 0,
@@ -1296,8 +1309,9 @@ struct Screen {
     /// `?`: the list of every key.
     help: bool,
     help_row: usize,
-    /// Why the last key was refused, until the next one.
-    refused: Option<String>,
+    /// What to know about the unit when it opens, or why the last key was
+    /// refused. Shown until the next key.
+    notice: Option<String>,
 }
 
 /// Where a key acts.
@@ -1319,9 +1333,69 @@ struct KeyHelp {
     short: &'static str,
     long: &'static str,
     scope: KeyScope,
-    /// Drives RME's own protocol: refused by the class-compliant
-    /// personality (`RmeDevice::protocol_features`), so not listed there.
+    needs: Needs,
+}
+
+/// What a key needs to do something: it is only listed where it has it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    /// RME's own protocol, which the class-compliant personality refuses
+    /// (`RmeDevice::protocol_features`).
+    Protocol,
+    Eq,
+    Sensitivity,
+    RefLevel,
+    HiZ,
+}
+
+/// What the unit, or one of its strips, has for the keys that need it.
+#[derive(Clone, Copy)]
+struct Can {
     protocol: bool,
+    eq: bool,
+    sensitivity: bool,
+    ref_level: bool,
+    hi_z: bool,
+}
+
+impl Can {
+    /// Anywhere on the unit, for the `?` screen.
+    fn unit(dev: &DeviceHandle) -> Self {
+        let mut channels = (0..dev.inputs().len())
+            .map(ChannelId::Input)
+            .chain((0..dev.outputs().len()).map(ChannelId::Output));
+        Can {
+            protocol: dev.protocol_features(),
+            eq: dev.has_eq_control(),
+            sensitivity: dev.inputs().iter().any(|c| c.sensitivity.is_some()),
+            ref_level: channels.any(|c| dev.ref_choice(c).is_some()),
+            hi_z: dev.inputs().iter().any(|c| c.hi_z.is_some()),
+        }
+    }
+
+    /// On the strip `cid`, for the footer.
+    fn strip(dev: &DeviceHandle, cid: ChannelId) -> Self {
+        let unit = Self::unit(dev);
+        Can {
+            eq: unit.eq && (unit.protocol || dev.eq(cid).is_some()),
+            ref_level: dev.ref_choice(cid).is_some(),
+            hi_z: matches!(cid, ChannelId::Input(i)
+                if dev.inputs().get(i).is_some_and(|c| c.hi_z.is_some())),
+            ..unit
+        }
+    }
+
+    fn has(self, needs: Needs) -> bool {
+        match needs {
+            Needs::Nothing => true,
+            Needs::Protocol => self.protocol,
+            Needs::Eq => self.eq,
+            Needs::Sensitivity => self.sensitivity,
+            Needs::RefLevel => self.ref_level,
+            Needs::HiZ => self.hi_z,
+        }
+    }
 }
 
 const fn key(
@@ -1329,55 +1403,57 @@ const fn key(
     short: &'static str,
     long: &'static str,
     scope: KeyScope,
-    protocol: bool,
+    needs: Needs,
 ) -> KeyHelp {
     KeyHelp {
         keys,
         short,
         long,
         scope,
-        protocol,
+        needs,
     }
 }
 
 const KEYS: &[KeyHelp] = &[
-    key("+/-", "level", "level, 1 dB a step", KeyScope::Strip(&[0, 1, 2]), false),
-    key("PgUp/PgDn", "0.1dB", "level, 0.1 dB a step", KeyScope::Strip(&[0, 1, 2]), false),
-    key("m", "mute", "mute", KeyScope::Strip(&[0, 1, 2]), false),
-    key("s", "solo", "solo (not on outputs)", KeyScope::Strip(&[0, 1]), false),
-    key(",/.", "pan", "pan left/right", KeyScope::Strip(&[0, 1]), false),
-    key("p", "48V", "48 V (microphone inputs)", KeyScope::Strip(&[0]), false),
-    key("P", "pad", "pad (microphone inputs)", KeyScope::Strip(&[0]), false),
-    key("[/]", "gain", "input gain, also d/g", KeyScope::Strip(&[0]), false),
-    key("v", "sens", "sensitivity of AN3/4", KeyScope::Strip(&[0]), false),
-    key("i/I", "phase", "phase, I: right side", KeyScope::Strip(&[0, 1, 2]), true),
-    key("b/B", "trim", "trim, 1 dB a step", KeyScope::Strip(&[0, 1]), true),
-    key("u/j", "width", "stereo width", KeyScope::Strip(&[0, 1]), true),
-    key("x", "MS", "MS processing", KeyScope::Strip(&[0, 1]), true),
-    key("n", "split", "stereo split", KeyScope::Strip(&[1]), true),
-    key("l", "loop", "loopback of an output", KeyScope::Strip(&[2]), true),
-    key("c", "cue", "CUE of an output", KeyScope::Strip(&[2]), true),
-    key("x", "no trim", "output ignores the trims", KeyScope::Strip(&[2]), true),
-    key("e", "eq", "EQ (inputs and outputs)", KeyScope::Strip(&[0, 2]), true),
-    key("t", "stereo", "link or split the pair", KeyScope::Strip(&[0, 1, 2]), false),
-    key("o/O", "submix", "next/previous submix", KeyScope::Unit, false),
-    key("D", "dim", "dim the Main output", KeyScope::Unit, true),
-    key("M", "mono", "Main output in mono", KeyScope::Unit, true),
-    key("r", "rate", "next sample rate", KeyScope::Unit, false),
-    key("y/h", "pitch", "pitch 0.1 %, Y/H: 1 %", KeyScope::Unit, true),
-    key("a", "AN1>2", "AN 1>2 switch", KeyScope::Unit, true),
-    key("k", "input link", "link AN1 and AN2", KeyScope::Unit, true),
-    key("f", "EQ rec", "EQ for record", KeyScope::Unit, true),
-    key("w", "SPDIF out", "optical output SPDIF/ADAT", KeyScope::Unit, true),
-    key("arrows", "move", "move between the strips", KeyScope::Screen, false),
-    key("Tab", "matrix", "matrix and back", KeyScope::Screen, false),
-    key("?", "help", "this screen", KeyScope::Screen, false),
-    key("q", "quit", "quit", KeyScope::Screen, false),
+    key("+/-", "level", "level, 1 dB a step", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("PgUp/PgDn", "0.1dB", "level, 0.1 dB a step", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("m", "mute", "mute", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("s", "solo", "solo (not on outputs)", KeyScope::Strip(&[0, 1]), Needs::Nothing),
+    key(",/.", "pan", "pan left/right", KeyScope::Strip(&[0, 1]), Needs::Nothing),
+    key("p", "48V", "48 V (microphone inputs)", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("P", "pad", "pad (microphone inputs)", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("[/]", "gain", "input gain, also d/g", KeyScope::Strip(&[0]), Needs::Nothing),
+    key("v", "sens", "sensitivity of AN3/4", KeyScope::Strip(&[0]), Needs::Sensitivity),
+    key("v", "ref level", "reference level", KeyScope::Strip(&[0, 2]), Needs::RefLevel),
+    key("z", "Hi-Z", "Hi-Z", KeyScope::Strip(&[0]), Needs::HiZ),
+    key("i/I", "phase", "phase, I: right side", KeyScope::Strip(&[0, 1, 2]), Needs::Protocol),
+    key("b/B", "trim", "trim, 1 dB a step", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("u/j", "width", "stereo width", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("x", "MS", "MS processing", KeyScope::Strip(&[0, 1]), Needs::Protocol),
+    key("n", "split", "stereo split", KeyScope::Strip(&[1]), Needs::Protocol),
+    key("l", "loop", "loopback of an output", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("c", "cue", "CUE of an output", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("x", "no trim", "output ignores the trims", KeyScope::Strip(&[2]), Needs::Protocol),
+    key("e", "eq", "EQ (inputs and outputs)", KeyScope::Strip(&[0, 2]), Needs::Eq),
+    key("t", "stereo", "link or split the pair", KeyScope::Strip(&[0, 1, 2]), Needs::Nothing),
+    key("o/O", "submix", "next/previous submix", KeyScope::Unit, Needs::Nothing),
+    key("D", "dim", "dim the Main output", KeyScope::Unit, Needs::Protocol),
+    key("M", "mono", "Main output in mono", KeyScope::Unit, Needs::Protocol),
+    key("r", "rate", "next sample rate", KeyScope::Unit, Needs::Nothing),
+    key("y/h", "pitch", "pitch 0.1 %, Y/H: 1 %", KeyScope::Unit, Needs::Protocol),
+    key("a", "AN1>2", "AN 1>2 switch", KeyScope::Unit, Needs::Protocol),
+    key("k", "input link", "link AN1 and AN2", KeyScope::Unit, Needs::Protocol),
+    key("f", "EQ rec", "EQ for record", KeyScope::Unit, Needs::Protocol),
+    key("w", "SPDIF out", "optical output SPDIF/ADAT", KeyScope::Unit, Needs::Protocol),
+    key("arrows", "move", "move between the strips", KeyScope::Screen, Needs::Nothing),
+    key("Tab", "matrix", "matrix and back", KeyScope::Screen, Needs::Nothing),
+    key("?", "help", "this screen", KeyScope::Screen, Needs::Nothing),
+    key("q", "quit", "quit", KeyScope::Screen, Needs::Nothing),
 ];
 
-/// The keys of `KEYS` that do something on this unit.
-fn live_keys(protocol: bool) -> impl Iterator<Item = &'static KeyHelp> {
-    KEYS.iter().filter(move |k| protocol || !k.protocol)
+/// The keys of `KEYS` that do something there.
+fn live_keys(can: Can) -> impl Iterator<Item = &'static KeyHelp> {
+    KEYS.iter().filter(move |k| can.has(k.needs))
 }
 
 /// Whether a key acts on something the Matrix view shows, or on the unit.
@@ -1391,19 +1467,19 @@ fn works_in_matrix(code: KeyCode) -> bool {
 
 /// The footer: the keys of the selected strip, then the unit's while they
 /// fit in the footer's two lines.
-fn footer_text(section: usize, protocol: bool, width: usize) -> String {
+fn footer_text(section: usize, can: Can, width: usize) -> String {
     let short = |k: &KeyHelp| format!("{}:{}", k.keys, k.short.replace(' ', "\u{a0}"));
-    let mut text = live_keys(protocol)
+    let mut text = live_keys(can)
         .filter(|k| matches!(k.scope, KeyScope::Strip(on) if on.contains(&section)))
         .map(short)
         .collect::<Vec<_>>()
         .join(" ");
-    let mut rest = vec![live_keys(protocol)
+    let mut rest = vec![live_keys(can)
         .filter(|k| k.scope == KeyScope::Unit)
         .map(short)
         .collect::<Vec<_>>()
         .join(" ")];
-    if !protocol {
+    if !can.protocol {
         rest.insert(0, "class compliant: no RME-protocol features".into());
     }
     for more in rest {
@@ -1417,13 +1493,13 @@ fn footer_text(section: usize, protocol: bool, width: usize) -> String {
 
 /// The `?` screen: every key, in two columns when the terminal is wide
 /// enough, scrolled with the arrows when it is too short.
-fn render_help(f: &mut Frame, area: Rect, protocol: bool, scroll: &mut usize) {
+fn render_help(f: &mut Frame, area: Rect, can: Can, scroll: &mut usize) {
     let block = Block::default().borders(Borders::ALL).title("Keys (Esc: back)");
     let inner = block.inner(area);
     f.render_widget(block, area);
     let group = |title: &'static str, on: fn(KeyScope) -> bool| {
         let mut lines = vec![Line::from(title.bold())];
-        lines.extend(live_keys(protocol).filter(|k| on(k.scope)).map(|k| {
+        lines.extend(live_keys(can).filter(|k| on(k.scope)).map(|k| {
             Line::from(vec![
                 Span::styled(format!("  {:<10}", k.keys), Style::default().fg(BADGE_COLOR)),
                 Span::styled(k.long, Style::default().fg(Color::Gray)),
@@ -1435,7 +1511,7 @@ fn render_help(f: &mut Frame, area: Rect, protocol: bool, scroll: &mut usize) {
     let mut unit = group("Unit", |s| s == KeyScope::Unit);
     unit.push(Line::default());
     unit.extend(group("Screen", |s| s == KeyScope::Screen));
-    if !protocol {
+    if !can.protocol {
         unit.push(Line::default());
         unit.push(Line::from("Class compliant: the keys of".fg(Color::DarkGray)));
         unit.push(Line::from("RME's own protocol are off".fg(Color::DarkGray)));
@@ -1569,11 +1645,11 @@ fn ui(
             status_area.width,
             footer_area.bottom() - status_area.y,
         );
-        render_help(f, area, dev.protocol_features(), &mut screen.help_row);
+        render_help(f, area, Can::unit(dev), &mut screen.help_row);
         return;
     }
-    let status = match &screen.refused {
-        Some(why) => Line::from(why.clone().fg(Color::Red)),
+    let status = match &screen.notice {
+        Some(text) => Line::from(text.clone().fg(SOLO_COLOR).bold()),
         None => status_line(dev, sel_out, selected_channel_id(dev, sel_sec, sel_chan)),
     };
     f.render_widget(Paragraph::new(status), status_area);
@@ -1638,6 +1714,12 @@ fn ui(
                         .to_string(),
                         Color::Gray,
                     ));
+                }
+                if let Some((_, level)) = dev.ref_choice(ChannelId::Input(ch_idx)) {
+                    badges.push((level.to_string(), Color::Gray));
+                }
+                if ch.hi_z == Some(true) {
+                    badges.push(("Hi-Z".to_string(), BADGE_COLOR));
                 }
                 StripView {
                     name,
@@ -1737,6 +1819,9 @@ fn ui(
                 if ch.no_trim {
                     badges.push(("NO TRIM".to_string(), BADGE_COLOR));
                 }
+                if let Some((_, level)) = dev.ref_choice(ChannelId::Output(ch_idx)) {
+                    badges.push((level.to_string(), Color::Gray));
+                }
                 StripView {
                     name,
                     tag: Some("OUT".to_string()),
@@ -1755,7 +1840,10 @@ fn ui(
     } else if screen.matrix {
         "arrows:scroll Tab:return to mixer".into()
     } else {
-        footer_text(sel_sec, dev.protocol_features(), footer_area.width as usize)
+        {
+            let strip = selected_channel_id(dev, sel_sec, sel_chan);
+            footer_text(sel_sec, Can::strip(dev, strip), footer_area.width as usize)
+        }
     };
     f.render_widget(
         Paragraph::new(footer)
@@ -2222,15 +2310,6 @@ fn render_matrix(
 /// `9..=12`=Band 3, `13`=Low Cut Freq, `14`=Low Cut Slope.
 const EQ_ROW_COUNT: usize = 15;
 
-fn eq_band_type_label(t: EqBandType) -> &'static str {
-    match t {
-        EqBandType::Off => "Off",
-        EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Low Shelf",
-        EqBandType::HighShelf => "High Shelf",
-    }
-}
-
 /// The open EQ editor: whose EQ, the selected row (see `EQ_ROW_COUNT`) and
 /// why the last change was refused.
 struct EqView {
@@ -2279,7 +2358,7 @@ fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, view: &EqView) {
         rows.push(format!(
             "Band {} Type      : {}",
             i + 1,
-            eq_band_type_label(b.band_type)
+            b.band_type.label()
         ));
         rows.push(format!("Band {} Freq      : {} Hz", i + 1, b.freq_hz));
         rows.push(format!("Band {} Q         : {:.2}", i + 1, b.q));
@@ -2355,18 +2434,13 @@ fn adjust_eq_field(
         0 => EqParam::Enabled(!eq.enabled),
         1 | 5 | 9 => {
             let band = (row - 1) / 4;
-            const ORDER: [EqBandType; 4] = [
-                EqBandType::Off,
-                EqBandType::Bell,
-                EqBandType::LowShelf,
-                EqBandType::HighShelf,
-            ];
-            let cur = ORDER
+            let order = dev.profile().eq_band_types(band);
+            let cur = order
                 .iter()
                 .position(|t| *t == eq.bands[band].band_type)
                 .unwrap_or(0) as i32;
-            let next = (cur + dir).rem_euclid(ORDER.len() as i32) as usize;
-            EqParam::BandType(band, ORDER[next])
+            let next = (cur + dir).rem_euclid(order.len() as i32) as usize;
+            EqParam::BandType(band, order[next])
         }
         2 | 6 | 10 => {
             let band = (row - 2) / 4;
@@ -2474,8 +2548,15 @@ mod tests {
     #[test]
     fn the_protocol_keys_are_not_listed_on_a_class_compliant_card() {
         for section in 0..3 {
-            let full = footer_text(section, true, 400);
-            let cc = footer_text(section, false, 400);
+            let all = Can {
+                protocol: true,
+                eq: true,
+                sensitivity: true,
+                ref_level: true,
+                hi_z: true,
+            };
+            let full = footer_text(section, all, 400);
+            let cc = footer_text(section, Can { protocol: false, ..all }, 400);
             for k in KEYS {
                 let label = format!("{}:{}", k.keys, k.short.replace(' ', "\u{a0}"));
                 let here = match k.scope {
@@ -2484,7 +2565,7 @@ mod tests {
                     KeyScope::Screen => false,
                 };
                 assert_eq!(full.contains(&label), here, "{label} in section {section}");
-                assert_eq!(cc.contains(&label), here && !k.protocol, "{label}, class compliant");
+                assert_eq!(cc.contains(&label), here && k.needs != Needs::Protocol, "{label}, class compliant");
             }
             assert!(cc.contains("class compliant"));
         }
@@ -2515,7 +2596,7 @@ mod tests {
             assert!(!text.contains('\u{2026}'), "something is cut:\n{text}");
             assert!(lines[0].contains("?:help"), "{text}");
             let footer = lines[22..].join(" ").replace('\u{a0}', " ");
-            for k in KEYS {
+            for k in live_keys(Can::strip(&dev, selected_channel_id(&dev, section, 0))) {
                 if matches!(k.scope, KeyScope::Strip(on) if on.contains(&section)) {
                     let label = format!("{}:{}", k.keys, k.short);
                     assert!(footer.contains(&label), "{label} is missing:\n{text}");
@@ -2534,7 +2615,7 @@ mod tests {
         };
         let text = drawn(&dev, &mut screen, 80, 24, (0, 0)).join("\n");
         assert_eq!(screen.help_row, 0, "nothing to scroll");
-        for k in KEYS {
+        for k in live_keys(Can::unit(&dev)) {
             assert!(text.contains(k.long), "{} is missing:\n{text}", k.long);
         }
         // One column in a narrow terminal, down to the last key.
@@ -2606,6 +2687,19 @@ mod tests {
         assert!(!dev.settings().dim && !dev.settings().main_mono);
     }
 
+    /// The notice takes the status line, whole, in 80 columns.
+    #[test]
+    fn a_notice_shows_in_place_of_the_status() {
+        let dev = DeviceHandle::open_mock();
+        assert_eq!(dev.opening_notice(), None, "nothing to say about the simulation");
+        let text = "Experimental, little tried on a Fireface UCX II: turn your monitors down first.";
+        let mut screen = Screen {
+            notice: Some(text.into()),
+            ..Screen::default()
+        };
+        assert_eq!(drawn(&dev, &mut screen, 80, 24, (0, 0))[1].trim_end(), text);
+    }
+
     /// 44100 Hz used to read "44 kHz".
     #[test]
     fn the_rate_keeps_its_decimals() {
@@ -2619,7 +2713,7 @@ mod tests {
     /// first, do nothing there.
     #[test]
     fn the_strip_keys_do_nothing_in_the_matrix() {
-        for c in "pPmsvtinlcebBujx+-=[]dg,.".chars() {
+        for c in "pPmsvztinlcebBujx+-=[]dg,.".chars() {
             assert!(!works_in_matrix(KeyCode::Char(c)), "{c}");
         }
         assert!(!works_in_matrix(KeyCode::PageUp));

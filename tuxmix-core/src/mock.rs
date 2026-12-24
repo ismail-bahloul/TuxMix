@@ -16,7 +16,7 @@ use rand::Rng;
 use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
-use crate::profile::DeviceProfile;
+use crate::profile::{ControlProtocol, DeviceProfile};
 use crate::profiles::babyface_pro::{self, PROFILE};
 use crate::scene::Scene;
 
@@ -360,6 +360,11 @@ impl RmeDevice for MockBabyfacePro {
 
     fn protocol_features(&self) -> bool {
         self.protocol_features
+    }
+
+    /// The latter units keep it in class-compliant mode (`crate::cc_device`).
+    fn has_eq_control(&self) -> bool {
+        self.protocol_features || matches!(self.profile.protocol, ControlProtocol::Latter { .. })
     }
 
     fn read_only(&self) -> bool {
@@ -942,6 +947,31 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), Error> {
+        let slot = match channel {
+            ChannelId::Input(i) => self.inputs.get_mut(i).map(|c| &mut c.ref_choice),
+            ChannelId::Playback(_) => None,
+            ChannelId::Output(o) => self.outputs.get_mut(o).map(|c| &mut c.ref_choice),
+        };
+        match slot {
+            Some(slot) if usize::from(choice) < self.profile.ref_levels(channel).len() => {
+                *slot = Some(choice);
+                Ok(())
+            }
+            _ => Err(Error::InvalidChannel(format!(
+                "{channel:?} has no reference level {choice}"
+            ))),
+        }
+    }
+
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if !self.profile.input_caps(idx).hi_z {
+            return Err(Error::InvalidChannel(format!("Input {idx} has no Hi-Z switch")));
+        }
+        self.inputs[idx].hi_z = Some(on);
+        Ok(())
+    }
+
     // ── Hardware DSP EQ ─────────────────────────────────────────────
 
     fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
@@ -950,6 +980,7 @@ impl RmeDevice for MockBabyfacePro {
             .eq(channels[0])
             .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
         let was_on = eq.enabled;
+        self.profile.check_band_type(param)?;
         eq.set(param)?;
         if eq.enabled && !was_on && self.profile.id == "babyface_pro" {
             let others = (0..self.inputs.len())

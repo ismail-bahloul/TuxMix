@@ -1373,6 +1373,9 @@ pub enum Message {
     Gain(usize, u32),
     /// `true` = +4dBu, `false` = -10dBV.
     Sensitivity(usize, bool),
+    /// Moves a channel (and its linked partner) to its next reference level.
+    NextRefLevel(ChannelId),
+    HiZ(usize, bool),
     /// Trim in dB (-65..+6, see `RmeDevice::set_trim_of`), on any source.
     TrimChanged(ChannelId, f32),
     TrimReset(ChannelId),
@@ -2410,7 +2413,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         }
     }
     let stuck = device.stuck_controls();
-    let read_only = device.read_only();
+    let notice = opening_notice(&device, &stuck);
     let n_inputs = device.inputs().len();
     let n_playbacks = device.playbacks().len();
     let n_outputs = device.outputs().len();
@@ -2485,7 +2488,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_in_tray: true,
         protect_monitors: false,
         window_hidden: false,
-        notice: opening_notice(read_only, &stuck),
+        notice,
         notice_undo: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
@@ -2621,8 +2624,8 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.no_device = None;
     state.device_hint = None;
     state.connected = state.device.is_connected();
-    if state.device.read_only() {
-        state.notice = opening_notice(true, &[]);
+    if let Some(n) = opening_notice(&state.device, &[]) {
+        state.notice = Some(n);
     }
     state.last_saved_json = None;
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -2673,7 +2676,7 @@ fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
     state.connected = true;
     // A new session: the driver's Host FX Switch is off until told again.
     state.fx_dirty = state.host_fx.active().then(Instant::now);
-    if let Some(n) = opening_notice(state.device.read_only(), &state.device.stuck_controls()) {
+    if let Some(n) = opening_notice(&state.device, &state.device.stuck_controls()) {
         state.notice = Some(n);
     }
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -3165,7 +3168,7 @@ fn strip_menu(state: &TuxMix, cid: ChannelId) -> Element<'_, Message> {
                         .any(|&c| state.device.eq(c).is_some());
                     if fx.iter().any(Option::is_some)
                         && target_has_eq
-                        && state.device.protocol_features()
+                        && state.device.has_eq_control()
                     {
                         items = items.push(item(
                             format!("Paste input FX {from_name}"),
@@ -3726,6 +3729,8 @@ fn osc_set_eq(state: &mut TuxMix, cid: ChannelId, param: EqParam) {
     };
     let off = |band: usize| eq.bands.get(band).is_some_and(|b| b.band_type == EqBandType::Off);
     match param {
+        // The passes on a unit without them: only answered.
+        EqParam::BandType(..) if state.device.profile().check_band_type(param).is_err() => {}
         EqParam::LowCutFreq(hz) if !eq.low_cut_on() => {
             state.eq_low_cut_memory.insert(strip, hz);
         }
@@ -4076,6 +4081,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetMainOut(_)
             // Not in a `Scene`: an undo step would do nothing.
             | Message::HostFx(_)
+            | Message::NextRefLevel(ChannelId::Output(_))
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
@@ -4168,7 +4174,6 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::NoTrimChanged(..)
             | Message::MsChanged(..)
             | Message::TalkbackDestChanged(..)
-            | Message::PasteFx(_)
             | Message::TrimReset(_)
             | Message::PhaseChanged(..)
             | Message::LoopbackChanged(..)
@@ -4195,15 +4200,23 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::ExtGainChanged(_)
             | Message::TalkbackDimChanged(_)
             | Message::DimLevelChanged(_)
-            | Message::Eq(..)
-            | Message::EqBandPoint(..)
-            | Message::EqBandReset(..)
-            | Message::EqLowCutEnabled(..)
             | Message::SourceWidthChanged(..)
             | Message::FxSendChanged(..)
             | Message::FxReturnChanged(..)
             | Message::MatrixFxReturn(..)
+    )
+}
+
+/// The same for the EQ and the low cut, see `RmeDevice::has_eq_control`.
+fn needs_eq_control(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Eq(..)
+            | Message::EqBandPoint(..)
+            | Message::EqBandReset(..)
+            | Message::EqLowCutEnabled(..)
             | Message::EqPreset(..)
+            | Message::PasteFx(_)
     )
 }
 
@@ -4220,6 +4233,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
     // nothing else (see `RmeDevice::protocol_features`). The UI already
     // hides the controls; this is the other half of that, so nothing built
     // by hand reaches a setter that can only fail.
+    if needs_eq_control(&message) && !state.device.has_eq_control() {
+        log::debug!("ignored {message:?}: this connection cannot set an EQ");
+        return Task::none();
+    }
     if needs_protocol_features(&message) && !state.device.protocol_features() {
         log::debug!("ignored {message:?}: this connection has no RME-protocol features");
         return Task::none();
@@ -4799,6 +4816,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.set_sensitivity(idx ^ 1, s) {
                     fail(state, "set_sensitivity", &e);
                 }
+            }
+        }
+        Message::NextRefLevel(cid) => {
+            if let Err(e) = state.device.next_ref_choice(cid) {
+                fail(state, "set_ref_choice", &e);
+            }
+        }
+        Message::HiZ(idx, on) => {
+            if let Err(e) = state.device.set_input_hi_z(idx, on) {
+                fail(state, "set_hi_z", &e);
             }
         }
         Message::TrimChanged(cid, db) => {
@@ -6049,11 +6076,10 @@ fn clear_submixes(scene: &mut tuxmix_core::Scene) {
 /// Switches the EQ and the low cut off. The band settings are kept: "off"
 /// here is the switch, not an erase. Width stays out of it: `set_width`
 /// writes the AN1/AN2 crosspoints themselves, so "off" would open both mics
-/// into AN1/2 and PH3/4 whatever their faders say. The EQ setters only exist
-/// on a connection with the RME protocol, so any other one has nothing to
-/// clear.
+/// into AN1/2 and PH3/4 whatever their faders say. A connection
+/// that cannot set an EQ has nothing to clear.
 fn clear_effects(state: &mut TuxMix) -> Result<(), tuxmix_core::Error> {
-    if !state.device.protocol_features() {
+    if !state.device.has_eq_control() {
         return Ok(());
     }
     let channels = (0..state.device.inputs().len())
@@ -6086,7 +6112,10 @@ fn reset_links(
 /// The frequency the low cut of `cid` comes back at when it is off.
 fn low_cut_off_hz(state: &TuxMix, cid: ChannelId) -> u16 {
     let memory = state.eq_low_cut_memory.get(&cid);
-    memory.copied().unwrap_or(LOW_CUT_ON_HZ)
+    memory
+        .copied()
+        .or_else(|| state.device.low_cut_memory(cid))
+        .unwrap_or(LOW_CUT_ON_HZ)
 }
 
 /// Changes settings of a channel's EQ, up to the first that fails.
@@ -6115,16 +6144,21 @@ fn fail(state: &mut TuxMix, what: &str, error: &dyn std::fmt::Display) {
     state.notice = Some((text, Instant::now()));
 }
 
-/// What to say when a device opens: that it is only shown, or that some of
-/// its controls are stuck.
-fn opening_notice(read_only: bool, stuck: &[String]) -> Option<(String, Instant)> {
-    if read_only {
+/// What to say when a device opens: that it is only shown, that its backend
+/// is experimental, or that some of its controls are stuck.
+fn opening_notice(device: &DeviceHandle, stuck: &[String]) -> Option<(String, Instant)> {
+    if device.read_only() {
         return Some((
             "Read only, experimental: TuxMix shows this unit and does not change it. \
              Playback routing set before its driver loaded is unknown and shows as off."
                 .to_string(),
             Instant::now(),
         ));
+    }
+    if let Some(text) = device.opening_notice() {
+        log::warn!("{text}");
+        // Dated ahead: it has to be read before anything is touched.
+        return Some((text, Instant::now() + NOTICE_FOR * 3));
     }
     stuck_notice(stuck)
 }
@@ -8458,7 +8492,7 @@ fn strip_params<'a>(
                 gain_max: ch.gain_max.unwrap_or(0),
                 has_sensitivity: ch.sensitivity.is_some(),
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
-                has_eq: ch.eq.is_some(),
+                has_eq: ch.eq.is_some() && state.device.has_eq_control(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_trim: state.device.trim_of(cid).is_some(),
                 trim: ch.trim,
@@ -8516,7 +8550,7 @@ fn strip_params<'a>(
                 meter_available: output_meter_available(state, i),
                 clip: state.output_meters.get(i).is_some_and(|m| m.clipped),
                 loopback: ch.loopback,
-                has_eq: ch.eq.is_some(),
+                has_eq: ch.eq.is_some() && state.device.has_eq_control(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 stereo_linked: state.device.output_linked(i / 2),
                 mute: ch.mute,
@@ -8873,6 +8907,37 @@ fn settings_popover(
                 "Switch input reference level",
             ));
         }
+        let hi_z = state.device.inputs()[i].hi_z;
+        let level = state.device.ref_choice(cid);
+        if hi_z.is_some() || level.is_some() {
+            let mut buttons = row![].spacing(scale);
+            if let Some(on) = hi_z {
+                buttons = buttons.push(switch(
+                    "Hi-Z",
+                    on,
+                    Some(Message::HiZ(i, !on)),
+                    "Instrument input (high impedance)",
+                ));
+            }
+            if let Some((_, name)) = level {
+                buttons = buttons.push(switch(
+                    // Beside Hi-Z, "+13dBu" is wider than its button.
+                    if hi_z.is_some() { name.trim_end_matches("dBu") } else { name },
+                    false,
+                    Some(Message::NextRefLevel(cid)),
+                    "Switch input reference level",
+                ));
+            }
+            let title = if hi_z.is_some() { "ref. dBu" } else { "ref. level" };
+            preamp = preamp.push(caption(title)).push(buttons);
+        }
+    } else if let Some((_, name)) = state.device.ref_choice(cid) {
+        preamp = preamp.push(caption("ref. level")).push(switch(
+            name,
+            false,
+            Some(Message::NextRefLevel(cid)),
+            "Switch output reference level (changes how loud the output is)",
+        ));
     }
     col = col
         .push(
@@ -9237,11 +9302,14 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
         .align_y(iced::Alignment::Center);
     for band in 0..3 {
         let b = eq.bands[band];
-        let (full, next_type) = match b.band_type {
-            EqBandType::Off => ("Off (click for Bell)", EqBandType::Bell),
-            EqBandType::Bell => ("Bell (click for Low Shelf)", EqBandType::LowShelf),
-            EqBandType::LowShelf => ("Low Shelf (click for High Shelf)", EqBandType::HighShelf),
-            EqBandType::HighShelf => ("High Shelf (click for Off)", EqBandType::Off),
+        let types = state.device.profile().eq_band_types(band);
+        let at = types.iter().position(|t| *t == b.band_type);
+        let next_type = types[at.map_or(0, |i| (i + 1) % types.len())];
+        let switches = next_type != b.band_type;
+        let full = if switches {
+            format!("{} (click for {})", b.band_type.label(), next_type.label())
+        } else {
+            b.band_type.label().to_string()
         };
         let on = b.band_type != EqBandType::Off;
         // The response shape (bump, shelf, flat line) instead of a word,
@@ -9263,7 +9331,9 @@ fn eq_popover(state: &TuxMix, cid: ChannelId, width: f32, scale: f32) -> Element
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                     .width(Length::Fill)
                     .style(theme::strip_control(Some(theme::STRIP_INK), false))
-                    .on_press(Message::Eq(cid, EqParam::BandType(band, next_type))),
+                    .on_press_maybe(
+                        switches.then_some(Message::Eq(cid, EqParam::BandType(band, next_type))),
+                    ),
                 full,
                 scale,
             ))
@@ -12652,6 +12722,68 @@ mod tests {
         let _ = update(&mut state, Message::SetMainOut(native));
         assert!(state.soft_dim.is_none());
         assert!(!super::dim_engaged(&state));
+    }
+
+    #[test]
+    fn a_latter_unit_keeps_its_eq_in_class_compliant_mode() {
+        let mut state = new(true, None, None);
+        let profile = tuxmix_core::profiles::by_id("ucx2").unwrap();
+        let mut dev = super::MockBabyfacePro::with_profile(profile).unwrap();
+        dev.set_protocol_features(false);
+        state.device = super::DeviceHandle::Mock(dev);
+        let cid = ChannelId::Output(0);
+        assert!(super::strip_params(&state, cid, 0).has_eq);
+        for param in [
+            EqParam::Enabled(true),
+            EqParam::BandType(0, EqBandType::HighPass),
+            // Not a type of band 3's, whatever a client sends.
+            EqParam::BandType(2, EqBandType::LowShelf),
+        ] {
+            let _ = update(&mut state, Message::Eq(cid, param));
+        }
+        let eq = state.device.eq(cid).unwrap();
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[0].band_type, EqBandType::HighPass);
+        assert_eq!(eq.bands[2].band_type, EqBandType::Bell);
+
+        // A Babyface Pro in that mode has none.
+        let mut dev = <super::MockBabyfacePro as super::RmeDevice>::open().unwrap();
+        dev.set_protocol_features(false);
+        state.device = super::DeviceHandle::Mock(dev);
+        assert!(!super::strip_params(&state, cid, 0).has_eq);
+        let _ = update(&mut state, Message::Eq(cid, EqParam::Enabled(true)));
+        assert!(!state.device.eq(cid).unwrap().enabled);
+    }
+
+    #[test]
+    fn a_ref_level_button_moves_both_sides_of_a_linked_pair() {
+        let mut state = new(true, None, None);
+        let profile = tuxmix_core::profiles::by_id("ucx2").unwrap();
+        state.device = super::DeviceHandle::Mock(super::MockBabyfacePro::with_profile(profile).unwrap());
+        let level = |state: &TuxMix, cid| state.device.ref_choice(cid).map(|(_, name)| name);
+
+        let (l, r) = (ChannelId::Output(0), ChannelId::Output(1));
+        let _ = state.device.set_output_linked(0, true);
+        state.undo_stack.clear();
+        for want in ["+13dBu", "+19dBu", "+4dBu"] {
+            let _ = update(&mut state, Message::NextRefLevel(l));
+            assert_eq!(level(&state, l), Some(want));
+            assert_eq!(level(&state, r), Some(want));
+        }
+        assert!(state.undo_stack.is_empty(), "undo cannot bring it back");
+
+        // Split inputs switch one by one, and undo brings them back.
+        state.device.set_input_pair_linked(1, false).unwrap();
+        let _ = update(&mut state, Message::NextRefLevel(ChannelId::Input(2)));
+        assert_eq!(level(&state, ChannelId::Input(2)), Some("+19dBu"));
+        assert_eq!(level(&state, ChannelId::Input(3)), Some("+13dBu"));
+        let _ = update(&mut state, Message::HiZ(3, true));
+        assert_eq!(state.device.inputs()[2].hi_z, Some(false));
+        assert_eq!(state.device.inputs()[3].hi_z, Some(true));
+        let _ = update(&mut state, Message::Undo);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.inputs()[3].hi_z, Some(false));
+        assert_eq!(level(&state, ChannelId::Input(2)), Some("+13dBu"));
     }
 
     #[test]

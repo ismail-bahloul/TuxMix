@@ -3,7 +3,16 @@
 ## Unreleased
 
 ### Added
+- An experimental unit says so when it opens, in the GUI and the TUI, and asks
+  to turn the monitors down first.
 - TUI: `?` lists every key, `D` dims the Main output and `M` puts it in mono.
+- Fireface UCX II (experimental): the reference levels of the analog inputs
+  and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
+  TUI (`v`, `z`). Undo, snapshots and scenes leave the output levels alone, so
+  that none of them makes the speakers louder. Not tested on a unit yet.
+- Fireface UCX II (experimental): the EQ and the low cut of every input and
+  output, high pass and low pass types included. They show what the unit
+  reports. Not tested on a unit yet.
 - Fireface UCX, experimental and read-only: with realbogart's
   [snd-fireface-ucx](https://github.com/realbogart/fireface-ucx-linux)
   driver loaded, TuxMix shows the unit's meters, mixer, levels, preamps
@@ -27,6 +36,14 @@
 - TUI: in the Matrix view, the keys of a strip still acted on the last selected
   one, out of sight, 48 V included. They do nothing there now.
 - TUI: 44.1 kHz was shown as 44 kHz.
+- Fireface UCX II (experimental): the phase of an input was inverted twice,
+  which cancels out, and its mute left its mixer levels up. Mute, solo, undo
+  and scenes no longer switch off routes set outside TuxMix, which show as
+  off. Found by reading oscmix, not tested on a unit yet.
+- Fireface UCX II (experimental): moving the fader or the pan of a linked
+  input pair put both inputs on the right side only. Linking two inputs also
+  places them left and right now, and scenes keep the links. Not tested on a
+  unit yet.
 - TUI: moving the fader of a linked AS1/2 or ADAT input pair put its balance
   hard right and turned its left side off.
 - The width of a strip was left out of undo, snapshots and scenes: undo after

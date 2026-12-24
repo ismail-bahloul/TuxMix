@@ -673,6 +673,8 @@ impl RmeDevice for FirefaceUcx {
         set_no_trim(pair: usize, on: bool);
         set_width(width: f32);
         set_ref_level(idx: usize, raw: u16);
+        set_ref_choice(channel: ChannelId, choice: u8);
+        set_hi_z(idx: usize, on: bool);
         set_eq(channel: ChannelId, param: crate::channel::EqParam);
         set_sensitivity(idx: usize, sensitivity: Sensitivity);
         set_clock_source(source: &str);
@@ -1071,6 +1073,8 @@ mod tests {
             dev.set_trim_of(p, 3.0),
             dev.set_ms_of(p, true),
             dev.set_no_trim(0, true),
+            dev.set_ref_choice(o, 1),
+            dev.set_hi_z(2, true),
             dev.set_width_of(p, 0.5),
             dev.apply_scene(&scene),
             dev.apply_snapshot(&scene, &[0]),

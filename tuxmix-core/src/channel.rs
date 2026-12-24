@@ -83,6 +83,15 @@ pub struct InputChannel {
     /// of a pair share it, see `RmeDevice::set_ms_of`.
     #[serde(default)]
     pub ms: bool,
+    /// The reference level in use, an index into the profile's
+    /// `InputCaps::ref_levels`. `None` where there is no such switch, or the
+    /// unit has not reported it. The Babyface Pro's own switch is
+    /// `sensitivity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_choice: Option<u8>,
+    /// The instrument (Hi-Z) switch, `None` as for `ref_choice`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hi_z: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
@@ -100,6 +109,34 @@ pub enum EqBandType {
     Bell,
     LowShelf,
     HighShelf,
+    /// Not on a Babyface Pro. The band's gain has no effect on the passes.
+    HighPass,
+    LowPass,
+}
+
+impl EqBandType {
+    pub fn label(self) -> &'static str {
+        match self {
+            EqBandType::Off => "Off",
+            EqBandType::Bell => "Bell",
+            EqBandType::LowShelf => "Low Shelf",
+            EqBandType::HighShelf => "High Shelf",
+            EqBandType::HighPass => "High Pass",
+            EqBandType::LowPass => "Low Pass",
+        }
+    }
+}
+
+/// The types RME gives EQ band `band` (from 0), in the order of its indexes
+/// (oscmix's `oscmix.c`). Band 2 is always a bell.
+pub fn rme_band_types(band: usize) -> &'static [EqBandType] {
+    use EqBandType::*;
+    match band {
+        0 => &[Bell, LowShelf, HighPass, LowPass],
+        1 => &[Bell],
+        2 => &[Bell, HighShelf, LowPass, HighPass],
+        _ => &[],
+    }
 }
 
 /// One of the 3 parametric bands of a [`ChannelEq`].
@@ -261,6 +298,11 @@ pub struct OutputChannel {
     /// The pair's mix ignores the sources' trims (TotalMix's "no trim").
     #[serde(default)]
     pub no_trim: bool,
+    /// The reference level in use, an index into the profile's
+    /// `OutputPairSpec::ref_levels`; `None` as on [`InputChannel`]. Not in
+    /// scenes: recalling one must not change how loud the speakers are.
+    #[serde(default, skip_serializing)]
+    pub ref_choice: Option<u8>,
 }
 
 impl InputChannel {
@@ -283,6 +325,8 @@ impl InputChannel {
             solo: false,
             trim: 0.0,
             ms: false,
+            ref_choice: None,
+            hi_z: None,
         }
     }
 
@@ -375,6 +419,7 @@ impl OutputChannel {
             cue: false,
             phase: false,
             no_trim: false,
+            ref_choice: None,
         }
     }
 }

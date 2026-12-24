@@ -342,6 +342,8 @@ fn eq_band_type_to_enum(t: EqBandType) -> u32 {
         EqBandType::Bell => 1,
         EqBandType::LowShelf => 2,
         EqBandType::HighShelf => 3,
+        // `set_eq` refuses them: the control has no such item.
+        EqBandType::HighPass | EqBandType::LowPass => 0,
     }
 }
 
@@ -2765,6 +2767,7 @@ impl RmeDevice for BabyfacePro {
             .eq(channels[0])
             .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
         channels.retain(|&c| self.eq(c).is_some());
+        self.profile().check_band_type(param)?;
         eq.set(param)?;
         for &c in &channels {
             self.write_eq_curve(c, &eq)?;

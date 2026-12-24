@@ -3,11 +3,11 @@
 
 //! Per-model device profiles — see [`crate::profile::DeviceProfile`].
 //!
-//! `babyface_pro` is the one model a backend drives. The `fireface_*`
+//! `babyface_pro` is the one model a backend fully drives. The `fireface_*`
 //! profiles are generated from oscmix's channel tables by
-//! `tools/profiles/gen_oscmix_profiles.py` and serve the simulation only
-//! (`TUXMIX_MOCK_MODEL=<id> tuxmix --mock`), until a backend for RME's
-//! "latter" protocol exists (see `crate::latter`).
+//! `tools/profiles/gen_oscmix_profiles.py` and serve the simulation
+//! (`TUXMIX_MOCK_MODEL=<id> tuxmix --mock`). The Fireface UCX II's also
+//! serves its experimental class-compliant backend (`crate::cc_device`).
 //!
 //! To add an ALSA-selem RME model, see the recipe in `CONTRIBUTING.md`
 //! at the repo root: copy `babyface_pro.rs` as a template for the profile

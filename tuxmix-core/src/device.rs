@@ -201,12 +201,32 @@ pub trait RmeDevice {
         true
     }
 
+    /// Whether the EQ and the low cut of the channels that have one can be
+    /// set. Part of [`Self::protocol_features`], but some units take it in
+    /// class-compliant mode too.
+    fn has_eq_control(&self) -> bool {
+        self.protocol_features()
+    }
+
+    /// The frequency the unit keeps for a low cut that is off.
+    fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
+        let _ = channel;
+        None
+    }
+
     /// Whether this backend only shows the unit: every setter answers
     /// [`Error::ReadOnly`] and changes nothing, the model included. The UIs
     /// say so, and keep this unit's state out of the files that hold a mix
     /// to restore.
     fn read_only(&self) -> bool {
         false
+    }
+
+    /// What to say when the unit opens, before anything is changed: that
+    /// its backend was not tried enough on a real one. One short line,
+    /// shown by both interfaces.
+    fn opening_notice(&self) -> Option<String> {
+        None
     }
 
     /// Whether the device this handle was opened on is still there, and
@@ -1184,6 +1204,67 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Switches an input's or an output's reference level to entry `choice`
+    /// of [`crate::profile::DeviceProfile::ref_levels`]. This one
+    /// channel only, see [`Self::next_ref_choice`] for a linked pair.
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), Error> {
+        let _ = choice;
+        Err(Error::InvalidChannel(format!(
+            "{channel:?} has no reference level switch on this backend"
+        )))
+    }
+
+    /// The instrument (Hi-Z) switch of an input.
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(format!(
+            "Input {idx} has no Hi-Z switch on this backend"
+        )))
+    }
+
+    /// The reference level of `channel`: its index and its name. `None`
+    /// where there is no switch, or the unit has not reported it.
+    fn ref_choice(&self, channel: ChannelId) -> Option<(u8, &'static str)> {
+        let choice = match channel {
+            ChannelId::Input(i) => self.inputs().get(i)?.ref_choice?,
+            ChannelId::Playback(_) => return None,
+            ChannelId::Output(o) => self.outputs().get(o)?.ref_choice?,
+        };
+        let name = self.profile().ref_levels(channel).get(usize::from(choice))?;
+        Some((choice, name))
+    }
+
+    /// Moves `channel`, and its partner when they are linked, to the next
+    /// reference level, back to the first after the last.
+    fn next_ref_choice(&mut self, channel: ChannelId) -> Result<(), Error> {
+        let Some((choice, _)) = self.ref_choice(channel) else {
+            return Err(Error::InvalidChannel(format!(
+                "{channel:?} has no reference level to switch"
+            )));
+        };
+        let next = (usize::from(choice) + 1) % self.profile().ref_levels(channel).len();
+        self.set_ref_choice(channel, next as u8)?;
+        let partner = match channel {
+            ChannelId::Input(i) if self.input_pair_linked(i / 2) => ChannelId::Input(i ^ 1),
+            ChannelId::Output(o) if self.output_linked(o / 2) => ChannelId::Output(o ^ 1),
+            _ => return Ok(()),
+        };
+        if self.profile().ref_levels(partner).is_empty() {
+            return Ok(());
+        }
+        self.set_ref_choice(partner, next as u8)
+    }
+
+    /// Sets the Hi-Z switch of input `idx`, and of its partner when they
+    /// are linked.
+    fn set_input_hi_z(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.set_hi_z(idx, on)?;
+        if self.input_pair_linked(idx / 2) && self.profile().input_caps(idx ^ 1).hi_z {
+            self.set_hi_z(idx ^ 1, on)?;
+        }
+        Ok(())
+    }
+
     // ── Hardware DSP EQ (3-band + low cut) ──────────────────────────
     // The device DSP does the biquad math — this just carries the plain
     // freq/Q/gain/type parameters, see `channel::ChannelEq`.
@@ -1416,6 +1497,29 @@ pub fn join_input_model(inputs: &mut [crate::channel::InputChannel], left: usize
 pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usize) {
     if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
         split_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// Joins input pair `left`/`left + 1` of a unit that mixes a linked pair as
+/// left and right with a shared balance, and an unlinked input with a pan of
+/// its own ([`crate::channel::pan_split`]): each side keeps its level, and
+/// the louder one is the strip's. Writes nothing.
+pub(crate) fn join_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        for out in 0..l.volumes.len().min(r.volumes.len()) {
+            let (volume, pan) = balance_join(l.volumes[out], r.volumes[out]);
+            (l.volumes[out], l.pans[out]) = (volume, pan);
+            (r.volumes[out], r.pans[out]) = (volume, pan);
+        }
+    }
+}
+
+/// The inverse of [`join_panned_inputs`]: each side takes the level it
+/// really sends and stays hard left or right. Writes nothing.
+pub(crate) fn split_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    split_input_model(inputs, left);
+    for (ch, pan) in inputs.iter_mut().skip(left).zip([-100, 100]) {
+        ch.pans.fill(pan);
     }
 }
 
