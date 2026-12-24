@@ -55,7 +55,8 @@ enum DeviceHandle {
     /// The proprietary USB backend (the TotalMix protocol) — the path
     /// that actually works with the device in proprietary mode on Linux.
     Usb(BabyfaceProUsb),
-    /// A Fireface UCX through its own kernel driver: shown, not driven.
+    /// A Fireface UCX through its own kernel driver. Experimental: never run
+    /// against a unit.
     Ucx(FirefaceUcx),
     /// A Fireface UCX II in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
@@ -85,6 +86,9 @@ macro_rules! delegate {
 impl RmeDevice for DeviceHandle {
     fn model_name(&self) -> &str {
         delegate!(self, model_name)
+    }
+    fn canonical_model(&self) -> &str {
+        delegate!(self, canonical_model)
     }
     fn protocol_features(&self) -> bool {
         delegate!(self, protocol_features)
@@ -243,6 +247,25 @@ impl RmeDevice for DeviceHandle {
     fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
         delegate!(self, sync_fx_send_links())
     }
+    // Not the trait's defaults, which are made of the setters above and know
+    // no balance register.
+    fn set_output_volume(
+        &mut self,
+        pair: usize,
+        which: usize,
+        volume: f32,
+    ) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_volume(pair, which, volume))
+    }
+    fn output_level_balance(&self, pair: usize) -> (f32, i8) {
+        delegate!(self, output_level_balance(pair))
+    }
+    fn set_output_balance(&mut self, pair: usize, pan: i8) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_balance(pair, pan))
+    }
+    fn set_output_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_linked(pair, linked))
+    }
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_input_pair_linked(pair, linked))
     }
@@ -322,7 +345,7 @@ impl DeviceHandle {
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
         let want_alsa = matches!(backend, None | Some("alsa"));
         let want_usb = matches!(backend, None | Some("usb"));
-        let want_ucx = matches!(backend, None | Some("ucx"));
+        let want_ucx = matches!(backend, None | Some("ucx" | "ucx-ro"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -367,13 +390,22 @@ impl DeviceHandle {
             }
         }
         if want_ucx {
-            match FirefaceUcx::open() {
+            let read_only = backend == Some("ucx-ro");
+            let unit = if read_only {
+                FirefaceUcx::open_read_only()
+            } else {
+                FirefaceUcx::open()
+            };
+            match unit {
                 Ok(d) => {
-                    log::info!("Device backend: Fireface UCX (snd-fireface-ucx), read-only");
+                    log::info!(
+                        "Device backend: Fireface UCX (snd-fireface-ucx), experimental{}",
+                        if read_only { ", read-only" } else { "" }
+                    );
                     return Ok(DeviceHandle::Ucx(d));
                 }
                 Err(tuxmix_core::Error::DeviceNotFound { .. }) => {
-                    if backend == Some("ucx") {
+                    if backend.is_some() {
                         log::warn!("--backend ucx requested but snd-fireface-ucx shows no unit");
                     }
                 }
@@ -383,7 +415,7 @@ impl DeviceHandle {
                     hint = hint.or_else(|| {
                         Some(format!(
                             "Fireface UCX found, but its control device could not be \
-                             read: {e}. It belongs to the audio group (/dev/snd/hwC*)."
+                             opened: {e}. It belongs to the audio group (/dev/snd/hwC*)."
                         ))
                     });
                 }
@@ -836,8 +868,10 @@ Usage: tuxmix-tui [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
-                         UCX II in class-compliant mode, experimental)
+  --backend NAME         force a backend (default: auto): alsa, usb, ucx (a
+                         Fireface UCX with snd-fireface-ucx, experimental),
+                         ucx-ro (the same, read only) or cc (a Fireface UCX II
+                         in class-compliant mode, experimental)
   -h, --help             show this help
   -V, --version          show the version
 ";
@@ -863,9 +897,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--backend")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| match v.as_str() {
-            "alsa" | "usb" | "ucx" | "cc" => Some(v.as_str()),
+            "alsa" | "usb" | "ucx" | "ucx-ro" | "cc" => Some(v.as_str()),
             other => {
-                eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|cc), auto-detecting");
+                eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|ucx-ro|cc), auto-detecting");
                 None
             }
         });
@@ -1815,6 +1849,8 @@ fn ui(
             "{section_name} {sel_chan}  \u{2502}  +/-:level PgUp/PgDn:0.1dB  {keys}{extra}  \u{2502}  arrows:move Tab:matrix q:quit{}",
             if proto {
                 ""
+            } else if matches!(dev, DeviceHandle::Ucx(_)) {
+                "  \u{2502}  Fireface UCX, experimental"
             } else {
                 "  \u{2502}  class compliant: no RME-protocol features"
             },

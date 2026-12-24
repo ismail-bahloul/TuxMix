@@ -62,7 +62,7 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
             "simulated"
         } else if state.device.read_only() {
             "read only"
-        } else if !state.device.protocol_features() {
+        } else if !state.device.in_rme_mode() {
             "class-compliant"
         } else {
             "proprietary"

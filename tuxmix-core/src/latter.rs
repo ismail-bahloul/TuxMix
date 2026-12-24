@@ -9,8 +9,7 @@
 //! This module is the transport-independent half of a future backend for
 //! those units: encoding and decoding words, the mixer coefficient, the
 //! meter packet, and the safety rules every writer must follow. It sends
-//! nothing. No TuxMix backend drives a latter unit yet (see
-//! `crate::profile::ControlProtocol::Latter`).
+//! nothing itself: `crate::ucx_device` and `crate::cc_device` do.
 //!
 //! Sources, re-implemented here rather than copied:
 //! - realbogart/fireface-ucx-linux (MIT), `include/ucx_proto.h` and

@@ -806,7 +806,8 @@ pub enum DeviceHandle {
     /// with the device in proprietary mode this is the path that
     /// actually works.
     Usb(BabyfaceProUsb),
-    /// A Fireface UCX through its own kernel driver: shown, not driven.
+    /// A Fireface UCX through its own kernel driver. Experimental: never run
+    /// against a unit.
     Ucx(FirefaceUcx),
     /// A Fireface UCX II in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
@@ -1053,6 +1054,25 @@ impl RmeDevice for DeviceHandle {
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_cue(idx, on))
     }
+    // Not the trait's defaults, which are made of the setters above and know
+    // no balance register.
+    fn set_output_volume(
+        &mut self,
+        pair: usize,
+        which: usize,
+        volume: f32,
+    ) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_volume(pair, which, volume))
+    }
+    fn output_level_balance(&self, pair: usize) -> (f32, i8) {
+        delegate!(self, output_level_balance(pair))
+    }
+    fn set_output_balance(&mut self, pair: usize, pan: i8) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_balance(pair, pan))
+    }
+    fn set_output_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_output_linked(pair, linked))
+    }
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_input_pair_linked(pair, linked))
     }
@@ -1180,7 +1200,7 @@ impl DeviceHandle {
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
         let want_alsa = matches!(backend, None | Some("alsa"));
         let want_usb = matches!(backend, None | Some("usb"));
-        let want_ucx = matches!(backend, None | Some("ucx"));
+        let want_ucx = matches!(backend, None | Some("ucx" | "ucx-ro"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -1225,13 +1245,22 @@ impl DeviceHandle {
             }
         }
         if want_ucx {
-            match FirefaceUcx::open() {
+            let read_only = backend == Some("ucx-ro");
+            let unit = if read_only {
+                FirefaceUcx::open_read_only()
+            } else {
+                FirefaceUcx::open()
+            };
+            match unit {
                 Ok(d) => {
-                    log::info!("Device backend: Fireface UCX (snd-fireface-ucx), read-only");
+                    log::info!(
+                        "Device backend: Fireface UCX (snd-fireface-ucx), experimental{}",
+                        if read_only { ", read-only" } else { "" }
+                    );
                     return Ok(DeviceHandle::Ucx(d));
                 }
                 Err(tuxmix_core::Error::DeviceNotFound { .. }) => {
-                    if backend == Some("ucx") {
+                    if backend.is_some() {
                         log::warn!("--backend ucx requested but snd-fireface-ucx shows no unit");
                     }
                 }
@@ -1241,7 +1270,7 @@ impl DeviceHandle {
                     hint = hint.or_else(|| {
                         Some(format!(
                             "Fireface UCX found, but its control device could not be \
-                             read: {e}. It belongs to the audio group (/dev/snd/hwC*)."
+                             opened: {e}. It belongs to the audio group (/dev/snd/hwC*)."
                         ))
                     });
                 }
@@ -1293,6 +1322,16 @@ impl DeviceHandle {
             return replug_notice(&d.take_replug_report()?);
         }
         None
+    }
+    /// What the user should know about a change the unit did not take, once.
+    fn write_notice(&self) -> Option<String> {
+        match self {
+            DeviceHandle::Ucx(d) => {
+                let why = d.take_write_failure()?;
+                Some(format!("The last change did not reach the unit: {why}"))
+            }
+            _ => None,
+        }
     }
     pub fn open_mock() -> Self {
         DeviceHandle::Mock(MockBabyfacePro::open().expect("mock opens"))
@@ -1429,6 +1468,11 @@ impl DeviceHandle {
     pub fn is_mock(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
+    /// Whether the unit is in RME's own mode, which says nothing of how much
+    /// of it the backend drives (`protocol_features`).
+    pub fn in_rme_mode(&self) -> bool {
+        self.protocol_features() || matches!(self, DeviceHandle::Ucx(_))
+    }
     /// Which backend drives the card, in words (the debug info).
     pub fn backend_label(&self) -> &'static str {
         match self {
@@ -1436,7 +1480,8 @@ impl DeviceHandle {
             DeviceHandle::Real(_) => "ALSA (kernel driver)",
             DeviceHandle::Mock(_) => "mock",
             DeviceHandle::Usb(_) => "USB (libusb)",
-            DeviceHandle::Ucx(_) => "snd-fireface-ucx (read only)",
+            DeviceHandle::Ucx(d) if d.read_only() => "snd-fireface-ucx (read only)",
+            DeviceHandle::Ucx(_) => "snd-fireface-ucx (experimental)",
             #[cfg(feature = "alsa")]
             DeviceHandle::Cc(_) => "MIDI SysEx (class-compliant)",
         }
@@ -2686,7 +2731,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         }
     }
     let stuck = device.stuck_controls();
-    let read_only = device.read_only();
+    let notice = opening_notice(&device, &stuck);
     let n_inputs = device.inputs().len();
     let n_playbacks = device.playbacks().len();
     let n_outputs = device.outputs().len();
@@ -2761,7 +2806,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_in_tray: true,
         protect_monitors: false,
         window_hidden: false,
-        notice: opening_notice(read_only, &stuck),
+        notice,
         notice_undo: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
@@ -2897,8 +2942,8 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.no_device = None;
     state.device_hint = None;
     state.connected = state.device.is_connected();
-    if state.device.read_only() {
-        state.notice = opening_notice(true, &[]);
+    if let Some(n) = opening_notice(&state.device, &[]) {
+        state.notice = Some(n);
     }
     state.last_saved_json = None;
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -2949,7 +2994,7 @@ fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
     state.connected = true;
     // A new session: the driver's Host FX Switch is off until told again.
     state.fx_dirty = state.host_fx.active().then(Instant::now);
-    if let Some(n) = opening_notice(state.device.read_only(), &state.device.stuck_controls()) {
+    if let Some(n) = opening_notice(&state.device, &state.device.stuck_controls()) {
         state.notice = Some(n);
     }
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -4633,7 +4678,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
             let before = panel_fingerprint(state);
             let _ = state.device.poll_events();
-            if let Some(text) = state.device.replug_notice() {
+            let told = state.device.replug_notice();
+            if let Some(text) = told.or_else(|| state.device.write_notice()) {
                 state.notice = Some((text, Instant::now()));
             }
             if panel_fingerprint(state) != before {
@@ -6419,12 +6465,17 @@ fn fail(state: &mut TuxMix, what: &str, error: &dyn std::fmt::Display) {
 
 /// What to say when a device opens: that it is only shown, or that some of
 /// its controls are stuck.
-fn opening_notice(read_only: bool, stuck: &[String]) -> Option<(String, Instant)> {
-    if read_only {
+fn opening_notice(device: &DeviceHandle, stuck: &[String]) -> Option<(String, Instant)> {
+    if let DeviceHandle::Ucx(d) = device {
+        let text = if d.read_only() {
+            "Read only: TuxMix shows this unit and does not change it."
+        } else {
+            "Experimental, never tried on a Fireface UCX: turn your monitors down first."
+        };
         return Some((
-            "Read only, experimental: TuxMix shows this unit and does not change it. \
-             Playback routing set before its driver loaded is unknown and shows as off."
-                .to_string(),
+            format!(
+                "{text} Playback routing set before its driver loaded is unknown and shows as off."
+            ),
             Instant::now(),
         ));
     }
@@ -7445,17 +7496,18 @@ fn device_panel(state: &TuxMix) -> Element<'_, Message> {
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
-        body = body.push(
-            text(
-                "Class Compliant mode: routing, preamps, gains and clock only. \
-                 Pitch, Width, MS Proc, AN 1>2, Input Link, EQ for Record and \
-                 the optical-out format are RME-protocol features, and the \
-                 strips drop EQ, Trim, Phase \u{00d8}, Split and Loopback for the \
-                 same reason.",
-            )
-            .color(theme::TEXT_SEC)
-            .size(theme::TEXT_XS * scale),
-        );
+        let why = if state.device.in_rme_mode() {
+            "Fireface UCX, experimental: the mixer, levels, preamps, reference \
+             levels and EQ. The clock, Loopback, the effects and dynamics are \
+             left to the driver's own controls."
+        } else {
+            "Class Compliant mode: routing, preamps, gains and clock only. \
+             Pitch, Width, MS Proc, AN 1>2, Input Link, EQ for Record and \
+             the optical-out format are RME-protocol features, and the \
+             strips drop EQ, Trim, Phase \u{00d8}, Split and Loopback for the \
+             same reason."
+        };
+        body = body.push(text(why).color(theme::TEXT_SEC).size(theme::TEXT_XS * scale));
     }
 
     popover(state, body.into(), Message::ToggleDevicePanel, POPOVER_W)
@@ -8567,7 +8619,7 @@ pub(crate) fn debug_info(state: &TuxMix) -> String {
         "simulated"
     } else if state.device.read_only() {
         "read only"
-    } else if state.device.protocol_features() {
+    } else if state.device.in_rme_mode() {
         "proprietary"
     } else {
         "class-compliant"

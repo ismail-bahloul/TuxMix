@@ -19,10 +19,9 @@
 //! `(GPL-2.0 WITH Linux-syscall-note) OR MIT`. This module mirrors it; a
 //! test pins the ioctl numbers so a change on either side shows.
 //!
-//! This is the transport only. [`crate::ucx_device`] reads a unit through
-//! it, on a node opened read-only; nothing uses the writing half yet. The
-//! reading half can be tried on a unit with `cargo run -p tuxmix-core
-//! --example ucx-probe`, which never writes.
+//! This is the transport only, [`crate::ucx_device`] is the mixer on top of
+//! it. The reading half can be tried on a unit with `cargo run -p
+//! tuxmix-core --example ucx-probe`, which never writes.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -64,6 +63,14 @@ pub const REG_LOOPBACK: u16 = 0x7f20;
 /// 0x1b), which the unit reports nowhere: `REG_CLOCK + family`, family 0 =
 /// 32k, 1 = 44.1k, 2 = 48k.
 pub const REG_CLOCK: u16 = 0x7f40;
+
+/// Registers the driver's `docs/PROTOCOL.md` says not to send, next to the
+/// flash ones (`latter::is_forbidden_word`): `0x3f97` recalls a stored setup
+/// (and stores one on a Fireface 802), `0x3f98` and `0x3d43`-`0x3d46` are
+/// not understood. `0x3e00`-`0x3fff` as a whole are commands, not settings.
+fn is_command_register(reg: u16) -> bool {
+    matches!(reg, 0x3d43..=0x3d46 | 0x3e00..=0x3fff)
+}
 
 fn is_driver_register(reg: u16) -> bool {
     reg == REG_EQD_RECORD
@@ -173,6 +180,8 @@ pub enum HwdepError {
     NotFound,
     #[error("refused to write register {0:#06x}: it stores to the unit's flash")]
     Forbidden(u16),
+    #[error("refused to write register {0:#06x}: it is a command, not a setting")]
+    Command(u16),
     #[error("refused to write register {0:#06x}: it is the driver's, not the unit's")]
     DriverRegister(u16),
     #[error(transparent)]
@@ -292,13 +301,18 @@ impl<I: HwdepIo> UcxHwdep<I> {
     }
 
     /// Writes `(register, value)` pairs, in order, in calls of at most
-    /// [`MAX_WORDS`]. The driver paces them to the unit. Nothing is sent
+    /// [`MAX_WORDS`]. The driver paces them to the unit, holding the call for
+    /// 0.5 ms per word (`ucx_dsp_send`; an input's mixer gain takes three
+    /// words, two of them the unit's own record of it). Nothing is sent
     /// if any word is refused: the flash registers (which the driver also
-    /// refuses), and the driver's own pseudo-registers.
+    /// refuses), the commands, and the driver's own pseudo-registers.
     pub fn write(&mut self, words: &[(u16, u16)]) -> Result<(), HwdepError> {
         for &(reg, value) in words {
             if latter::is_forbidden_word(latter::word(reg, value)) {
                 return Err(HwdepError::Forbidden(reg));
+            }
+            if is_command_register(reg) {
+                return Err(HwdepError::Command(reg));
             }
             if is_driver_register(reg) {
                 return Err(HwdepError::DriverRegister(reg));
@@ -501,6 +515,9 @@ mod tests {
             dev.write(&[(REG_LOOPBACK + 3, 1)]),
             Err(HwdepError::DriverRegister(_))
         ));
+        for reg in [0x3d43, 0x3d46, 0x3f97, 0x3f98, latter::REG_REFRESH, latter::REG_POLL] {
+            assert!(matches!(dev.write(&[(reg, 1)]), Err(HwdepError::Command(_))), "{reg:#06x}");
+        }
         for reg in [REG_EQD_RECORD, REG_CLOCK, REG_CLOCK + 2] {
             assert!(
                 matches!(dev.write(&[(reg, 1)]), Err(HwdepError::DriverRegister(_))),

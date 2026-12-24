@@ -17,8 +17,8 @@
 //! fully driven by a backend today. Every other profile is
 //! [`Support::SimulationOnly`]: `--mock` can show it. Two have more: the
 //! Fireface UCX II has an experimental class-compliant backend that has to
-//! be asked for (`crate::cc_device`), and the Fireface UCX can be read, see
-//! [`crate::ucx_device`].
+//! be asked for (`crate::cc_device`), and the Fireface UCX an experimental
+//! one over its own kernel driver ([`crate::ucx_device`]).
 
 use crate::channel::{
     rme_band_types, ChannelEq, ChannelId, ChannelType, EqBandType, EqParam, InputChannel,
@@ -274,19 +274,21 @@ impl DeviceProfile {
         self.inputs.get(idx).map_or(InputCaps::NONE, |s| s.caps)
     }
 
+    /// Whether input `idx` has the switch that [`Sensitivity`] models. The
+    /// "latter" units number their levels, in an order and with others that it
+    /// does not know: see [`Self::ref_levels`].
+    pub(crate) fn has_sensitivity(&self, idx: usize) -> bool {
+        self.protocol == ControlProtocol::VendorRequests
+            && self.input_caps(idx).has_sensitivity_switch()
+    }
+
     /// The reference levels `channel` switches between, in the unit's order;
     /// empty when there is no switch, or when it is the +4 dBu / -10 dBV one
     /// that [`Sensitivity`] models.
     pub fn ref_levels(&self, channel: ChannelId) -> &'static [&'static str] {
         match channel {
-            ChannelId::Input(i) => {
-                let caps = self.input_caps(i);
-                if caps.has_sensitivity_switch() {
-                    &[]
-                } else {
-                    caps.ref_levels
-                }
-            }
+            ChannelId::Input(i) if self.has_sensitivity(i) => &[],
+            ChannelId::Input(i) => self.input_caps(i).ref_levels,
             ChannelId::Playback(_) => &[],
             ChannelId::Output(o) => self.outputs.get(o / 2).map_or(&[], |p| p.ref_levels),
         }
@@ -296,6 +298,14 @@ impl DeviceProfile {
     pub fn eq_band_types(&self, band: usize) -> &'static [EqBandType] {
         use EqBandType::*;
         match self.protocol {
+            // The driver's control list and TotalMix (OroboroModular's
+            // notes): a bell or a shelf, and a low pass on band 3 only.
+            ControlProtocol::Latter { .. } if self.id == "ucx" => match band {
+                0 => &[Bell, LowShelf],
+                1 => &[Bell],
+                2 => &[Bell, HighShelf, LowPass],
+                _ => &[],
+            },
             ControlProtocol::Latter { .. } => rme_band_types(band),
             ControlProtocol::VendorRequests if band < 3 => &[Off, Bell, LowShelf, HighShelf],
             ControlProtocol::VendorRequests => &[],
@@ -342,9 +352,8 @@ impl DeviceProfile {
             .map(|(i, spec)| {
                 let mut ch =
                     InputChannel::new(i, spec.name, spec.channel_type, self.output_pair_count());
-                ch.sensitivity = spec
-                    .caps
-                    .has_sensitivity_switch()
+                ch.sensitivity = self
+                    .has_sensitivity(i)
                     .then_some(Sensitivity::Plus4dBu);
                 ch
             })

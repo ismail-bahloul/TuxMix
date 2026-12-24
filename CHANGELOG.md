@@ -10,12 +10,15 @@
 - Fireface UCX II (experimental): the EQ and the low cut of every input and
   output, high pass and low pass types included. They show what the unit
   reports. Not tested on a unit yet.
-- Fireface UCX, experimental and read-only: with realbogart's
+- Fireface UCX (the first one), experimental: with realbogart's
   [snd-fireface-ucx](https://github.com/realbogart/fireface-ucx-linux)
-  driver loaded, TuxMix shows the unit's meters, mixer, levels, preamps
-  and clock. It writes nothing to the unit. Playback routing set before
-  the driver was loaded is unknown and shows as off. Never run on a unit:
-  if you own one, please tell us what it shows. `--backend ucx` forces it.
+  driver loaded, TuxMix drives the mixer, output levels, balances and mutes,
+  stereo links, gains, 48 V, Hi-Z, the reference levels, the EQ and the low
+  cut, and shows the meters. Opening it changes nothing on the unit. Playback
+  routing set before the driver was loaded is unknown and shows as off, and
+  stays as it is until you move its fader. Never tried on a unit yet: turn
+  your monitors down first, and tell us what does not match. `--backend ucx`
+  forces it, `--backend ucx-ro` only shows the unit.
 
 ### Changed
 - GUI: the device card in the sidebar is one button. The settings icon had its
