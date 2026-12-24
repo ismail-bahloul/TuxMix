@@ -243,6 +243,9 @@ impl RmeDevice for DeviceHandle {
     fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
         delegate!(self, sync_fx_send_links())
     }
+    fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_input_pair_linked(pair, linked))
+    }
     fn set_input_link(&mut self, linked: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_input_link(linked))
     }
