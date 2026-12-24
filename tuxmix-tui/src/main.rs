@@ -62,232 +62,39 @@ enum DeviceHandle {
     #[cfg(feature = "alsa")]
     Cc(FirefaceCc<AlsaMidi>),
 }
-macro_rules! delegate {
-    ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
-        DeviceHandle::Mock(d) => d.$method($($arg),*),
-        DeviceHandle::Usb(d) => d.$method($($arg),*),
-        DeviceHandle::Ucx(d) => d.$method($($arg),*),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Real(d) => d.$method($($arg),*),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Cc(d) => d.$method($($arg),*),
-    } };
-    ($self:expr, $method:ident) => { match $self {
-        DeviceHandle::Mock(d) => d.$method(),
-        DeviceHandle::Usb(d) => d.$method(),
-        DeviceHandle::Ucx(d) => d.$method(),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Real(d) => d.$method(),
-        #[cfg(feature = "alsa")]
-        DeviceHandle::Cc(d) => d.$method(),
-    } };
-}
-impl RmeDevice for DeviceHandle {
-    fn model_name(&self) -> &str {
-        delegate!(self, model_name)
-    }
-    fn protocol_features(&self) -> bool {
-        delegate!(self, protocol_features)
-    }
-    fn read_only(&self) -> bool {
-        delegate!(self, read_only)
-    }
-    fn is_connected(&self) -> bool {
-        delegate!(self, is_connected)
-    }
-    fn stuck_controls(&self) -> Vec<String> {
-        delegate!(self, stuck_controls)
-    }
-    fn output_pair_count(&self) -> usize {
-        delegate!(self, output_pair_count)
-    }
-    fn profile(&self) -> &'static tuxmix_core::profile::DeviceProfile {
-        delegate!(self, profile)
-    }
-    fn open() -> Result<Self, tuxmix_core::Error> {
-        unreachable!()
-    }
-    fn inputs(&self) -> &[tuxmix_core::InputChannel] {
-        delegate!(self, inputs)
-    }
-    fn inputs_mut(&mut self) -> &mut [tuxmix_core::InputChannel] {
-        delegate!(self, inputs_mut)
-    }
-    fn playbacks(&self) -> &[tuxmix_core::PlaybackChannel] {
-        delegate!(self, playbacks)
-    }
-    fn playbacks_mut(&mut self) -> &mut [tuxmix_core::PlaybackChannel] {
-        delegate!(self, playbacks_mut)
-    }
-    fn outputs(&self) -> &[tuxmix_core::OutputChannel] {
-        delegate!(self, outputs)
-    }
-    fn outputs_mut(&mut self) -> &mut [tuxmix_core::OutputChannel] {
-        delegate!(self, outputs_mut)
-    }
-    fn settings(&self) -> &tuxmix_core::DeviceSettings {
-        delegate!(self, settings)
-    }
-    fn settings_mut(&mut self) -> &mut tuxmix_core::DeviceSettings {
-        delegate!(self, settings_mut)
-    }
-    fn set_volume(&mut self, ch: ChannelId, out: usize, v: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_volume(ch, out, v))
-    }
-    fn volume(&self, ch: ChannelId, out: usize) -> Result<f32, tuxmix_core::Error> {
-        delegate!(self, volume(ch, out))
-    }
-    fn set_pan(&mut self, ch: ChannelId, out: usize, p: i8) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pan(ch, out, p))
-    }
-    fn pan(&self, ch: ChannelId, out: usize) -> Result<i8, tuxmix_core::Error> {
-        delegate!(self, pan(ch, out))
-    }
-    fn write_crosspoint_raw(
-        &mut self,
-        ch: ChannelId,
-        out: usize,
-        volume: f32,
-        pan: i8,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, write_crosspoint_raw(ch, out, volume, pan))
-    }
-    fn set_mute(&mut self, ch: ChannelId, m: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_mute(ch, m))
-    }
-    fn mute(&self, ch: ChannelId) -> Result<bool, tuxmix_core::Error> {
-        delegate!(self, mute(ch))
-    }
-    fn set_solo(&mut self, ch: ChannelId, s: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_solo(ch, s))
-    }
-    fn solo(&self, ch: ChannelId) -> Result<bool, tuxmix_core::Error> {
-        delegate!(self, solo(ch))
-    }
-    fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phantom(idx, on))
-    }
-    fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pad(idx, on))
-    }
-    fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_gain(idx, gain))
-    }
-    fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_pitch(pitch_percent))
-    }
-    fn set_sensitivity(
-        &mut self,
-        idx: usize,
-        sensitivity: tuxmix_core::Sensitivity,
-    ) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_sensitivity(idx, sensitivity))
-    }
-    fn set_clock_source(&mut self, source: &str) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_clock_source(source))
-    }
-    fn set_sample_rate(&mut self, rate: u32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_sample_rate(rate))
-    }
-    fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_loopback(out, on))
-    }
-    fn set_ms_proc(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ms_proc(on))
-    }
-    fn set_an12(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_an12(on))
-    }
-    fn set_dim(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_dim(on))
-    }
-    fn set_eq_for_record(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq_for_record(on))
-    }
-    fn meter_post_fx(&self) -> Option<bool> {
-        delegate!(self, meter_post_fx())
-    }
-    fn set_meter_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_meter_post_fx(on))
-    }
-    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_optical_out_format(spdif))
-    }
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_cue(idx, on))
-    }
-    fn has_strip_settings(&self) -> bool {
-        delegate!(self, has_strip_settings())
-    }
-    fn set_phase_of(&mut self, ch: ChannelId, invert: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phase_of(ch, invert))
-    }
-    fn set_trim_of(&mut self, ch: ChannelId, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_trim_of(ch, db))
-    }
-    fn set_ms_of(&mut self, ch: ChannelId, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ms_of(ch, on))
-    }
-    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_no_trim(pair, on))
-    }
-    fn has_ms_proc(&self) -> bool {
-        delegate!(self, has_ms_proc())
-    }
-    fn sync_fx_send_links(&mut self) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, sync_fx_send_links())
-    }
-    fn set_input_link(&mut self, linked: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_input_link(linked))
-    }
-    // Not the trait's default: it says no input pair has a balance.
-    fn input_pan_is_balance(&self, idx: usize) -> bool {
-        delegate!(self, input_pan_is_balance(idx))
-    }
-    fn set_trim(&mut self, idx: usize, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_trim(idx, db))
-    }
-    fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_phase(idx, invert))
-    }
-    fn set_fx_send(&mut self, db: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_fx_send(db))
-    }
-    fn set_stereo_split(&mut self, pb: usize, split: bool) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_stereo_split(pb, split))
-    }
-    fn has_width(&self) -> bool {
-        delegate!(self, has_width())
-    }
-    fn set_width_of(&mut self, ch: ChannelId, width: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_width_of(ch, width))
-    }
-    fn width_of(&self, ch: ChannelId) -> Option<f32> {
-        delegate!(self, width_of(ch))
-    }
-    fn set_width(&mut self, width: f32) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_width(width))
-    }
-    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_ref_level(idx, raw))
-    }
-    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, set_eq(channel, param))
-    }
-    fn capture_scene(&self) -> tuxmix_core::Scene {
-        delegate!(self, capture_scene)
-    }
-    fn apply_scene(&mut self, s: &tuxmix_core::Scene) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, apply_scene(s))
-    }
-    // Not the trait's default, which would hide the ALSA backend's own.
-    fn restore_auto_scene(&mut self, s: &tuxmix_core::Scene) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, restore_auto_scene(s))
-    }
-    fn poll_events(&mut self) -> Result<(), tuxmix_core::Error> {
-        delegate!(self, poll_events)
+
+/// Every call to the unit goes straight to its backend: there is no list of
+/// methods to keep up to date. A method left out of such a list ran the
+/// trait's default instead of the backend's own, without a word (#145, #218).
+impl std::ops::Deref for DeviceHandle {
+    type Target = dyn RmeDevice;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            DeviceHandle::Mock(d) => d,
+            DeviceHandle::Usb(d) => d,
+            DeviceHandle::Ucx(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d,
+        }
     }
 }
+
+impl std::ops::DerefMut for DeviceHandle {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            DeviceHandle::Mock(d) => d,
+            DeviceHandle::Usb(d) => d,
+            DeviceHandle::Ucx(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d,
+        }
+    }
+}
+
 impl DeviceHandle {
     /// Opens the real hardware. `backend` forces a specific path
     /// (`"alsa"` or `"usb"`) — anything else (including `None`) auto-

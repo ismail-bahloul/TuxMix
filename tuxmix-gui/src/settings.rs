@@ -21,7 +21,6 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Color, Element, Length};
 
-use tuxmix_core::RmeDevice;
 
 use crate::app::{Message, ResetMix, TuxMix};
 use crate::theme;
