@@ -19,9 +19,10 @@
 //! `(GPL-2.0 WITH Linux-syscall-note) OR MIT`. This module mirrors it; a
 //! test pins the ioctl numbers so a change on either side shows.
 //!
-//! This is the transport only: no `RmeDevice` uses it yet. The reading
-//! half can be tried on a unit with `cargo run -p tuxmix-core --example
-//! ucx-probe`, which never writes.
+//! This is the transport only. [`crate::ucx_device`] reads a unit through
+//! it, on a node opened read-only; nothing uses the writing half yet. The
+//! reading half can be tried on a unit with `cargo run -p tuxmix-core
+//! --example ucx-probe`, which never writes.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -76,18 +77,41 @@ pub trait HwdepIo {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// An `_IOR` ioctl that fills `buf`.
     fn ioctl_read(&mut self, request: u64, buf: &mut [u8]) -> io::Result<()>;
+    /// Makes the next `read` start the register table over.
+    fn rewind(&mut self) -> io::Result<()>;
 }
 
 /// The hwdep node as a file.
-pub struct FileIo(File);
+pub struct FileIo {
+    file: File,
+    path: PathBuf,
+    writable: bool,
+}
+
+impl FileIo {
+    fn open(path: &Path, writable: bool) -> io::Result<Self> {
+        Ok(Self {
+            file: Self::open_file(path, writable)?,
+            path: path.to_path_buf(),
+            writable,
+        })
+    }
+
+    fn open_file(path: &Path, writable: bool) -> io::Result<File> {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(writable)
+            .open(path)
+    }
+}
 
 impl HwdepIo for FileIo {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        self.file.write(buf)
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+        self.file.read(buf)
     }
 
     fn ioctl_read(&mut self, request: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -95,12 +119,19 @@ impl HwdepIo for FileIo {
         // SAFETY: the request is one of this module's `_IOR` numbers, whose
         // size field matches `buf`'s length (checked by the callers), so
         // the kernel writes inside `buf`.
-        let r = unsafe { libc::ioctl(self.0.as_raw_fd(), request as _, buf.as_mut_ptr()) };
+        let r = unsafe { libc::ioctl(self.file.as_raw_fd(), request as _, buf.as_mut_ptr()) };
         if r < 0 {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
         }
+    }
+
+    /// A new open file: the driver hands the table out once per open file
+    /// (`ucx_hwdep.h`), and the node has no seek.
+    fn rewind(&mut self) -> io::Result<()> {
+        self.file = Self::open_file(&self.path, self.writable)?;
+        Ok(())
     }
 }
 
@@ -166,29 +197,40 @@ pub fn node_in(proc_hwdep: &str, dev_dir: &Path) -> Option<PathBuf> {
 /// A Fireface UCX's DSP, through `snd-fireface-ucx`'s hwdep node.
 pub struct UcxHwdep<I: HwdepIo = FileIo> {
     io: I,
+    /// The table was read: the next reading has to start it over.
+    table_read: bool,
+}
+
+/// The first UCX's hwdep node on this system.
+fn find_node() -> Result<PathBuf, HwdepError> {
+    let proc = std::fs::read_to_string("/proc/asound/hwdep").unwrap_or_default();
+    node_in(&proc, Path::new("/dev/snd")).ok_or(HwdepError::NotFound)
 }
 
 impl UcxHwdep<FileIo> {
     /// The first UCX on the system.
     pub fn find() -> Result<Self, HwdepError> {
-        let proc = std::fs::read_to_string("/proc/asound/hwdep").unwrap_or_default();
-        let node = node_in(&proc, Path::new("/dev/snd")).ok_or(HwdepError::NotFound)?;
-        Self::open(&node)
+        Self::open(&find_node()?)
+    }
+
+    /// The first UCX on the system, on a node opened for reading only:
+    /// [`Self::write`] fails there, refused by the kernel.
+    pub fn find_read_only() -> Result<Self, HwdepError> {
+        Ok(Self::with_io(FileIo::open(&find_node()?, false)?))
     }
 
     /// The UCX behind hwdep node `path`.
     pub fn open(path: &Path) -> Result<Self, HwdepError> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)?;
-        Ok(Self::with_io(FileIo(file)))
+        Ok(Self::with_io(FileIo::open(path, true)?))
     }
 }
 
 impl<I: HwdepIo> UcxHwdep<I> {
     pub fn with_io(io: I) -> Self {
-        Self { io }
+        Self {
+            io,
+            table_read: false,
+        }
     }
 
     pub fn status(&mut self) -> Result<Status, HwdepError> {
@@ -204,8 +246,14 @@ impl<I: HwdepIo> UcxHwdep<I> {
 
     /// Every register the driver knows, by register (mixer gains carry
     /// bit 14, see `latter::mix_reg`). The unit reports no mixer gain:
-    /// those present are the ones the host wrote since the driver loaded.
+    /// those present are the ones the host wrote since the driver loaded,
+    /// and the hardware inputs' that the driver worked out from the unit's
+    /// stand-alone mix (`ucx_sa_reply`).
     pub fn registers(&mut self) -> Result<BTreeMap<u16, u16>, HwdepError> {
+        if self.table_read {
+            self.io.rewind()?;
+        }
+        self.table_read = true;
         let mut buf = vec![0u8; REGS_BYTES];
         let mut len = 0;
         // One read normally returns the whole table; later reads of the
@@ -278,6 +326,38 @@ impl<I: HwdepIo> UcxHwdep<I> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_register_table_reads_again() {
+        let fake = FakeDriver {
+            table: vec![0x1208_0001, 0x4002_9000],
+            ..Default::default()
+        };
+        let mut dev = UcxHwdep::with_io(fake);
+        let first = dev.registers().unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(dev.registers().unwrap(), first, "not an empty table");
+        dev.io.table[0] = 0x1208_0002;
+        assert_eq!(dev.registers().unwrap()[&0x1208], 2);
+    }
+
+    #[test]
+    fn a_read_only_node_refuses_writes_and_reads_again() {
+        // Any file will do: what matters is how it is opened.
+        let path = std::env::temp_dir().join(format!("tuxmix-ucx-ro-{}", std::process::id()));
+        std::fs::write(&path, 0x1208_0001u32.to_ne_bytes()).unwrap();
+        let mut dev = UcxHwdep::with_io(FileIo::open(&path, false).unwrap());
+        for _ in 0..2 {
+            assert_eq!(dev.registers().unwrap()[&0x1208], 1);
+        }
+        assert!(matches!(dev.write(&[(0x1208, 2)]), Err(HwdepError::Io(_))));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            0x1208_0001u32.to_ne_bytes(),
+            "nothing reached it"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// A stand-in for the driver: a register table, canned meters and
     /// status, and a record of every write call.
     #[derive(Default)]
@@ -313,6 +393,11 @@ mod tests {
             }
             self.read_pos += words;
             Ok(words * 4)
+        }
+
+        fn rewind(&mut self) -> io::Result<()> {
+            self.read_pos = 0;
+            Ok(())
         }
 
         fn ioctl_read(&mut self, request: u64, buf: &mut [u8]) -> io::Result<()> {

@@ -60,6 +60,10 @@ pub struct MockBabyfacePro {
     /// `TUXMIX_MOCK_DISCONNECT` so the disconnected chip can be looked at
     /// without unplugging anything, and flippable at runtime for tests.
     connected: bool,
+    /// Whether this mock answers as a unit that is only shown (see
+    /// `RmeDevice::read_only`), for the UIs' tests. Its setters still work,
+    /// so a test sees what the UI let through.
+    read_only: bool,
     /// Whether inputs 4 and up answer as a Babyface's hardware stereo
     /// sources, whose pan is the pair's balance (see
     /// `RmeDevice::input_pan_is_balance`). Off by default; tests turn it
@@ -193,6 +197,7 @@ impl MockBabyfacePro {
             // disconnected chip is screenshotted without unplugging
             // anything.
             connected: std::env::var_os("TUXMIX_MOCK_DISCONNECT").is_none(),
+            read_only: false,
             stereo_input_balance: false,
             main_out: None,
             meter_post_fx: false,
@@ -245,6 +250,12 @@ impl MockBabyfacePro {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// Point this mock at "only shown", or back. See the field's own
+    /// comment.
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
     }
 
     /// Give this mock a driver whose Main can move (see
@@ -349,6 +360,10 @@ impl RmeDevice for MockBabyfacePro {
 
     fn protocol_features(&self) -> bool {
         self.protocol_features
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
     }
 
     fn is_connected(&self) -> bool {

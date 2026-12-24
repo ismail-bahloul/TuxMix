@@ -186,6 +186,13 @@ pub fn unsupported_hint_in(root: &Path) -> Option<String> {
     if let Some(elsewhere) = u.elsewhere {
         hint.push_str(&format!(" Meanwhile, {elsewhere}."));
     }
+    // Not in class-compliant mode, where that driver does not bind.
+    if u.profile == Some("ucx") && !name.contains("class-compliant") {
+        hint.push_str(
+            " With snd-fireface-ucx loaded, TuxMix shows the unit's levels and settings, \
+             read-only (experimental).",
+        );
+    }
     if let Some(id) = u.profile {
         hint.push_str(&format!(
             " `TUXMIX_MOCK_MODEL={id} tuxmix --mock` shows its layout."
@@ -254,6 +261,7 @@ mod tests {
             "{hint}"
         );
         assert!(!hint.contains("23456789"), "the serial stays out: {hint}");
+        assert!(hint.contains("read-only"), "{hint}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

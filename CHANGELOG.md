@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- Fireface UCX, experimental and read-only: with realbogart's
+  [snd-fireface-ucx](https://github.com/realbogart/fireface-ucx-linux)
+  driver loaded, TuxMix shows the unit's meters, mixer, levels, preamps
+  and clock. It writes nothing to the unit. Playback routing set before
+  the driver was loaded is unknown and shows as off. Never run on a unit:
+  if you own one, please tell us what it shows. `--backend ucx` forces it.
+
 ### Changed
 - GUI: the device card in the sidebar is one button. The settings icon had its
   own hover area for the same action.

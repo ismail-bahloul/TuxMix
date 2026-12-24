@@ -47,14 +47,21 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
         .model_name()
         .strip_suffix(" (mock)")
         .unwrap_or_else(|| state.device.model_name());
+    let (verb, model) = if state.device.read_only() {
+        ("Showing", state.device.canonical_model())
+    } else {
+        ("Driving", model)
+    };
     let device = format!(
-        "Driving {model} ({})",
+        "{verb} {model} ({})",
         if !state.connected {
             "disconnected"
         } else if state.no_device.is_some() {
             "demo"
         } else if state.device.is_mock() {
             "simulated"
+        } else if state.device.read_only() {
+            "read only"
         } else if !state.device.protocol_features() {
             "class-compliant"
         } else {

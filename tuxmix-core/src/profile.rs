@@ -16,7 +16,7 @@
 //! the one its unit uses ([`ControlProtocol`]). Only the Babyface Pro FS is
 //! driven by a backend today. Every other profile is
 //! [`Support::SimulationOnly`]: `--mock` can show it, nothing writes to
-//! such a unit.
+//! such a unit (the Fireface UCX can be read, see [`crate::ucx_device`]).
 
 use crate::channel::{
     ChannelType, InputChannel, ChannelEq, OutputChannel, PlaybackChannel, Sensitivity,
@@ -123,7 +123,8 @@ pub struct DeviceFeatures {
 pub enum Support {
     /// A backend reads and writes the unit; checked on hardware.
     Driven,
-    /// Topology only, for `--mock`: nothing in TuxMix talks to this unit.
+    /// Topology only, for `--mock`: nothing in TuxMix writes to this unit.
+    /// The Fireface UCX can also be shown, see [`crate::ucx_device`].
     SimulationOnly,
 }
 
