@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- TUI: `?` lists every key, `D` dims the Main output and `M` puts it in mono.
 - Fireface UCX, experimental and read-only: with realbogart's
   [snd-fireface-ucx](https://github.com/realbogart/fireface-ucx-linux)
   driver loaded, TuxMix shows the unit's meters, mixer, levels, preamps
@@ -11,6 +12,9 @@
   if you own one, please tell us what it shows. `--backend ucx` forces it.
 
 ### Changed
+- TUI: it fits an 80 by 24 terminal, with every strip in view and nothing cut
+  off. A section with more strips than fit follows the cursor, and the Matrix
+  view scrolls up and down too.
 - GUI: the device card in the sidebar is one button. The settings icon had its
   own hover area for the same action.
 - The WirePlumber rule for the card moved to the kernel driver, whose package
@@ -20,6 +24,9 @@
   updated.
 
 ### Fixed
+- TUI: in the Matrix view, the keys of a strip still acted on the last selected
+  one, out of sight, 48 V included. They do nothing there now.
+- TUI: 44.1 kHz was shown as 44 kHz.
 - TUI: moving the fader of a linked AS1/2 or ADAT input pair put its balance
   hard right and turned its left side off.
 - The width of a strip was left out of undo, snapshots and scenes: undo after
