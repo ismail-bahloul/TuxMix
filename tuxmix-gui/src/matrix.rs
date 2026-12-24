@@ -38,7 +38,7 @@ use iced::keyboard::Modifiers;
 use iced::widget::{column, container, mouse_area, row, scrollable, text};
 use iced::{Color, Element, Length};
 
-use tuxmix_core::{ChannelId, ChannelType, RmeDevice};
+use tuxmix_core::{ChannelId, ChannelType};
 
 use crate::app::{channel_hidden, out_label, pair_bus_label, short_label, Message, TuxMix};
 use crate::theme;
@@ -966,7 +966,7 @@ mod tests {
         shown_output_pairs, shown_rows, GridDims, RowSource,
     };
     use crate::app::{new, update, Message};
-    use tuxmix_core::{ChannelId, RmeDevice};
+    use tuxmix_core::ChannelId;
 
     /// The Matrix names an output pair as its strip does in the Mixer.
     #[test]

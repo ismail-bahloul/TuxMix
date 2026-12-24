@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- TUI: `?` lists every key, `D` dims the Main output and `M` puts it in mono.
 - Fireface 802 in class-compliant mode (experimental, not the 802 FS): the
   mixer, output volumes, mute, solo, phase, the gain of AN1-8, 48 V and Hi-Z
   on AN9-12, the output reference levels and the meters. Not tested on a unit
@@ -23,6 +24,9 @@
   if you own one, please tell us what it shows. `--backend ucx` forces it.
 
 ### Changed
+- TUI: it fits an 80 by 24 terminal, with every strip in view and nothing cut
+  off. A section with more strips than fit follows the cursor, and the Matrix
+  view scrolls up and down too.
 - GUI: the device card in the sidebar is one button. The settings icon had its
   own hover area for the same action.
 - The WirePlumber rule for the card moved to the kernel driver, whose package
@@ -32,6 +36,9 @@
   updated.
 
 ### Fixed
+- TUI: in the Matrix view, the keys of a strip still acted on the last selected
+  one, out of sight, 48 V included. They do nothing there now.
+- TUI: 44.1 kHz was shown as 44 kHz.
 - Fireface UCX II (experimental): the phase of an input was inverted twice,
   which cancels out, and its mute left its mixer levels up. Mute, solo, undo
   and scenes no longer switch off routes set outside TuxMix, which show as
