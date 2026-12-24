@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- TUI: `?` lists every key, `D` dims the Main output and `M` puts it in mono.
 - Fireface UCX II (experimental): the reference levels of the analog inputs
   and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
   TUI (`v`, `z`). Undo, snapshots and scenes leave the output levels alone, so
@@ -21,6 +22,9 @@
   forces it, `--backend ucx-ro` only shows the unit.
 
 ### Changed
+- TUI: it fits an 80 by 24 terminal, with every strip in view and nothing cut
+  off. A section with more strips than fit follows the cursor, and the Matrix
+  view scrolls up and down too.
 - GUI: the device card in the sidebar is one button. The settings icon had its
   own hover area for the same action.
 - The WirePlumber rule for the card moved to the kernel driver, whose package
@@ -30,6 +34,9 @@
   updated.
 
 ### Fixed
+- TUI: in the Matrix view, the keys of a strip still acted on the last selected
+  one, out of sight, 48 V included. They do nothing there now.
+- TUI: 44.1 kHz was shown as 44 kHz.
 - Fireface UCX II (experimental): the phase of an input was inverted twice,
   which cancels out, and its mute left its mixer levels up. Mute, solo, undo
   and scenes no longer switch off routes set outside TuxMix, which show as

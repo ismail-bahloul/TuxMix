@@ -12,7 +12,6 @@
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
-use tuxmix_core::RmeDevice;
 
 use crate::app::{Message, TuxMix};
 use crate::theme;

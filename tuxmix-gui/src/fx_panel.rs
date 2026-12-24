@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use iced::widget::{button, column, container, pick_list, row, text};
 use iced::{Element, Length};
 use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType, RunError};
-use tuxmix_core::RmeDevice;
 
 use crate::app::{Message, TuxMix};
 use crate::theme;
