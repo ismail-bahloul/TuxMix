@@ -22,7 +22,13 @@
 # Requires: pipewire, wireplumber, python3, pactl (pipewire-pulse).
 set -u
 
-RULE="${WIREPLUMBER_RME_RULE:-$HOME/.config/wireplumber/wireplumber.conf.d/51-rme.conf}"
+# The rule comes with the kernel driver; a personal copy wins over it.
+USER_RULES="$HOME/.config/wireplumber/wireplumber.conf.d"
+SHIPPED_RULE=/usr/share/wireplumber/wireplumber.conf.d/51-rme-babyface-pro.conf
+RULE="${WIREPLUMBER_RME_RULE:-}"
+for f in "$USER_RULES/51-rme.conf" "$USER_RULES/51-rme-babyface-pro.conf" "$SHIPPED_RULE"; do
+	[ -z "$RULE" ] && [ -f "$f" ] && RULE=$f
+done
 VARIANT=current
 QUANTA=
 DUR=60
@@ -204,6 +210,16 @@ for line in open(src_path).read().splitlines():
 open(out_path, "w").write("\n".join(out) + "\n")
 PY
 }
+
+if [ ! -f "$RULE" ]; then
+	echo "error: no WirePlumber rule for the card (see the kernel driver's docs/install.md)" >&2
+	exit 1
+fi
+if [ "$VARIANT" != current ] && [ ! -w "$RULE" ]; then
+	echo "error: --variant $VARIANT edits the rule; make a personal copy first:" >&2
+	echo "  install -Dm644 $RULE $USER_RULES/$(basename "$RULE")" >&2
+	exit 1
+fi
 
 ERRDIR=$(mktemp -d)
 BACKUP=$(mktemp)

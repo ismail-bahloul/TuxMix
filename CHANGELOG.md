@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+- The WirePlumber rule for the card moved to the kernel driver, whose package
+  installs it, and names the ports after the card's channels. A copy made from
+  `tools/alsa/wireplumber-rme.conf` still wins over it: remove
+  `~/.config/wireplumber/wireplumber.conf.d/51-rme.conf` once the driver is
+  updated.
+
 ### Fixed
 - The width of a strip was left out of undo, snapshots and scenes: undo after
   a width change undid the edit before it. A snapshot saved by an older

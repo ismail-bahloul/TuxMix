@@ -7995,8 +7995,8 @@ fn auto_quantum_label(force_quantum: u32, card: Option<CardStream>) -> String {
 /// The latency line, from the card's own stream when it is playing: the
 /// quantum is only the graph's, and the sound server may open the card with
 /// a fixed hardware period of its own (WirePlumber's `api.alsa.period-size`
-/// in IRQ mode; `tools/alsa/wireplumber-rme.conf` pinned 256 until
-/// 2026-10-21 and no longer does, but a user rule still can). Then
+/// in IRQ mode; the project's own rule, now shipped with the kernel driver,
+/// pinned 256 until 2026-10-21 and an old copy of it still can). Then
 /// the buffer size above does not reach the card, and this says so instead
 /// of showing the quantum's latency as the card's.
 fn latency_readout(state: &TuxMix, clock: PwClock) -> Element<'_, Message> {
