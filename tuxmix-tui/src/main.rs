@@ -715,7 +715,10 @@ fn run(
     dev: &mut DeviceHandle,
     loaded_json: Option<String>,
 ) -> io::Result<()> {
-    let mut screen = Screen::default();
+    let mut screen = Screen {
+        notice: dev.opening_notice(),
+        ..Screen::default()
+    };
     let mut section: usize = 0; // 0=inputs, 1=playbacks, 2=outputs
     let mut channel: usize = 0;
     // The active SUBMIX output (TotalMix: clicking a hardware output
@@ -797,7 +800,7 @@ fn run(
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
-                    screen.refused = None;
+                    screen.notice = None;
                     if let Some(view) = eq_view.as_mut() {
                         match k.code {
                             KeyCode::Esc => eq_view = None,
@@ -1058,7 +1061,7 @@ fn run(
                         }
                         // The control room's Dim and Mono, on the unit's Main.
                         KeyCode::Char(c @ ('D' | 'M')) if dev.protocol_features() => {
-                            screen.refused = toggle_main(dev, c == 'M').err().map(|e| e.to_string());
+                            screen.notice = toggle_main(dev, c == 'M').err().map(|e| e.to_string());
                         }
                         // Active SUBMIX output cycle (TotalMix: each hardware
                         // output has its own matrix — the input/playback
@@ -1306,8 +1309,9 @@ struct Screen {
     /// `?`: the list of every key.
     help: bool,
     help_row: usize,
-    /// Why the last key was refused, until the next one.
-    refused: Option<String>,
+    /// What to know about the unit when it opens, or why the last key was
+    /// refused. Shown until the next key.
+    notice: Option<String>,
 }
 
 /// Where a key acts.
@@ -1644,8 +1648,8 @@ fn ui(
         render_help(f, area, Can::unit(dev), &mut screen.help_row);
         return;
     }
-    let status = match &screen.refused {
-        Some(why) => Line::from(why.clone().fg(Color::Red)),
+    let status = match &screen.notice {
+        Some(text) => Line::from(text.clone().fg(SOLO_COLOR).bold()),
         None => status_line(dev, sel_out, selected_channel_id(dev, sel_sec, sel_chan)),
     };
     f.render_widget(Paragraph::new(status), status_area);
@@ -2681,6 +2685,19 @@ mod tests {
         toggle_main(&mut dev, false).unwrap();
         toggle_main(&mut dev, true).unwrap();
         assert!(!dev.settings().dim && !dev.settings().main_mono);
+    }
+
+    /// The notice takes the status line, whole, in 80 columns.
+    #[test]
+    fn a_notice_shows_in_place_of_the_status() {
+        let dev = DeviceHandle::open_mock();
+        assert_eq!(dev.opening_notice(), None, "nothing to say about the simulation");
+        let text = "Experimental, little tried on a Fireface UCX II: turn your monitors down first.";
+        let mut screen = Screen {
+            notice: Some(text.into()),
+            ..Screen::default()
+        };
+        assert_eq!(drawn(&dev, &mut screen, 80, 24, (0, 0))[1].trim_end(), text);
     }
 
     /// 44100 Hz used to read "44 kHz".

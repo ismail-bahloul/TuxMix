@@ -2413,7 +2413,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         }
     }
     let stuck = device.stuck_controls();
-    let read_only = device.read_only();
+    let notice = opening_notice(&device, &stuck);
     let n_inputs = device.inputs().len();
     let n_playbacks = device.playbacks().len();
     let n_outputs = device.outputs().len();
@@ -2488,7 +2488,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_in_tray: true,
         protect_monitors: false,
         window_hidden: false,
-        notice: opening_notice(read_only, &stuck),
+        notice,
         notice_undo: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
@@ -2624,8 +2624,8 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.no_device = None;
     state.device_hint = None;
     state.connected = state.device.is_connected();
-    if state.device.read_only() {
-        state.notice = opening_notice(true, &[]);
+    if let Some(n) = opening_notice(&state.device, &[]) {
+        state.notice = Some(n);
     }
     state.last_saved_json = None;
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -2676,7 +2676,7 @@ fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
     state.connected = true;
     // A new session: the driver's Host FX Switch is off until told again.
     state.fx_dirty = state.host_fx.active().then(Instant::now);
-    if let Some(n) = opening_notice(state.device.read_only(), &state.device.stuck_controls()) {
+    if let Some(n) = opening_notice(&state.device, &state.device.stuck_controls()) {
         state.notice = Some(n);
     }
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
@@ -6144,16 +6144,21 @@ fn fail(state: &mut TuxMix, what: &str, error: &dyn std::fmt::Display) {
     state.notice = Some((text, Instant::now()));
 }
 
-/// What to say when a device opens: that it is only shown, or that some of
-/// its controls are stuck.
-fn opening_notice(read_only: bool, stuck: &[String]) -> Option<(String, Instant)> {
-    if read_only {
+/// What to say when a device opens: that it is only shown, that its backend
+/// is experimental, or that some of its controls are stuck.
+fn opening_notice(device: &DeviceHandle, stuck: &[String]) -> Option<(String, Instant)> {
+    if device.read_only() {
         return Some((
             "Read only, experimental: TuxMix shows this unit and does not change it. \
              Playback routing set before its driver loaded is unknown and shows as off."
                 .to_string(),
             Instant::now(),
         ));
+    }
+    if let Some(text) = device.opening_notice() {
+        log::warn!("{text}");
+        // Dated ahead: it has to be read before anything is touched.
+        return Some((text, Instant::now() + NOTICE_FOR * 3));
     }
     stuck_notice(stuck)
 }

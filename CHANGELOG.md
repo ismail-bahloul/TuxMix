@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- An experimental unit says so when it opens, in the GUI and the TUI, and asks
+  to turn the monitors down first.
 - TUI: `?` lists every key, `D` dims the Main output and `M` puts it in mono.
 - Fireface UCX II (experimental): the reference levels of the analog inputs
   and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
