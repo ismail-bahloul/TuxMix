@@ -31,6 +31,10 @@
   which cancels out, and its mute left its mixer levels up. Mute, solo, undo
   and scenes no longer switch off routes set outside TuxMix, which show as
   off. Found by reading oscmix, not tested on a unit yet.
+- Fireface UCX II (experimental): moving the fader or the pan of a linked
+  input pair put both inputs on the right side only. Linking two inputs also
+  places them left and right now, and scenes keep the links. Not tested on a
+  unit yet.
 - The width of a strip was left out of undo, snapshots and scenes: undo after
   a width change undid the edit before it. A snapshot saved by an older
   version does not hold the widths and leaves them as they are.

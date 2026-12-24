@@ -51,7 +51,7 @@ use crate::channel::{
     rme_band_types, ChannelEq, ChannelId, EqBand, EqParam, InputChannel, OutputChannel,
     PlaybackChannel,
 };
-use crate::device::{DeviceSettings, RmeDevice};
+use crate::device::{join_panned_inputs, split_panned_inputs, DeviceSettings, RmeDevice};
 use crate::latter;
 use crate::profile::DeviceProfile;
 use crate::{Error, Scene, Sensitivity};
@@ -311,6 +311,24 @@ impl<I: MidiIo> FirefaceCc<I> {
 
     fn input_linked(&self, i: usize) -> bool {
         self.input_pair_linked(i / 2)
+    }
+
+    /// Links or splits input pair `pair` in the model, its levels and pans
+    /// included. `false` when it already was.
+    fn adopt_input_link(&mut self, pair: usize, linked: bool) -> bool {
+        if self.input_pair_linked(pair) == linked {
+            return false;
+        }
+        let states: Vec<bool> = (0..self.inputs.len() / 2)
+            .map(|p| if p == pair { linked } else { self.input_pair_linked(p) })
+            .collect();
+        self.settings.input_pair_link = states;
+        if linked {
+            join_panned_inputs(&mut self.inputs, pair * 2);
+        } else {
+            split_panned_inputs(&mut self.inputs, pair * 2);
+        }
+        true
     }
 
     /// The gains of source `channel` towards the two sides of pair `p`,
@@ -712,6 +730,22 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         })
     }
 
+    /// The two sides of a linked pair share a balance, see `Self::sides`.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        self.input_linked(idx)
+    }
+
+    /// Linking puts the pair left and right, each side at its level;
+    /// unlinking leaves them there. What shows as off is not written.
+    fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        self.in_range(ChannelId::Input(pair * 2 + 1), None)?;
+        if !self.adopt_input_link(pair, linked) || !linked {
+            return Ok(());
+        }
+        self.write_silence(ChannelId::Input(pair * 2))?;
+        self.write_silence(ChannelId::Input(pair * 2 + 1))
+    }
+
     fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
         self.in_range(channel, None)?;
         match channel {
@@ -873,13 +907,17 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
     }
 
     fn capture_scene(&self) -> Scene {
+        let mut settings = self.settings.clone();
+        // Every pair, so that a scene also brings a default link back.
+        settings.input_pair_link =
+            (0..self.inputs.len() / 2).map(|p| self.input_pair_linked(p)).collect();
         Scene {
             name: "Untitled".into(),
             model: self.profile.model_name.into(),
             inputs: self.inputs.clone(),
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
-            settings: self.settings.clone(),
+            settings,
             widths: Vec::new(),
         }
     }
@@ -887,6 +925,12 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
         let pairs = self.output_pair_count();
+        // First: a level and a pan mean something else on a linked pair.
+        for (pair, linked) in scene.settings.input_pair_link.iter().enumerate() {
+            if pair * 2 + 1 < self.inputs.len() {
+                self.adopt_input_link(pair, *linked);
+            }
+        }
         for (i, s) in scene.inputs.iter().enumerate().take(self.inputs.len()) {
             self.inputs[i].name.clone_from(&s.name);
             for p in 0..pairs.min(s.volumes.len()).min(s.pans.len()) {
@@ -1074,6 +1118,63 @@ mod tests {
         assert_eq!(reg_of(&w, latter::mix_reg(2, src0)), Some(0x9000));
         assert_eq!(reg_of(&w, latter::mix_reg(3, src0)), Some(0));
         assert_eq!(reg_of(&w, latter::mix_reg(3, src0 + 1)), Some(0x9000));
+    }
+
+    /// A linked pair used to end up on its right side: the default setters
+    /// pan its two inputs hard left and hard right, and each pan became the
+    /// balance of both.
+    #[test]
+    fn a_linked_input_pair_goes_left_and_right() {
+        let (mut dev, port) = ucx2();
+        assert!(dev.input_pair_linked(2));
+        let cells = [(2, 4), (3, 4), (2, 5), (3, 5)].map(|(o, i)| latter::mix_reg(o, i));
+        let sent = |port: &Port| {
+            let w = port.sent();
+            cells.map(|r| reg_of(&w, r))
+        };
+        dev.set_input_volume(2, 0, 1, 1.0).unwrap();
+        assert_eq!(sent(&port), [Some(0x9000), Some(0), Some(0), Some(0x9000)]);
+        dev.set_input_pair_pan(2, 1, 100).unwrap();
+        assert_eq!(sent(&port), [Some(0), Some(0), Some(0), Some(0x9000)]);
+        assert_eq!(dev.input_pair_pan(2, 1), 100);
+        dev.set_input_volume(2, 0, 1, 1.0).unwrap();
+        assert_eq!(dev.input_pair_pan(2, 1), 100, "the fader keeps the balance");
+    }
+
+    #[test]
+    fn linking_inputs_puts_them_left_and_right() {
+        let (mut dev, port) = ucx2();
+        assert!(!dev.input_pair_linked(0));
+        dev.set_input_volume(0, 0, 1, 1.0).unwrap();
+        dev.set_input_volume(0, 1, 1, 0.5).unwrap();
+        let split = dev.capture_scene();
+        port.sent();
+        dev.set_input_pair_linked(0, true).unwrap();
+        // The other output pairs show as off: no word goes to them.
+        let (l, r) = (latter::mix_coef(32768), latter::mix_coef(16384));
+        assert_eq!(port.sent(), [
+            (latter::mix_reg(2, 0), l),
+            (latter::mix_reg(3, 0), 0),
+            (latter::mix_reg(2, 1), 0),
+            (latter::mix_reg(3, 1), r),
+        ]);
+        assert_eq!(dev.volume(ChannelId::Input(1), 1).unwrap(), 1.0);
+        assert_eq!(dev.input_pair_pan(0, 1), -50);
+        // Splitting changes nothing that is heard.
+        dev.set_input_pair_linked(0, false).unwrap();
+        assert!(port.sent().is_empty());
+        assert_eq!(dev.volume(ChannelId::Input(1), 1).unwrap(), 0.5);
+        assert_eq!(dev.pan(ChannelId::Input(0), 1).unwrap(), -100);
+        assert_eq!(dev.pan(ChannelId::Input(1), 1).unwrap(), 100);
+        // A scene brings its links back, with the pans that go with them.
+        dev.set_input_pair_linked(0, true).unwrap();
+        port.sent();
+        dev.apply_scene(&split).unwrap();
+        assert!(!dev.input_pair_linked(0));
+        let half = latter::mix_coef(23170);
+        let w = port.sent();
+        assert_eq!(reg_of(&w, latter::mix_reg(2, 0)), Some(half));
+        assert_eq!(reg_of(&w, latter::mix_reg(3, 0)), Some(half));
     }
 
     #[test]

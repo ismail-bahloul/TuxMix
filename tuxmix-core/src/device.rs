@@ -1493,6 +1493,29 @@ pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usiz
     }
 }
 
+/// Joins input pair `left`/`left + 1` of a unit that mixes a linked pair as
+/// left and right with a shared balance, and an unlinked input with a pan of
+/// its own ([`crate::channel::pan_split`]): each side keeps its level, and
+/// the louder one is the strip's. Writes nothing.
+pub(crate) fn join_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
+        for out in 0..l.volumes.len().min(r.volumes.len()) {
+            let (volume, pan) = balance_join(l.volumes[out], r.volumes[out]);
+            (l.volumes[out], l.pans[out]) = (volume, pan);
+            (r.volumes[out], r.pans[out]) = (volume, pan);
+        }
+    }
+}
+
+/// The inverse of [`join_panned_inputs`]: each side takes the level it
+/// really sends and stays hard left or right. Writes nothing.
+pub(crate) fn split_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
+    split_input_model(inputs, left);
+    for (ch, pan) in inputs.iter_mut().skip(left).zip([-100, 100]) {
+        ch.pans.fill(pan);
+    }
+}
+
 /// Takes the input and output pairs' stereo links back from `saved`, for a
 /// card that was read when it opened. Writes nothing, where
 /// [`RmeDevice::set_input_pair_linked`] would pan a pair it links: the
