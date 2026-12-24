@@ -3,24 +3,29 @@
 
 //! A Fireface UCX II in class-compliant mode, driven over its MIDI port
 //! ([`crate::cc_sysex`]). Experimental: written from oscmix's description
-//! of the unit, never run against one.
+//! of the unit. An owner read the gains and volumes of one with it and
+//! changed the volume of ADAT 7/8 (2026-12-20); the rest was never run
+//! against a unit.
 //!
 //! What it drives: the mixer matrix (level and pan of every input and
-//! playback channel into every output pair, solo), input mute, gain, 48V
-//! and phase, output volume and mute, and the unit's level meters. What
+//! playback channel into every output pair, solo), input mute, gain, 48V,
+//! Hi-Z, reference level and phase, output volume, mute and reference
+//! level, and the unit's level meters. What
 //! it reads back from the unit's register dump: the channel settings
 //! above. Not the crosspoints: how the UCX II reports them is not settled
 //! in public sources, so they show as off until set from TuxMix.
-//! The DSP (EQ, dynamics, reverb, echo, room EQ), reference levels, Hi-Z,
-//! AutoSet, clock and DURec are not driven: [`RmeDevice::protocol_features`]
+//! The DSP (EQ, dynamics, reverb, echo, room EQ), AutoSet, clock and DURec are not driven: [`RmeDevice::protocol_features`]
 //! is false so the UIs do not offer them.
 //!
 //! The register map of the UCX II, from upstream oscmix's
 //! `device_ffucxii.c` and `oscmix.c` (michaelforney/oscmix, ISC):
 //!
 //! - channel `n` (inputs 0-19, then outputs 20-39), parameter `p`:
-//!   `n << 6 | p`. Inputs: 0 mute, 7 phase, 8 gain (1/10 dB), 9 48V.
-//!   Outputs: 0 volume (signed 1/10 dB, -65 to +6 dB), 2 mute.
+//!   `n << 6 | p`. Inputs: 0 mute, 7 phase, 8 gain (1/10 dB), 9 48V
+//!   on the microphone inputs and the reference level on the other analog
+//!   ones (low 4 bits), 11 Hi-Z.
+//!   Outputs: 0 volume (signed 1/10 dB, -65 to +6 dB), 2 mute, 9 reference
+//!   level. A level is its index in the profile's list.
 //! - mixer cell, output channel `o`, source `s` (input, or `0x20` +
 //!   playback): `0x4000 | o << 6 | s`, the linear coefficient of
 //!   [`latter::mix_coef`] (0x9000 = 0 dB). A negative coefficient is a
@@ -42,9 +47,13 @@ const IN_MUTE: u16 = 0x00;
 const IN_PHASE: u16 = 0x07;
 const IN_GAIN: u16 = 0x08;
 const IN_48V: u16 = 0x09;
+/// The same register as [`IN_48V`]: no input has both.
+const IN_REF_LEVEL: u16 = 0x09;
+const IN_HI_Z: u16 = 0x0b;
 /// Channel parameters, output side.
 const OUT_VOLUME: u16 = 0x00;
 const OUT_MUTE: u16 = 0x02;
+const OUT_REF_LEVEL: u16 = 0x09;
 /// Floor of the volume registers, 1/10 dB.
 const FLOOR_DB10: i32 = -650;
 const TOP_DB10: i32 = 60;
@@ -353,12 +362,19 @@ impl<I: MidiIo> FirefaceCc<I> {
         }
     }
 
+    /// The reference level `value` stands for on `channel`, if it has it.
+    fn known_ref_level(&self, channel: ChannelId, value: u16) -> Option<u8> {
+        let levels = self.profile.ref_levels(channel).len();
+        (usize::from(value) < levels).then_some(value as u8)
+    }
+
     fn apply_register(&mut self, reg: u16, value: u16) {
         let n_in = self.inputs.len();
         if reg < 0x1000 {
             let (n, param) = ((reg >> 6) as usize, reg & 0x3f);
             if n < n_in {
                 let caps = self.profile.input_caps(n);
+                let level = self.known_ref_level(ChannelId::Input(n), value & 0xf);
                 let ch = &mut self.inputs[n];
                 match param {
                     IN_MUTE => ch.mute = value != 0,
@@ -367,12 +383,18 @@ impl<I: MidiIo> FirefaceCc<I> {
                         ch.gain = Some((f32::from(value as i16) / 10.0).round().max(0.0) as u32);
                     }
                     IN_48V if caps.phantom => ch.phantom = value != 0,
+                    IN_REF_LEVEL => ch.ref_choice = level,
+                    IN_HI_Z if caps.hi_z => ch.hi_z = Some(value != 0),
                     _ => {}
                 }
             } else if let Some(o) = n.checked_sub(n_in).filter(|o| *o < self.outputs.len()) {
                 match param {
                     OUT_VOLUME => self.outputs[o].volume = gain_of_db10(i32::from(value as i16)),
                     OUT_MUTE => self.outputs[o].mute = value != 0,
+                    OUT_REF_LEVEL => {
+                        self.outputs[o].ref_choice =
+                            self.known_ref_level(ChannelId::Output(o), value);
+                    }
                     _ => {}
                 }
             }
@@ -630,9 +652,40 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         ))
     }
 
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), Error> {
+        self.in_range(channel, None)?;
+        let level = self.known_ref_level(channel, u16::from(choice));
+        if level.is_none() {
+            return Err(Error::InvalidChannel(format!(
+                "{channel:?} has no reference level {choice}"
+            )));
+        }
+        let reg = match channel {
+            ChannelId::Input(i) => {
+                self.inputs[i].ref_choice = level;
+                channel_reg(i, IN_REF_LEVEL)
+            }
+            ChannelId::Output(o) => {
+                self.outputs[o].ref_choice = level;
+                channel_reg(self.inputs.len() + o, OUT_REF_LEVEL)
+            }
+            // `ref_levels` is empty for a playback.
+            ChannelId::Playback(_) => return Ok(()),
+        };
+        self.write(&[(reg, u16::from(choice))])
+    }
+
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if !self.profile.input_caps(idx).hi_z {
+            return Err(Error::InvalidChannel(format!("Input {idx} has no Hi-Z")));
+        }
+        self.inputs[idx].hi_z = Some(on);
+        self.write(&[(channel_reg(idx, IN_HI_Z), u16::from(on))])
+    }
+
     fn set_sensitivity(&mut self, idx: usize, _sensitivity: Sensitivity) -> Result<(), Error> {
         Err(Error::InvalidChannel(format!(
-            "Input {idx}: reference levels are not driven on this backend"
+            "Input {idx} has no +4 dBu / -10 dBV switch"
         )))
     }
 
@@ -669,6 +722,15 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             }
             if let Some(g) = s.gain.filter(|_| self.profile.input_caps(i).gain.is_some()) {
                 self.set_gain(i, g)?;
+            }
+            if let Some(on) = s.hi_z.filter(|_| self.profile.input_caps(i).hi_z) {
+                self.set_hi_z(i, on)?;
+            }
+            let level = s
+                .ref_choice
+                .and_then(|l| self.known_ref_level(ChannelId::Input(i), u16::from(l)));
+            if let Some(level) = level {
+                self.set_ref_choice(ChannelId::Input(i), level)?;
             }
         }
         for (c, s) in scene
@@ -884,6 +946,73 @@ mod tests {
         assert!((dev.outputs[0].volume - 0.501).abs() < 0.01);
         assert!(dev.outputs[1].mute);
         assert!(dev.is_connected());
+    }
+
+    #[test]
+    fn reference_levels_and_hi_z_are_written_and_read() {
+        let (mut dev, port) = ucx2();
+        // Unknown until the unit reports them.
+        assert_eq!(dev.ref_choice(ChannelId::Input(2)), None);
+        assert_eq!(dev.inputs[2].hi_z, None);
+
+        dev.set_ref_choice(ChannelId::Input(2), 1).unwrap();
+        dev.set_hi_z(3, true).unwrap();
+        dev.set_ref_choice(ChannelId::Output(0), 2).unwrap();
+        dev.set_ref_choice(ChannelId::Output(6), 1).unwrap();
+        assert_eq!(
+            port.sent(),
+            vec![(0x0089, 1), (0x00cb, 1), (0x0509, 2), (0x0689, 1)]
+        );
+
+        // The microphone inputs keep register 9 for 48V, a digital channel
+        // has neither switch, and the phones have two levels only.
+        assert!(dev.set_ref_choice(ChannelId::Input(0), 1).is_err());
+        assert!(dev.set_ref_choice(ChannelId::Input(8), 0).is_err());
+        assert!(dev.set_ref_choice(ChannelId::Output(8), 0).is_err());
+        assert!(dev.set_ref_choice(ChannelId::Output(6), 2).is_err());
+        assert!(dev.set_ref_choice(ChannelId::Playback(0), 0).is_err());
+        assert!(dev.set_hi_z(0, true).is_err());
+        assert!(dev.set_hi_z(4, true).is_err());
+        assert!(port.sent().is_empty());
+
+        port.unit_says(
+            0,
+            &[
+                latter::word(0x0009, 1),
+                latter::word(0x0089, 0),
+                latter::word(0x00cb, 0),
+                latter::word(0x0509, 1),
+                latter::word(0x0689, 7),
+            ],
+        );
+        dev.poll_events().unwrap();
+        assert!(dev.inputs[0].phantom);
+        assert_eq!(dev.ref_choice(ChannelId::Input(0)), None);
+        assert_eq!(dev.ref_choice(ChannelId::Input(2)), Some((0, "+13dBu")));
+        assert_eq!(dev.inputs[3].hi_z, Some(false));
+        assert_eq!(dev.ref_choice(ChannelId::Output(0)), Some((1, "+13dBu")));
+        // A level the unit does not have is not shown as one.
+        assert_eq!(dev.ref_choice(ChannelId::Output(6)), None);
+    }
+
+    #[test]
+    fn a_scene_never_changes_an_output_reference_level() {
+        let (mut dev, port) = ucx2();
+        dev.set_ref_choice(ChannelId::Input(4), 1).unwrap();
+        dev.set_ref_choice(ChannelId::Output(0), 2).unwrap();
+        let scene = dev.capture_scene();
+        dev.set_ref_choice(ChannelId::Input(4), 0).unwrap();
+        dev.set_ref_choice(ChannelId::Output(0), 0).unwrap();
+        port.sent();
+        dev.apply_scene(&scene).unwrap();
+        let w = port.sent();
+        assert_eq!(reg_of(&w, channel_reg(4, IN_REF_LEVEL)), Some(1));
+        assert_eq!(reg_of(&w, channel_reg(20, OUT_REF_LEVEL)), None);
+        assert_eq!(dev.outputs[0].ref_choice, Some(0));
+        let json = scene.to_json().unwrap();
+        let back = Scene::from_json(&json).unwrap();
+        assert_eq!(back.inputs[4].ref_choice, Some(1));
+        assert_eq!(back.outputs[0].ref_choice, None);
     }
 
     #[test]

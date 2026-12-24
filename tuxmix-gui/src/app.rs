@@ -1104,6 +1104,12 @@ impl RmeDevice for DeviceHandle {
     fn set_width(&mut self, width: f32) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_width(width))
     }
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_ref_choice(channel, choice))
+    }
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_hi_z(idx, on))
+    }
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_ref_level(idx, raw))
     }
@@ -1583,6 +1589,9 @@ pub enum Message {
     Gain(usize, u32),
     /// `true` = +4dBu, `false` = -10dBV.
     Sensitivity(usize, bool),
+    /// Moves a channel (and its linked partner) to its next reference level.
+    NextRefLevel(ChannelId),
+    HiZ(usize, bool),
     /// Trim in dB (-65..+6, see `RmeDevice::set_trim_of`), on any source.
     TrimChanged(ChannelId, f32),
     TrimReset(ChannelId),
@@ -4229,6 +4238,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetMainOut(_)
             // Not in a `Scene`: an undo step would do nothing.
             | Message::HostFx(_)
+            | Message::NextRefLevel(ChannelId::Output(_))
             | Message::MuteFxToggle
             | Message::ExtInputToggle
             | Message::TalkbackToggle
@@ -4941,6 +4951,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 if let Err(e) = state.device.set_sensitivity(idx ^ 1, s) {
                     fail(state, "set_sensitivity", &e);
                 }
+            }
+        }
+        Message::NextRefLevel(cid) => {
+            if let Err(e) = state.device.next_ref_choice(cid) {
+                fail(state, "set_ref_choice", &e);
+            }
+        }
+        Message::HiZ(idx, on) => {
+            if let Err(e) = state.device.set_input_hi_z(idx, on) {
+                fail(state, "set_hi_z", &e);
             }
         }
         Message::TrimChanged(cid, db) => {
@@ -8999,6 +9019,37 @@ fn settings_popover(
                 "Switch input reference level",
             ));
         }
+        let hi_z = state.device.inputs()[i].hi_z;
+        let level = state.device.ref_choice(cid);
+        if hi_z.is_some() || level.is_some() {
+            let mut buttons = row![].spacing(scale);
+            if let Some(on) = hi_z {
+                buttons = buttons.push(switch(
+                    "Hi-Z",
+                    on,
+                    Some(Message::HiZ(i, !on)),
+                    "Instrument input (high impedance)",
+                ));
+            }
+            if let Some((_, name)) = level {
+                buttons = buttons.push(switch(
+                    // Beside Hi-Z, "+13dBu" is wider than its button.
+                    if hi_z.is_some() { name.trim_end_matches("dBu") } else { name },
+                    false,
+                    Some(Message::NextRefLevel(cid)),
+                    "Switch input reference level",
+                ));
+            }
+            let title = if hi_z.is_some() { "ref. dBu" } else { "ref. level" };
+            preamp = preamp.push(caption(title)).push(buttons);
+        }
+    } else if let Some((_, name)) = state.device.ref_choice(cid) {
+        preamp = preamp.push(caption("ref. level")).push(switch(
+            name,
+            false,
+            Some(Message::NextRefLevel(cid)),
+            "Switch output reference level (changes how loud the output is)",
+        ));
     }
     col = col
         .push(
@@ -12761,6 +12812,37 @@ mod tests {
         let _ = update(&mut state, Message::SetMainOut(native));
         assert!(state.soft_dim.is_none());
         assert!(!super::dim_engaged(&state));
+    }
+
+    #[test]
+    fn a_ref_level_button_moves_both_sides_of_a_linked_pair() {
+        let mut state = new(true, None, None);
+        let profile = tuxmix_core::profiles::by_id("ucx2").unwrap();
+        state.device = super::DeviceHandle::Mock(super::MockBabyfacePro::with_profile(profile).unwrap());
+        let level = |state: &TuxMix, cid| state.device.ref_choice(cid).map(|(_, name)| name);
+
+        let (l, r) = (ChannelId::Output(0), ChannelId::Output(1));
+        let _ = state.device.set_output_linked(0, true);
+        state.undo_stack.clear();
+        for want in ["+13dBu", "+19dBu", "+4dBu"] {
+            let _ = update(&mut state, Message::NextRefLevel(l));
+            assert_eq!(level(&state, l), Some(want));
+            assert_eq!(level(&state, r), Some(want));
+        }
+        assert!(state.undo_stack.is_empty(), "undo cannot bring it back");
+
+        // Split inputs switch one by one, and undo brings them back.
+        state.device.set_input_pair_linked(1, false).unwrap();
+        let _ = update(&mut state, Message::NextRefLevel(ChannelId::Input(2)));
+        assert_eq!(level(&state, ChannelId::Input(2)), Some("+19dBu"));
+        assert_eq!(level(&state, ChannelId::Input(3)), Some("+13dBu"));
+        let _ = update(&mut state, Message::HiZ(3, true));
+        assert_eq!(state.device.inputs()[2].hi_z, Some(false));
+        assert_eq!(state.device.inputs()[3].hi_z, Some(true));
+        let _ = update(&mut state, Message::Undo);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.inputs()[3].hi_z, Some(false));
+        assert_eq!(level(&state, ChannelId::Input(2)), Some("+13dBu"));
     }
 
     #[test]

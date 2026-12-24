@@ -257,6 +257,12 @@ impl RmeDevice for DeviceHandle {
     fn set_width(&mut self, width: f32) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_width(width))
     }
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_ref_choice(channel, choice))
+    }
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_hi_z(idx, on))
+    }
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_ref_level(idx, raw))
     }
@@ -1144,8 +1150,8 @@ fn run(
                                 }
                             }
                         }
-                        // Input sensitivity (+4dBu / -10dBV), Instrument
-                        // inputs only.
+                        // Input sensitivity (+4dBu / -10dBV), or the
+                        // reference level of an input or output that has one.
                         KeyCode::Char('v') => {
                             if section == 0 {
                                 let idx = selected_input_idx(dev, channel);
@@ -1162,6 +1168,16 @@ fn run(
                                         let _ = dev.set_sensitivity(idx, next);
                                     }
                                 }
+                            }
+                            let cid = selected_channel_id(dev, section, channel);
+                            if dev.ref_choice(cid).is_some() {
+                                let _ = dev.next_ref_choice(cid);
+                            }
+                        }
+                        KeyCode::Char('z') if section == 0 => {
+                            let idx = selected_input_idx(dev, channel);
+                            if let Some(on) = dev.inputs().get(idx).and_then(|c| c.hi_z) {
+                                let _ = dev.set_input_hi_z(idx, !on);
                             }
                         }
                         // Pan, Input/Playback only — matches tuxmix-gui's
@@ -1567,6 +1583,12 @@ fn ui(
                         Color::Gray,
                     ));
                 }
+                if let Some((_, level)) = dev.ref_choice(ChannelId::Input(ch_idx)) {
+                    badges.push((level.to_string(), Color::Gray));
+                }
+                if ch.hi_z == Some(true) {
+                    badges.push(("Hi-Z".to_string(), BADGE_COLOR));
+                }
                 StripView {
                     name,
                     tag: Some(format!("{:?}", ch.channel_type)),
@@ -1665,6 +1687,9 @@ fn ui(
                 if ch.no_trim {
                     badges.push(("NO TRIM".to_string(), BADGE_COLOR));
                 }
+                if let Some((_, level)) = dev.ref_choice(ChannelId::Output(ch_idx)) {
+                    badges.push((level.to_string(), Color::Gray));
+                }
                 StripView {
                     name,
                     tag: Some("OUT".to_string()),
@@ -1714,8 +1739,16 @@ fn ui(
                 },
             ),
         };
+        let cid = selected_channel_id(dev, sel_sec, sel_chan);
+        let mut extra = String::new();
+        if dev.ref_choice(cid).is_some() {
+            extra.push_str(" v:ref level");
+        }
+        if matches!(cid, ChannelId::Input(i) if dev.inputs().get(i).is_some_and(|c| c.hi_z.is_some())) {
+            extra.push_str(" z:Hi-Z");
+        }
         format!(
-            "{section_name} {sel_chan}  \u{2502}  +/-:level PgUp/PgDn:0.1dB  {keys}  \u{2502}  arrows:move Tab:matrix q:quit{}",
+            "{section_name} {sel_chan}  \u{2502}  +/-:level PgUp/PgDn:0.1dB  {keys}{extra}  \u{2502}  arrows:move Tab:matrix q:quit{}",
             if proto {
                 ""
             } else {

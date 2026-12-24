@@ -14,12 +14,13 @@
 //!
 //! RME's USB units speak one of two control protocols, and a profile names
 //! the one its unit uses ([`ControlProtocol`]). Only the Babyface Pro FS is
-//! driven by a backend today. Every other profile is
-//! [`Support::SimulationOnly`]: `--mock` can show it, nothing writes to
-//! such a unit.
+//! fully driven by a backend today. Every other profile is
+//! [`Support::SimulationOnly`]: `--mock` can show it. The one exception is
+//! the Fireface UCX II, which has an experimental class-compliant backend
+//! that has to be asked for (`crate::cc_device`).
 
 use crate::channel::{
-    ChannelType, InputChannel, ChannelEq, OutputChannel, PlaybackChannel, Sensitivity,
+    ChannelEq, ChannelId, ChannelType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
 };
 
 /// One RME model's channel topology and capabilities. Each model is one
@@ -269,6 +270,24 @@ impl DeviceProfile {
         self.inputs.get(idx).map_or(InputCaps::NONE, |s| s.caps)
     }
 
+    /// The reference levels `channel` switches between, in the unit's order;
+    /// empty when there is no switch, or when it is the +4 dBu / -10 dBV one
+    /// that [`Sensitivity`] models.
+    pub fn ref_levels(&self, channel: ChannelId) -> &'static [&'static str] {
+        match channel {
+            ChannelId::Input(i) => {
+                let caps = self.input_caps(i);
+                if caps.has_sensitivity_switch() {
+                    &[]
+                } else {
+                    caps.ref_levels
+                }
+            }
+            ChannelId::Playback(_) => &[],
+            ChannelId::Output(o) => self.outputs.get(o / 2).map_or(&[], |p| p.ref_levels),
+        }
+    }
+
     /// The mode the unit is in when it enumerates as `vendor:product`, or
     /// `None` if that is not this unit.
     pub fn usb_mode(&self, vendor: u16, product: u16) -> Option<UsbMode> {
@@ -308,6 +327,8 @@ impl DeviceProfile {
             ch.gain_max = spec.caps.gain.map(|g| g.max_db);
             ch.gain = spec.caps.gain.map(|g| g.min_db);
             ch.eq = spec.caps.eq.then(ChannelEq::default);
+            ch.ref_choice = (!self.ref_levels(ChannelId::Input(ch.id)).is_empty()).then_some(0);
+            ch.hi_z = spec.caps.hi_z.then_some(false);
         }
         inputs
     }
@@ -334,6 +355,7 @@ impl DeviceProfile {
         let mut outputs = self.build_outputs();
         for ch in &mut outputs {
             ch.eq = self.outputs[ch.id / 2].eq.then(ChannelEq::default);
+            ch.ref_choice = (!self.ref_levels(ChannelId::Output(ch.id)).is_empty()).then_some(0);
         }
         outputs
     }

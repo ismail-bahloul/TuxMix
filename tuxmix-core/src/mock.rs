@@ -927,6 +927,31 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
+    fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), Error> {
+        let slot = match channel {
+            ChannelId::Input(i) => self.inputs.get_mut(i).map(|c| &mut c.ref_choice),
+            ChannelId::Playback(_) => None,
+            ChannelId::Output(o) => self.outputs.get_mut(o).map(|c| &mut c.ref_choice),
+        };
+        match slot {
+            Some(slot) if usize::from(choice) < self.profile.ref_levels(channel).len() => {
+                *slot = Some(choice);
+                Ok(())
+            }
+            _ => Err(Error::InvalidChannel(format!(
+                "{channel:?} has no reference level {choice}"
+            ))),
+        }
+    }
+
+    fn set_hi_z(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if !self.profile.input_caps(idx).hi_z {
+            return Err(Error::InvalidChannel(format!("Input {idx} has no Hi-Z switch")));
+        }
+        self.inputs[idx].hi_z = Some(on);
+        Ok(())
+    }
+
     // ── Hardware DSP EQ ─────────────────────────────────────────────
 
     fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {

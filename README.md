@@ -21,9 +21,10 @@ without the Windows software. Reverse-engineered from the vendor protocol and
 validated on real hardware.
 
 > **Supported today:** the Babyface Pro FS. More RME models are the goal,
-> see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental, never
-> checked on a unit: the Fireface UCX II in class-compliant mode
-> (`--backend cc`), whose owners can tell us whether it works.
+> see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
+> Fireface UCX II in class-compliant mode (`--backend cc`). An owner checked
+> the gain and volume readings and a volume change; the rest still needs
+> testing on a unit.
 
 - **Three views**: Quick, Mixer and Matrix
 - **The whole DSP mixer**: preamp, trim, EQ, width, loopback, mute/solo groups
