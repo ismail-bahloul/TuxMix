@@ -189,12 +189,14 @@ for mid, fname, model, card, origin, usb in MODELS:
         l, r = outs[i], outs[i + 1]
         ln, rn = short(l["name"]), short(r["name"])
         lab = pair_label(ln, rn)
+        # The outputs' EQ is only set by the UCX II's backend (cc_device.rs).
+        eq = ".with_eq()" if mid == "ucx2" else ""
         if main is None and ln.startswith("PH"):
             main = i // 2
         if l["ref"]:
-            A('        OutputPairSpec::with_ref_levels("%s", "%s", "%s", %s),' % (ln, rn, lab, rs_str_list(l["ref"])))
+            A('        OutputPairSpec::with_ref_levels("%s", "%s", "%s", %s)%s,' % (ln, rn, lab, rs_str_list(l["ref"]), eq))
         else:
-            A('        OutputPairSpec::new("%s", "%s", "%s"),' % (ln, rn, lab))
+            A('        OutputPairSpec::new("%s", "%s", "%s")%s,' % (ln, rn, lab, eq))
     A("    ],")
     A("    // TotalMix's Main is not documented in the source table; the first")
     A("    // pair stands in for it.")

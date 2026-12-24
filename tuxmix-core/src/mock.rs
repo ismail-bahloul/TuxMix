@@ -16,7 +16,7 @@ use rand::Rng;
 use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
-use crate::profile::DeviceProfile;
+use crate::profile::{ControlProtocol, DeviceProfile};
 use crate::profiles::babyface_pro::{self, PROFILE};
 use crate::scene::Scene;
 
@@ -349,6 +349,11 @@ impl RmeDevice for MockBabyfacePro {
 
     fn protocol_features(&self) -> bool {
         self.protocol_features
+    }
+
+    /// The latter units keep it in class-compliant mode (`crate::cc_device`).
+    fn has_eq_control(&self) -> bool {
+        self.protocol_features || matches!(self.profile.protocol, ControlProtocol::Latter { .. })
     }
 
     fn is_connected(&self) -> bool {
@@ -960,6 +965,7 @@ impl RmeDevice for MockBabyfacePro {
             .eq(channels[0])
             .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
         let was_on = eq.enabled;
+        self.profile.check_band_type(param)?;
         eq.set(param)?;
         if eq.enabled && !was_on && self.profile.id == "babyface_pro" {
             let others = (0..self.inputs.len())

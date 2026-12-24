@@ -7,6 +7,9 @@
   and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
   TUI (`v`, `z`). Undo, snapshots and scenes leave the output levels alone, so
   that none of them makes the speakers louder. Not tested on a unit yet.
+- Fireface UCX II (experimental): the EQ and the low cut of every input and
+  output, high pass and low pass types included. They show what the unit
+  reports. Not tested on a unit yet.
 
 ### Changed
 - GUI: the device card in the sidebar is one button. The settings icon had its

@@ -1024,7 +1024,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let buttons = [
         show_trim,
         has_settings,
-        p.has_eq && p.protocol_features,
+        p.has_eq,
     ]
     .iter()
     .filter(|&&b| b)
@@ -1116,7 +1116,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             if open { "Hide settings" } else { "Settings" },
         ));
     }
-    if p.has_eq && p.protocol_features {
+    if p.has_eq {
         let open = p.open_flyout == Some(FlyoutKind::Eq);
         icon_col = icon_col.push(control(
             centered_label("EQ", 9.0 * scale),

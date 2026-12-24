@@ -624,6 +624,14 @@ fn band_coeffs(band: &EqBand, rate: f32) -> ([f32; 3], [f32; 3]) {
             [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
             [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
         ),
+        EqBandType::HighPass => (
+            [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ),
+        EqBandType::LowPass => (
+            [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ),
         EqBandType::LowShelf => {
             let sqrt_a = a.sqrt();
             let alpha = sin / 2.0 * 2f32.sqrt();
@@ -686,6 +694,23 @@ mod tests {
     };
     use iced::{Point, Rectangle, Size};
     use tuxmix_core::channel::{ChannelEq, EqBand, EqBandType};
+
+    #[test]
+    fn the_passes_cut_one_side_and_ignore_the_gain() {
+        let mut eq = bell(12.0);
+        eq.bands[0].q = 0.707;
+        eq.low_cut_freq_hz = 0;
+        for (band_type, cut, kept) in [
+            (EqBandType::HighPass, 100.0, 10_000.0),
+            (EqBandType::LowPass, 10_000.0, 100.0),
+        ] {
+            eq.bands[0].band_type = band_type;
+            let db = response_db(&eq, cut, 48_000.0);
+            assert!(db < -35.0, "{band_type:?} {db}");
+            assert!(response_db(&eq, kept, 48_000.0).abs() < 0.1, "{band_type:?}");
+            assert!((response_db(&eq, 1_000.0, 48_000.0) + 3.0).abs() < 0.1, "{band_type:?}");
+        }
+    }
 
     fn bell(gain_db: f32) -> ChannelEq {
         let mut eq = ChannelEq::default();

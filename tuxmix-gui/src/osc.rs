@@ -42,7 +42,7 @@ use iced::stream;
 use rosc::{OscMessage, OscPacket, OscType};
 use tokio::net::UdpSocket;
 
-use tuxmix_core::channel::{ChannelEq, EqBandType, EqParam};
+use tuxmix_core::channel::{rme_band_types, ChannelEq, EqBandType, EqParam};
 use tuxmix_core::host_fx::{EchoType, HostFx, ReverbType};
 use tuxmix_core::ChannelId;
 
@@ -361,23 +361,13 @@ const BAND_FREQ: [&str; 3] = ["eq/band1freq", "eq/band2freq", "eq/band3freq"];
 const BAND_Q: [&str; 3] = ["eq/band1q", "eq/band2q", "eq/band3q"];
 const BAND_TYPE: [Option<&str>; 3] = [Some("eq/band1type"), None, Some("eq/band3type")];
 
-/// The shelf a band has in TotalMix, next to the bell: low for band 1, high
-/// for band 3.
-fn band_shelf(band: usize) -> Option<EqBandType> {
-    match band {
-        0 => Some(EqBandType::LowShelf),
-        2 => Some(EqBandType::HighShelf),
-        _ => None,
-    }
-}
-
 /// The EQ and low cut of a channel as RME has them. The sheet calls the
 /// types and the slope an index; oscmix's published API gives the order:
-/// peak then shelf, and 6, 12, 18, 24 dB/oct. Its indexes 2 and 3 are the
-/// high and low pass, which TuxMix does not have.
+/// `rme_band_types`, and 6, 12, 18, 24 dB/oct. A Babyface Pro does not have
+/// the high and low pass.
 ///
-/// TuxMix can also have a band off, which is a flat bell here, and any type
-/// on any band: a type without an index is not sent.
+/// It can also have a band off, which is a flat bell here, and any type on
+/// any band: a type without an index is not sent.
 ///
 /// `low_cut_hz` is the low cut's frequency, also while it is off.
 pub fn eq_values(eq: &ChannelEq, low_cut_hz: u16) -> Vec<Value> {
@@ -389,8 +379,11 @@ pub fn eq_values(eq: &ChannelEq, low_cut_hz: u16) -> Vec<Value> {
         values.push((BAND_FREQ[b], f32::from(band.freq_hz)));
         values.push((BAND_Q[b], band.q));
         let index = match band.band_type {
-            EqBandType::Off | EqBandType::Bell => Some(0.0),
-            shelf => (band_shelf(b) == Some(shelf)).then_some(1.0),
+            EqBandType::Off => Some(0.0),
+            band_type => rme_band_types(b)
+                .iter()
+                .position(|t| *t == band_type)
+                .map(|i| i as f32),
         };
         values.extend(BAND_TYPE[b].zip(index));
     }
@@ -437,11 +430,12 @@ fn parse_eq(section: &str, key: &str, arg: &OscType) -> Option<EqParam> {
         "gain" => Some(EqParam::BandGain(band, value)),
         "freq" => Some(EqParam::BandFreq(band, hz(value))),
         "q" => Some(EqParam::BandQ(band, value)),
-        "type" => match value.round() as i32 {
-            0 => Some(EqParam::BandType(band, EqBandType::Bell)),
-            1 => band_shelf(band).map(|shelf| EqParam::BandType(band, shelf)),
-            _ => None,
-        },
+        "type" => {
+            let index = Some(value.round()).filter(|i| *i >= 0.0)?;
+            BAND_TYPE[band]?;
+            let band_type = rme_band_types(band).get(index as usize)?;
+            Some(EqParam::BandType(band, *band_type))
+        }
         _ => None,
     }
 }
@@ -1587,6 +1581,8 @@ mod tests {
             ("eq/band1type", 1.0, EqParam::BandType(0, EqBandType::LowShelf)),
             ("eq/band3type", 1.0, EqParam::BandType(2, EqBandType::HighShelf)),
             ("eq/band3type", 0.0, EqParam::BandType(2, EqBandType::Bell)),
+            ("eq/band1type", 2.0, EqParam::BandType(0, EqBandType::HighPass)),
+            ("eq/band3type", 2.0, EqParam::BandType(2, EqBandType::LowPass)),
             // Never 0, which is off to the driver.
             ("lowcut/freq", 0.0, EqParam::LowCutFreq(20)),
             ("lowcut/slope", 3.0, EqParam::LowCutSlope(24)),
@@ -1600,7 +1596,8 @@ mod tests {
         for (end, v) in [
             ("eq/band0gain", 1.0),
             ("eq/band4gain", 1.0),
-            ("eq/band1type", 2.0),
+            ("eq/band1type", 4.0),
+            ("eq/band1type", -1.0),
             ("eq/band2type", 1.0),
             ("eq/band1gain", f32::NAN),
             ("eq/band", 1.0),

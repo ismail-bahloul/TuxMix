@@ -51,6 +51,15 @@ impl<Message> canvas::Program<Message> for EqShape {
                 b.bezier_curve_to(p(0.6, 0.1), p(0.6, 0.85), p(0.75, 0.85));
                 b.line_to(p(1.0, 0.85));
             }
+            EqBandType::HighPass | EqBandType::LowPass => {
+                let side = |x: f32, y| match self.band_type {
+                    EqBandType::HighPass => p(x, y),
+                    _ => p(1.0 - x, y),
+                };
+                b.move_to(side(0.1, 0.9));
+                b.bezier_curve_to(side(0.25, 0.45), side(0.3, 0.3), side(0.5, 0.3));
+                b.line_to(side(0.94, 0.3));
+            }
             EqBandType::LowShelf | EqBandType::HighShelf => {
                 // Both boost and cut meet on the flat side of the shelf.
                 let side = |x, y| {

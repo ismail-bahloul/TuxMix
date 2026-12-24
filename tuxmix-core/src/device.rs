@@ -201,6 +201,19 @@ pub trait RmeDevice {
         true
     }
 
+    /// Whether the EQ and the low cut of the channels that have one can be
+    /// set. Part of [`Self::protocol_features`], but some units take it in
+    /// class-compliant mode too.
+    fn has_eq_control(&self) -> bool {
+        self.protocol_features()
+    }
+
+    /// The frequency the unit keeps for a low cut that is off.
+    fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
+        let _ = channel;
+        None
+    }
+
     /// Whether the device this handle was opened on is still there, and
     /// still the same one. A card that was unplugged (or re-enumerated
     /// under a new card index, e.g. by a personality switch) keeps

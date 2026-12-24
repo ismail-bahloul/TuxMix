@@ -109,6 +109,34 @@ pub enum EqBandType {
     Bell,
     LowShelf,
     HighShelf,
+    /// Not on a Babyface Pro. The band's gain has no effect on the passes.
+    HighPass,
+    LowPass,
+}
+
+impl EqBandType {
+    pub fn label(self) -> &'static str {
+        match self {
+            EqBandType::Off => "Off",
+            EqBandType::Bell => "Bell",
+            EqBandType::LowShelf => "Low Shelf",
+            EqBandType::HighShelf => "High Shelf",
+            EqBandType::HighPass => "High Pass",
+            EqBandType::LowPass => "Low Pass",
+        }
+    }
+}
+
+/// The types RME gives EQ band `band` (from 0), in the order of its indexes
+/// (oscmix's `oscmix.c`). Band 2 is always a bell.
+pub fn rme_band_types(band: usize) -> &'static [EqBandType] {
+    use EqBandType::*;
+    match band {
+        0 => &[Bell, LowShelf, HighPass, LowPass],
+        1 => &[Bell],
+        2 => &[Bell, HighShelf, LowPass, HighPass],
+        _ => &[],
+    }
 }
 
 /// One of the 3 parametric bands of a [`ChannelEq`].

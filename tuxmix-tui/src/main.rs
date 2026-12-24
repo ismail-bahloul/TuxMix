@@ -44,7 +44,7 @@ use tuxmix_core::cc_device::FirefaceCc;
 use tuxmix_core::cc_sysex::AlsaMidi;
 #[cfg(feature = "alsa")]
 use tuxmix_core::BabyfacePro;
-use tuxmix_core::channel::{ChannelType, EqBandType, EqParam};
+use tuxmix_core::channel::{ChannelType, EqParam};
 use tuxmix_core::pw_meter::Tap;
 use tuxmix_core::{BabyfaceProUsb, ChannelId, MockBabyfacePro, RmeDevice};
 
@@ -84,6 +84,12 @@ impl RmeDevice for DeviceHandle {
     }
     fn protocol_features(&self) -> bool {
         delegate!(self, protocol_features)
+    }
+    fn has_eq_control(&self) -> bool {
+        delegate!(self, has_eq_control)
+    }
+    fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
+        delegate!(self, low_cut_memory(channel))
     }
     fn is_connected(&self) -> bool {
         delegate!(self, is_connected)
@@ -1285,7 +1291,7 @@ fn run(
                         // `render_eq`/`adjust_eq_field`.
                         KeyCode::Char('e') => {
                             let cid = selected_channel_id(dev, section, channel);
-                            if dev.eq(cid).is_some() && dev.protocol_features() {
+                            if dev.eq(cid).is_some() && dev.has_eq_control() {
                                 eq_view = Some(EqView {
                                     cid,
                                     row: 0,
@@ -1747,6 +1753,9 @@ fn ui(
         if matches!(cid, ChannelId::Input(i) if dev.inputs().get(i).is_some_and(|c| c.hi_z.is_some())) {
             extra.push_str(" z:Hi-Z");
         }
+        if !proto && dev.has_eq_control() && dev.eq(cid).is_some() {
+            extra.push_str(" e:eq");
+        }
         format!(
             "{section_name} {sel_chan}  \u{2502}  +/-:level PgUp/PgDn:0.1dB  {keys}{extra}  \u{2502}  arrows:move Tab:matrix q:quit{}",
             if proto {
@@ -2146,15 +2155,6 @@ fn render_matrix(f: &mut Frame, title: &str, area: Rect, dev: &DeviceHandle, col
 /// `9..=12`=Band 3, `13`=Low Cut Freq, `14`=Low Cut Slope.
 const EQ_ROW_COUNT: usize = 15;
 
-fn eq_band_type_label(t: EqBandType) -> &'static str {
-    match t {
-        EqBandType::Off => "Off",
-        EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Low Shelf",
-        EqBandType::HighShelf => "High Shelf",
-    }
-}
-
 /// The open EQ editor: whose EQ, the selected row (see `EQ_ROW_COUNT`) and
 /// why the last change was refused.
 struct EqView {
@@ -2203,7 +2203,7 @@ fn render_eq(f: &mut Frame, area: Rect, dev: &DeviceHandle, view: &EqView) {
         rows.push(format!(
             "Band {} Type      : {}",
             i + 1,
-            eq_band_type_label(b.band_type)
+            b.band_type.label()
         ));
         rows.push(format!("Band {} Freq      : {} Hz", i + 1, b.freq_hz));
         rows.push(format!("Band {} Q         : {:.2}", i + 1, b.q));
@@ -2279,18 +2279,13 @@ fn adjust_eq_field(
         0 => EqParam::Enabled(!eq.enabled),
         1 | 5 | 9 => {
             let band = (row - 1) / 4;
-            const ORDER: [EqBandType; 4] = [
-                EqBandType::Off,
-                EqBandType::Bell,
-                EqBandType::LowShelf,
-                EqBandType::HighShelf,
-            ];
-            let cur = ORDER
+            let order = dev.profile().eq_band_types(band);
+            let cur = order
                 .iter()
                 .position(|t| *t == eq.bands[band].band_type)
                 .unwrap_or(0) as i32;
-            let next = (cur + dir).rem_euclid(ORDER.len() as i32) as usize;
-            EqParam::BandType(band, ORDER[next])
+            let next = (cur + dir).rem_euclid(order.len() as i32) as usize;
+            EqParam::BandType(band, order[next])
         }
         2 | 6 | 10 => {
             let band = (row - 2) / 4;

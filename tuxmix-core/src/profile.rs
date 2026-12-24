@@ -20,8 +20,10 @@
 //! that has to be asked for (`crate::cc_device`).
 
 use crate::channel::{
-    ChannelEq, ChannelId, ChannelType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity,
+    rme_band_types, ChannelEq, ChannelId, ChannelType, EqBandType, EqParam, InputChannel,
+    OutputChannel, PlaybackChannel, Sensitivity,
 };
+use crate::Error;
 
 /// One RME model's channel topology and capabilities. Each model is one
 /// `const DeviceProfile` (see `crate::profiles::babyface_pro` for the
@@ -288,6 +290,35 @@ impl DeviceProfile {
         }
     }
 
+    /// The types EQ band `band` (from 0) switches between.
+    pub fn eq_band_types(&self, band: usize) -> &'static [EqBandType] {
+        use EqBandType::*;
+        match self.protocol {
+            ControlProtocol::Latter { .. } => rme_band_types(band),
+            ControlProtocol::VendorRequests if band < 3 => &[Off, Bell, LowShelf, HighShelf],
+            ControlProtocol::VendorRequests => &[],
+        }
+    }
+
+    /// Refuses a band type the unit does not have.
+    pub fn check_band_type(&self, param: EqParam) -> Result<(), Error> {
+        match param {
+            EqParam::BandType(b, t) if !self.eq_band_types(b).contains(&t) => Err(
+                Error::InvalidChannel(format!("EQ band {} has no {} type", b + 1, t.label())),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// The EQ of a unit that has not been touched: off and flat.
+    fn flat_eq(&self) -> ChannelEq {
+        let mut eq = ChannelEq::default();
+        for (b, band) in eq.bands.iter_mut().enumerate() {
+            band.band_type = self.eq_band_types(b)[0];
+        }
+        eq
+    }
+
     /// The mode the unit is in when it enumerates as `vendor:product`, or
     /// `None` if that is not this unit.
     pub fn usb_mode(&self, vendor: u16, product: u16) -> Option<UsbMode> {
@@ -326,7 +357,7 @@ impl DeviceProfile {
         for (ch, spec) in inputs.iter_mut().zip(self.inputs) {
             ch.gain_max = spec.caps.gain.map(|g| g.max_db);
             ch.gain = spec.caps.gain.map(|g| g.min_db);
-            ch.eq = spec.caps.eq.then(ChannelEq::default);
+            ch.eq = spec.caps.eq.then(|| self.flat_eq());
             ch.ref_choice = (!self.ref_levels(ChannelId::Input(ch.id)).is_empty()).then_some(0);
             ch.hi_z = spec.caps.hi_z.then_some(false);
         }
@@ -354,7 +385,7 @@ impl DeviceProfile {
     pub fn build_simulated_outputs(&self) -> Vec<OutputChannel> {
         let mut outputs = self.build_outputs();
         for ch in &mut outputs {
-            ch.eq = self.outputs[ch.id / 2].eq.then(ChannelEq::default);
+            ch.eq = self.outputs[ch.id / 2].eq.then(|| self.flat_eq());
             ch.ref_choice = (!self.ref_levels(ChannelId::Output(ch.id)).is_empty()).then_some(0);
         }
         outputs

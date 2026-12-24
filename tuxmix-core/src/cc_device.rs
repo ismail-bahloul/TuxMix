@@ -10,11 +10,11 @@
 //! What it drives: the mixer matrix (level and pan of every input and
 //! playback channel into every output pair, solo), input mute, gain, 48V,
 //! Hi-Z, reference level and phase, output volume, mute and reference
-//! level, and the unit's level meters. What
+//! level, the 3-band EQ and the low cut of both, and the unit's level meters. What
 //! it reads back from the unit's register dump: the channel settings
 //! above. Not the crosspoints: how the UCX II reports them is not settled
 //! in public sources, so they show as off until set from TuxMix.
-//! The DSP (EQ, dynamics, reverb, echo, room EQ), AutoSet, clock and DURec are not driven: [`RmeDevice::protocol_features`]
+//! The rest of the DSP (dynamics, reverb, echo, room EQ), AutoSet, clock and DURec are not driven: [`RmeDevice::protocol_features`]
 //! is false so the UIs do not offer them.
 //!
 //! The register map of the UCX II, from upstream oscmix's
@@ -26,6 +26,10 @@
 //!   ones (low 4 bits), 11 Hi-Z.
 //!   Outputs: 0 volume (signed 1/10 dB, -65 to +6 dB), 2 mute, 9 reference
 //!   level. A level is its index in the profile's list.
+//!   Both: 12 low cut on, 13 its frequency (20-500 Hz), 14 its slope (index
+//!   of 6, 12, 18, 24 dB/oct), 15 EQ on, 16-19 band 1 type, gain (1/10 dB,
+//!   +-20 dB), frequency and Q (1/10, 0.4-9.9), 20-22 band 2 without a type,
+//!   23-26 band 3 as band 1. Types: [`rme_band_types`].
 //! - mixer cell, output channel `o`, source `s` (input, or `0x20` +
 //!   playback): `0x4000 | o << 6 | s`, the linear coefficient of
 //!   [`latter::mix_coef`] (0x9000 = 0 dB). A negative coefficient is a
@@ -36,7 +40,10 @@
 use std::time::{Duration, Instant};
 
 use crate::cc_sysex::{CcError, CcSysex, LevelBank, Message, MidiIo};
-use crate::channel::{ChannelId, InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{
+    rme_band_types, ChannelEq, ChannelId, EqBand, EqParam, InputChannel, OutputChannel,
+    PlaybackChannel,
+};
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::latter;
 use crate::profile::DeviceProfile;
@@ -54,6 +61,17 @@ const IN_HI_Z: u16 = 0x0b;
 const OUT_VOLUME: u16 = 0x00;
 const OUT_MUTE: u16 = 0x02;
 const OUT_REF_LEVEL: u16 = 0x09;
+/// Channel parameters of the low cut and the EQ, input and output side.
+const EQ_FIRST: u16 = 0x0c;
+const EQ_REGS: usize = 15;
+const LOW_CUT_ON: usize = 0;
+const LOW_CUT_FREQ: usize = 1;
+const LOW_CUT_SLOPE: usize = 2;
+const EQ_ON: usize = 3;
+/// Gain, frequency and Q of each band follow each other from here.
+const BAND_GAIN: [usize; 3] = [5, 8, 12];
+/// Band 2 has no type.
+const BAND_TYPE: [Option<usize>; 3] = [Some(4), None, Some(11)];
 /// Floor of the volume registers, 1/10 dB.
 const FLOOR_DB10: i32 = -650;
 const TOP_DB10: i32 = 60;
@@ -67,6 +85,61 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 /// The register of parameter `param` on channel `n`.
 const fn channel_reg(n: usize, param: u16) -> u16 {
     ((n as u16) << 6) | param
+}
+
+/// The low cut and EQ registers of one channel, from [`EQ_FIRST`], as the
+/// unit last reported or was given them.
+#[derive(Clone, Copy, Default)]
+struct EqRegs([Option<u16>; EQ_REGS]);
+
+impl EqRegs {
+    /// The EQ they stand for, once the unit has reported all of them.
+    fn decode(&self) -> Option<ChannelEq> {
+        let mut v = [0u16; EQ_REGS];
+        for (v, reg) in v.iter_mut().zip(self.0) {
+            *v = reg?;
+        }
+        let mut bands = [EqBand::default(); 3];
+        for (b, band) in bands.iter_mut().enumerate() {
+            let types = rme_band_types(b);
+            let at = BAND_GAIN[b];
+            *band = EqBand {
+                band_type: *types.get(BAND_TYPE[b].map_or(0, |t| usize::from(v[t])))?,
+                gain_db: f32::from(v[at] as i16) / 10.0,
+                freq_hz: v[at + 1],
+                q: f32::from(v[at + 2]) / 10.0,
+            };
+        }
+        Some(ChannelEq {
+            enabled: v[EQ_ON] != 0,
+            bands,
+            low_cut_freq_hz: if v[LOW_CUT_ON] != 0 { v[LOW_CUT_FREQ] } else { 0 },
+            low_cut_slope_db_oct: (v[LOW_CUT_SLOPE].min(3) as u8 + 1) * 6,
+        })
+    }
+
+    /// The registers of `eq`, held to the unit's ranges. A low cut that is
+    /// off keeps its frequency. `None` for a band type the unit lacks.
+    fn encode(&self, eq: &ChannelEq) -> Option<Self> {
+        let mut r = self.0;
+        r[LOW_CUT_ON] = Some(u16::from(eq.low_cut_on()));
+        if eq.low_cut_on() {
+            r[LOW_CUT_FREQ] = Some(eq.low_cut_freq_hz.clamp(20, 500));
+        }
+        r[LOW_CUT_SLOPE] = Some(u16::from((eq.low_cut_slope_db_oct / 6).clamp(1, 4) - 1));
+        r[EQ_ON] = Some(u16::from(eq.enabled));
+        for (b, band) in eq.bands.iter().enumerate() {
+            let index = rme_band_types(b).iter().position(|t| *t == band.band_type)?;
+            if let Some(t) = BAND_TYPE[b] {
+                r[t] = Some(index as u16);
+            }
+            let at = BAND_GAIN[b];
+            r[at] = Some(((band.gain_db * 10.0).round() as i16).clamp(-200, 200) as u16);
+            r[at + 1] = Some(band.freq_hz.clamp(20, 20_000));
+            r[at + 2] = Some(((band.q * 10.0).round() as u16).clamp(4, 99));
+        }
+        Some(Self(r))
+    }
 }
 
 /// 1/10 dB of a linear gain, between the floor and +6 dB.
@@ -124,6 +197,8 @@ pub struct FirefaceCc<I: MidiIo> {
     /// the solo): its cells are written at zero.
     silent_in: Vec<bool>,
     silent_pb: Vec<bool>,
+    /// One per input, then one per output.
+    eq_regs: Vec<EqRegs>,
     input_meters: Vec<f32>,
     playback_meters: Vec<f32>,
     output_meters: Vec<f32>,
@@ -165,6 +240,7 @@ impl<I: MidiIo> FirefaceCc<I> {
             model_name: format!("{} (MIDI, experimental)", profile.model_name),
             silent_in: vec![false; inputs.len()],
             silent_pb: vec![false; playbacks.len()],
+            eq_regs: vec![EqRegs::default(); inputs.len() + pairs * 2],
             input_meters: vec![0.0; inputs.len()],
             playback_meters: vec![0.0; playbacks.len()],
             output_meters: vec![0.0; pairs * 2],
@@ -362,6 +438,49 @@ impl<I: MidiIo> FirefaceCc<I> {
         }
     }
 
+    /// The register number of `channel`, `None` for a playback.
+    fn channel_number(&self, channel: ChannelId) -> Option<usize> {
+        match channel {
+            ChannelId::Input(i) => Some(i),
+            ChannelId::Playback(_) => None,
+            ChannelId::Output(o) => Some(self.inputs.len() + o),
+        }
+    }
+
+    /// Shows what the EQ registers of channel number `n` say.
+    fn show_eq(&mut self, n: usize) {
+        let eq = self.eq_regs[n].decode();
+        match n.checked_sub(self.inputs.len()) {
+            None => self.inputs[n].eq = eq,
+            Some(o) => self.outputs[o].eq = eq,
+        }
+    }
+
+    /// Gives `channel` the EQ `eq`, writing the registers that change. The
+    /// switches go last, so that nothing is heard at an old setting.
+    fn write_eq(&mut self, channel: ChannelId, eq: &ChannelEq) -> Result<(), Error> {
+        let Some(n) = self.channel_number(channel) else {
+            return Ok(());
+        };
+        let old = self.eq_regs[n];
+        let new = old
+            .encode(eq)
+            .ok_or_else(|| Error::InvalidChannel(format!("{channel:?}: EQ band type")))?;
+        let mut words: Vec<_> = (0..EQ_REGS)
+            .filter(|&r| new.0[r] != old.0[r])
+            .filter_map(|r| Some((channel_reg(n, EQ_FIRST + r as u16), new.0[r]?)))
+            .collect();
+        let switch = |reg: u16| {
+            let r = usize::from((reg & 0x3f) - EQ_FIRST);
+            r == LOW_CUT_ON || r == EQ_ON
+        };
+        words.sort_by_key(|&(reg, _)| switch(reg));
+        self.write(&words)?;
+        self.eq_regs[n] = new;
+        self.show_eq(n);
+        Ok(())
+    }
+
     /// The reference level `value` stands for on `channel`, if it has it.
     fn known_ref_level(&self, channel: ChannelId, value: u16) -> Option<u8> {
         let levels = self.profile.ref_levels(channel).len();
@@ -372,6 +491,18 @@ impl<I: MidiIo> FirefaceCc<I> {
         let n_in = self.inputs.len();
         if reg < 0x1000 {
             let (n, param) = ((reg >> 6) as usize, reg & 0x3f);
+            if let Some(r) = param.checked_sub(EQ_FIRST).filter(|r| usize::from(*r) < EQ_REGS) {
+                let has_eq = if n < n_in {
+                    self.profile.input_caps(n).eq
+                } else {
+                    self.profile.outputs.get((n - n_in) / 2).is_some_and(|p| p.eq)
+                };
+                if has_eq {
+                    self.eq_regs[n].0[usize::from(r)] = Some(value);
+                    self.show_eq(n);
+                }
+                return;
+            }
             if n < n_in {
                 let caps = self.profile.input_caps(n);
                 let level = self.known_ref_level(ChannelId::Input(n), value & 0xf);
@@ -652,6 +783,29 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         ))
     }
 
+    fn has_eq_control(&self) -> bool {
+        true
+    }
+
+    fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
+        self.eq_regs.get(self.channel_number(channel)?)?.0[LOW_CUT_FREQ]
+    }
+
+    fn set_eq(&mut self, channel: ChannelId, param: EqParam) -> Result<(), Error> {
+        let channels = self.eq_channels(channel);
+        let mut eq = self
+            .eq(channels[0])
+            .ok_or_else(|| Error::InvalidChannel(format!("{channel:?} has no EQ")))?;
+        self.profile.check_band_type(param)?;
+        eq.set(param)?;
+        for c in channels {
+            if self.eq(c).is_some() {
+                self.write_eq(c, &eq)?;
+            }
+        }
+        Ok(())
+    }
+
     fn set_ref_choice(&mut self, channel: ChannelId, choice: u8) -> Result<(), Error> {
         self.in_range(channel, None)?;
         let level = self.known_ref_level(channel, u16::from(choice));
@@ -732,6 +886,9 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             if let Some(level) = level {
                 self.set_ref_choice(ChannelId::Input(i), level)?;
             }
+            if let (Some(eq), Some(_)) = (&s.eq, self.inputs[i].eq) {
+                self.write_eq(ChannelId::Input(i), eq)?;
+            }
         }
         for (c, s) in scene
             .playbacks
@@ -750,6 +907,9 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             self.outputs[o].name.clone_from(&s.name);
             self.set_volume(ChannelId::Output(o), 0, s.volume)?;
             self.set_mute(ChannelId::Output(o), s.mute)?;
+            if let (Some(eq), Some(_)) = (&s.eq, self.outputs[o].eq) {
+                self.write_eq(ChannelId::Output(o), eq)?;
+            }
         }
         self.refresh_silence()
     }
@@ -790,6 +950,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
 mod tests {
     use super::*;
     use crate::cc_sysex::{decode, encode, Splitter};
+    use crate::channel::EqBandType;
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -1013,6 +1174,94 @@ mod tests {
         let back = Scene::from_json(&json).unwrap();
         assert_eq!(back.inputs[4].ref_choice, Some(1));
         assert_eq!(back.outputs[0].ref_choice, None);
+    }
+
+    /// What a unit reports for an EQ in use: low cut off at 100 Hz, 12 dB/oct,
+    /// EQ on, low shelf +3 dB 120 Hz, bell -6.5 dB 1 kHz Q 1.4, low pass 8 kHz.
+    const EQ: [u16; EQ_REGS] = [
+        0, 100, 1, 1, 1, 30, 120, 7, -65i16 as u16, 1000, 14, 2, 0, 8000, 7,
+    ];
+
+    fn eq_words(n: usize, regs: &[u16]) -> Vec<u32> {
+        (EQ_FIRST..)
+            .zip(regs)
+            .map(|(r, v)| latter::word(channel_reg(n, r), *v))
+            .collect()
+    }
+
+    #[test]
+    fn the_eq_shows_once_it_is_all_reported() {
+        let (mut dev, port) = ucx2();
+        port.unit_says(0, &eq_words(2, &EQ[..14]));
+        dev.poll_events().unwrap();
+        assert_eq!(dev.eq(ChannelId::Input(2)), None);
+        assert!(dev.set_eq(ChannelId::Input(2), EqParam::Enabled(false)).is_err());
+
+        port.unit_says(0, &eq_words(2, &EQ));
+        port.unit_says(0, &eq_words(20, &EQ));
+        dev.poll_events().unwrap();
+        let eq = dev.eq(ChannelId::Input(2)).unwrap();
+        assert!(eq.enabled && !eq.low_cut_on());
+        assert_eq!(eq.low_cut_slope_db_oct, 12);
+        assert_eq!(dev.low_cut_memory(ChannelId::Input(2)), Some(100));
+        let types: Vec<_> = eq.bands.iter().map(|b| b.band_type).collect();
+        assert_eq!(types, [EqBandType::LowShelf, EqBandType::Bell, EqBandType::LowPass]);
+        assert_eq!(eq.bands[1].gain_db, -6.5);
+        assert_eq!((eq.bands[1].freq_hz, eq.bands[1].q), (1000, 1.4));
+        assert_eq!(dev.eq(ChannelId::Output(0)), Some(eq));
+        assert!(port.sent().is_empty());
+    }
+
+    #[test]
+    fn an_eq_change_writes_only_what_changes() {
+        let (mut dev, port) = ucx2();
+        let cid = ChannelId::Input(0);
+        assert!(!dev.input_pair_linked(0));
+        port.unit_says(0, &eq_words(0, &EQ));
+        dev.poll_events().unwrap();
+        port.sent();
+        let mut sent = |param| {
+            dev.set_eq(cid, param).map(|()| port.sent()).map_err(|e| e.to_string())
+        };
+        assert_eq!(sent(EqParam::BandGain(1, 4.0)), Ok(vec![(0x14, 40)]));
+        assert_eq!(sent(EqParam::BandGain(1, 4.0)), Ok(vec![]));
+        assert_eq!(sent(EqParam::BandType(0, EqBandType::HighPass)), Ok(vec![(0x10, 2)]));
+        assert_eq!(sent(EqParam::BandType(2, EqBandType::HighPass)), Ok(vec![(0x17, 3)]));
+        assert_eq!(sent(EqParam::BandFreq(2, 500)), Ok(vec![(0x19, 500)]));
+        // Held to the unit's ranges, narrower than the Babyface Pro's.
+        assert_eq!(sent(EqParam::BandGain(0, -24.0)), Ok(vec![(0x11, -200i16 as u16)]));
+        assert_eq!(sent(EqParam::BandQ(0, 0.05)), Ok(vec![(0x13, 4)]));
+        // The low cut's frequency goes before its switch, and stays when it
+        // is switched off.
+        assert_eq!(sent(EqParam::LowCutFreq(900)), Ok(vec![(0x0d, 500), (0x0c, 1)]));
+        assert_eq!(sent(EqParam::LowCutSlope(24)), Ok(vec![(0x0e, 3)]));
+        assert_eq!(sent(EqParam::LowCutFreq(0)), Ok(vec![(0x0c, 0)]));
+        assert_eq!(sent(EqParam::Enabled(false)), Ok(vec![(0x0f, 0)]));
+        assert!(sent(EqParam::BandType(1, EqBandType::LowShelf)).is_err());
+        assert!(sent(EqParam::BandType(0, EqBandType::Off)).is_err());
+    }
+
+    #[test]
+    fn a_linked_pair_and_a_scene_carry_the_eq() {
+        let (mut dev, port) = ucx2();
+        dev.set_output_linked(0, true).unwrap();
+        port.unit_says(0, &eq_words(20, &EQ));
+        port.unit_says(0, &eq_words(21, &[0, 20, 0, 0, 0, 0, 100, 10, 0, 1000, 10, 0, 0, 9000, 10]));
+        dev.poll_events().unwrap();
+        let before = dev.capture_scene();
+        port.sent();
+        dev.set_eq(ChannelId::Output(0), EqParam::BandGain(1, 2.0)).unwrap();
+        assert_eq!(dev.eq(ChannelId::Output(1)), dev.eq(ChannelId::Output(0)));
+        let w = port.sent();
+        assert_eq!(reg_of(&w, channel_reg(20, 0x14)), Some(20));
+        assert_eq!(reg_of(&w, channel_reg(21, 0x14)), Some(20));
+        assert_eq!(w.last(), Some(&(channel_reg(21, 0x0f), 1)), "the switch goes last");
+
+        dev.apply_scene(&before).unwrap();
+        assert_eq!(dev.eq(ChannelId::Output(0)), before.outputs[0].eq);
+        assert_eq!(dev.eq(ChannelId::Output(1)), before.outputs[1].eq);
+        let w = port.sent();
+        assert_eq!(reg_of(&w, channel_reg(21, 0x0f)), Some(0));
     }
 
     #[test]
