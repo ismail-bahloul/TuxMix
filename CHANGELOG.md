@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-24)
 
 ### Added
 - An experimental unit says so when it opens, in the GUI and the TUI, and asks
