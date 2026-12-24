@@ -655,7 +655,7 @@ impl RmeDevice for MockBabyfacePro {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if !self.profile.input_caps(idx).has_sensitivity_switch() {
+        if !self.profile.has_sensitivity(idx) {
             return Err(Error::InvalidChannel(format!(
                 "Input {} has no sensitivity switch",
                 idx

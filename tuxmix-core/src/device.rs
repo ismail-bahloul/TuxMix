@@ -1500,17 +1500,22 @@ pub fn split_input_model(inputs: &mut [crate::channel::InputChannel], left: usiz
     }
 }
 
-/// Joins input pair `left`/`left + 1` of a unit that mixes a linked pair as
-/// left and right with a shared balance, and an unlinked input with a pan of
-/// its own ([`crate::channel::pan_split`]): each side keeps its level, and
-/// the louder one is the strip's. Writes nothing.
+/// Joins the two `sides` of a source pair on a unit that mixes a linked pair
+/// as left and right with a shared balance, and an unlinked source with a
+/// pan of its own ([`crate::channel::pan_split`]): each side keeps its
+/// level, and the louder one is the strip's. Writes nothing.
+fn join_panned_sides([(lv, lp), (rv, rp)]: Sides) {
+    let outs = lv.len().min(lp.len()).min(rv.len()).min(rp.len());
+    for out in 0..outs {
+        let (volume, pan) = balance_join(lv[out], rv[out]);
+        (lv[out], lp[out], rv[out], rp[out]) = (volume, pan, volume, pan);
+    }
+}
+
+/// [`join_panned_sides`] for input pair `left`/`left + 1`.
 pub(crate) fn join_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
     if let [l, r, ..] = inputs.get_mut(left..).unwrap_or_default() {
-        for out in 0..l.volumes.len().min(r.volumes.len()) {
-            let (volume, pan) = balance_join(l.volumes[out], r.volumes[out]);
-            (l.volumes[out], l.pans[out]) = (volume, pan);
-            (r.volumes[out], r.pans[out]) = (volume, pan);
-        }
+        join_panned_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
     }
 }
 
@@ -1519,6 +1524,21 @@ pub(crate) fn join_panned_inputs(inputs: &mut [crate::channel::InputChannel], le
 pub(crate) fn split_panned_inputs(inputs: &mut [crate::channel::InputChannel], left: usize) {
     split_input_model(inputs, left);
     for (ch, pan) in inputs.iter_mut().skip(left).zip([-100, 100]) {
+        ch.pans.fill(pan);
+    }
+}
+
+/// [`join_panned_inputs`] for a playback pair.
+pub(crate) fn join_panned_playbacks(pbs: &mut [crate::channel::PlaybackChannel], left: usize) {
+    if let [l, r, ..] = pbs.get_mut(left..).unwrap_or_default() {
+        join_panned_sides([(&mut l.volumes, &mut l.pans), (&mut r.volumes, &mut r.pans)]);
+    }
+}
+
+/// [`split_panned_inputs`] for a playback pair.
+pub(crate) fn split_panned_playbacks(pbs: &mut [crate::channel::PlaybackChannel], left: usize) {
+    split_playback_model(pbs, left);
+    for (ch, pan) in pbs.iter_mut().skip(left).zip([-100, 100]) {
         ch.pans.fill(pan);
     }
 }

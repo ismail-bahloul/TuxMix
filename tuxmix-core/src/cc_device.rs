@@ -91,11 +91,11 @@ const OUT_MUTE: u16 = 0x02;
 const OUT_REF_LEVEL: u16 = 0x09;
 /// Channel parameters of the low cut and the EQ, input and output side.
 const EQ_FIRST: u16 = 0x0c;
-const EQ_REGS: usize = 15;
-const LOW_CUT_ON: usize = 0;
-const LOW_CUT_FREQ: usize = 1;
+pub(crate) const EQ_REGS: usize = 15;
+pub(crate) const LOW_CUT_ON: usize = 0;
+pub(crate) const LOW_CUT_FREQ: usize = 1;
 const LOW_CUT_SLOPE: usize = 2;
-const EQ_ON: usize = 3;
+pub(crate) const EQ_ON: usize = 3;
 /// Gain, frequency and Q of each band follow each other from here.
 const BAND_GAIN: [usize; 3] = [5, 8, 12];
 /// Band 2 has no type.
@@ -183,11 +183,11 @@ impl RegMap {
 /// The low cut and EQ registers of one channel, from [`EQ_FIRST`], as the
 /// unit last reported or was given them.
 #[derive(Clone, Copy, Default)]
-struct EqRegs([Option<u16>; EQ_REGS]);
+pub(crate) struct EqRegs(pub(crate) [Option<u16>; EQ_REGS]);
 
 impl EqRegs {
     /// The EQ they stand for, once the unit has reported all of them.
-    fn decode(&self) -> Option<ChannelEq> {
+    pub(crate) fn decode(&self) -> Option<ChannelEq> {
         let mut v = [0u16; EQ_REGS];
         for (v, reg) in v.iter_mut().zip(self.0) {
             *v = reg?;
@@ -213,7 +213,7 @@ impl EqRegs {
 
     /// The registers of `eq`, held to the unit's ranges. A low cut that is
     /// off keeps its frequency. `None` for a band type the unit lacks.
-    fn encode(&self, eq: &ChannelEq) -> Option<Self> {
+    pub(crate) fn encode(&self, eq: &ChannelEq) -> Option<Self> {
         let mut r = self.0;
         r[LOW_CUT_ON] = Some(u16::from(eq.low_cut_on()));
         if eq.low_cut_on() {
@@ -236,7 +236,7 @@ impl EqRegs {
 }
 
 /// 1/10 dB of a linear gain, between the floor and +6 dB.
-fn db10(gain: f32) -> i32 {
+pub(crate) fn db10(gain: f32) -> i32 {
     if gain <= 0.0 {
         return FLOOR_DB10;
     }

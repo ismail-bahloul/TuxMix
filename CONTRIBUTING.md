@@ -131,10 +131,12 @@ attach to an issue:
 cargo run -p tuxmix-core --example ucx-probe
 ```
 
-`tuxmix-core/src/ucx_device.rs` is the start of that unit's backend: it
-shows the unit in the GUI and the TUI (`tuxmix --backend ucx`) and writes
-nothing. It has never run on a unit. A screenshot next to TotalMix FX or
-`ucxtui` with the same settings tells us what it reads wrong.
+`tuxmix-core/src/ucx_device.rs` is that unit's mixer, in the GUI and the TUI.
+It was written from the driver's documentation and has never run on a unit.
+Start with `tuxmix --backend ucx-ro`, which only shows the unit: a screenshot
+next to TotalMix FX or `ucxtui` with the same settings tells us what it reads
+wrong. If that matches, turn the outputs down and try `--backend ucx`, one
+control at a time.
 
 In class-compliant mode the same units take the same words as MIDI SysEx
 on their last MIDI port, with `snd-usb-audio` playing the audio; oscmix

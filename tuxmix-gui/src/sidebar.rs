@@ -282,7 +282,7 @@ pub(crate) fn device_state(state: &TuxMix) -> (Color, &'static str) {
         (theme::YSIM, "Simulated")
     } else if state.device.read_only() {
         (theme::YSIM, "Read Only")
-    } else if !state.device.protocol_features() {
+    } else if !state.device.in_rme_mode() {
         (theme::YSIM, "Class Compliant")
     } else {
         (theme::GCONN, "Proprietary")

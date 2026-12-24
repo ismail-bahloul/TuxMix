@@ -85,9 +85,10 @@ Usage: tuxmix [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
-                         UCX II or 802 in class-compliant mode,
-                         experimental)
+  --backend NAME         force a backend (default: auto): alsa, usb, ucx (a
+                         Fireface UCX with snd-fireface-ucx, experimental),
+                         ucx-ro (the same, read only) or cc (a Fireface UCX II
+                         or 802 in class-compliant mode, experimental)
   --view quick|mixer|matrix
   --osc                  enable the OSC control surface (UDP, loopback)
   --osc-port PORT        OSC listen port (default 9000)
@@ -119,9 +120,9 @@ fn main() -> iced::Result {
     // `DeviceHandle::open_real`). An unrecognized value falls back to
     // auto rather than silently opening nothing.
     let backend = arg_value(&args, "--backend").and_then(|v| match v.as_str() {
-        "alsa" | "usb" | "ucx" | "cc" => Some(v),
+        "alsa" | "usb" | "ucx" | "ucx-ro" | "cc" => Some(v),
         other => {
-            eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|cc), auto-detecting");
+            eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|ucx-ro|cc), auto-detecting");
             None
         }
     });

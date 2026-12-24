@@ -55,7 +55,8 @@ enum DeviceHandle {
     /// The proprietary USB backend (the TotalMix protocol) — the path
     /// that actually works with the device in proprietary mode on Linux.
     Usb(BabyfaceProUsb),
-    /// A Fireface UCX through its own kernel driver: shown, not driven.
+    /// A Fireface UCX through its own kernel driver. Experimental: never run
+    /// against a unit.
     Ucx(FirefaceUcx),
     /// A Fireface UCX II or 802 in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
@@ -114,7 +115,7 @@ impl DeviceHandle {
         #[cfg_attr(not(feature = "alsa"), allow(unused_variables))]
         let want_alsa = matches!(backend, None | Some("alsa"));
         let want_usb = matches!(backend, None | Some("usb"));
-        let want_ucx = matches!(backend, None | Some("ucx"));
+        let want_ucx = matches!(backend, None | Some("ucx" | "ucx-ro"));
 
         #[cfg(feature = "alsa")]
         if want_alsa {
@@ -159,13 +160,22 @@ impl DeviceHandle {
             }
         }
         if want_ucx {
-            match FirefaceUcx::open() {
+            let read_only = backend == Some("ucx-ro");
+            let unit = if read_only {
+                FirefaceUcx::open_read_only()
+            } else {
+                FirefaceUcx::open()
+            };
+            match unit {
                 Ok(d) => {
-                    log::info!("Device backend: Fireface UCX (snd-fireface-ucx), read-only");
+                    log::info!(
+                        "Device backend: Fireface UCX (snd-fireface-ucx), experimental{}",
+                        if read_only { ", read-only" } else { "" }
+                    );
                     return Ok(DeviceHandle::Ucx(d));
                 }
                 Err(tuxmix_core::Error::DeviceNotFound { .. }) => {
-                    if backend == Some("ucx") {
+                    if backend.is_some() {
                         log::warn!("--backend ucx requested but snd-fireface-ucx shows no unit");
                     }
                 }
@@ -175,7 +185,7 @@ impl DeviceHandle {
                     hint = hint.or_else(|| {
                         Some(format!(
                             "Fireface UCX found, but its control device could not be \
-                             read: {e}. It belongs to the audio group (/dev/snd/hwC*)."
+                             opened: {e}. It belongs to the audio group (/dev/snd/hwC*)."
                         ))
                     });
                 }
@@ -628,9 +638,10 @@ Usage: tuxmix-tui [options]
 
 Options:
   --mock                 run the simulation instead of the hardware
-  --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
-                         UCX II or 802 in class-compliant mode,
-                         experimental)
+  --backend NAME         force a backend (default: auto): alsa, usb, ucx (a
+                         Fireface UCX with snd-fireface-ucx, experimental),
+                         ucx-ro (the same, read only) or cc (a Fireface UCX II
+                         or 802 in class-compliant mode, experimental)
   -h, --help             show this help
   -V, --version          show the version
 ";
@@ -656,9 +667,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--backend")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| match v.as_str() {
-            "alsa" | "usb" | "ucx" | "cc" => Some(v.as_str()),
+            "alsa" | "usb" | "ucx" | "ucx-ro" | "cc" => Some(v.as_str()),
             other => {
-                eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|cc), auto-detecting");
+                eprintln!("Unknown --backend value {other:?} (use alsa|usb|ucx|ucx-ro|cc), auto-detecting");
                 None
             }
         });
@@ -1354,6 +1365,8 @@ enum Needs {
 #[derive(Clone, Copy)]
 struct Can {
     protocol: bool,
+    /// Why RME's own protocol is not there, when it is not.
+    without: &'static str,
     eq: bool,
     sensitivity: bool,
     ref_level: bool,
@@ -1368,6 +1381,11 @@ impl Can {
             .chain((0..dev.outputs().len()).map(ChannelId::Output));
         Can {
             protocol: dev.protocol_features(),
+            without: if matches!(dev, DeviceHandle::Ucx(_)) {
+                "Fireface UCX, experimental"
+            } else {
+                "class compliant: no RME-protocol features"
+            },
             eq: dev.has_eq_control(),
             sensitivity: dev.inputs().iter().any(|c| c.sensitivity.is_some()),
             ref_level: channels.any(|c| dev.ref_choice(c).is_some()),
@@ -1481,7 +1499,7 @@ fn footer_text(section: usize, can: Can, width: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ")];
     if !can.protocol {
-        rest.insert(0, "class compliant: no RME-protocol features".into());
+        rest.insert(0, can.without.into());
     }
     for more in rest {
         // A line can lose the length of a key where it breaks.
@@ -1514,8 +1532,9 @@ fn render_help(f: &mut Frame, area: Rect, can: Can, scroll: &mut usize) {
     unit.extend(group("Screen", |s| s == KeyScope::Screen));
     if !can.protocol {
         unit.push(Line::default());
-        unit.push(Line::from("Class compliant: the keys of".fg(Color::DarkGray)));
-        unit.push(Line::from("RME's own protocol are off".fg(Color::DarkGray)));
+        for part in can.without.split_inclusive(':') {
+            unit.push(Line::from(part.trim().fg(Color::DarkGray)));
+        }
     }
     let columns = if inner.width >= 74 {
         vec![strip, unit]
@@ -2551,6 +2570,7 @@ mod tests {
         for section in 0..3 {
             let all = Can {
                 protocol: true,
+                without: "class compliant",
                 eq: true,
                 sensitivity: true,
                 ref_level: true,
