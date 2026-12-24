@@ -1,6 +1,6 @@
 [package]
 name = "tuxmix-gui"
-version = "0.3.25"
+version = "0.4.1"
 edition = "2021"
 description = "GUI for TuxMix — direct control of RME hardware DSP mixers on Linux"
 license = "GPL-3.0-only"
@@ -37,6 +37,7 @@ assets = [
     ["target/release/tuxmix-tui", "usr/bin/tuxmix-tui", "755"],
     ["assets/tuxmix.desktop", "usr/share/applications/", "644"],
     ["assets/tuxmix.svg", "usr/share/icons/hicolor/scalable/apps/tuxmix.svg", "644"],
+    ["assets/tuxmix-tray-symbolic.svg", "usr/share/icons/hicolor/scalable/status/tuxmix-tray-symbolic.svg", "644"],
     ["assets/tuxmix-128.png", "usr/share/icons/hicolor/128x128/apps/tuxmix.png", "644"],
     ["assets/tuxmix-256.png", "usr/share/icons/hicolor/256x256/apps/tuxmix.png", "644"],
     ["../tools/udev/70-tuxmix.rules", "usr/lib/udev/rules.d/", "644"],
@@ -53,6 +54,7 @@ assets = [
     { source = "target/release/tuxmix-tui", dest = "/usr/bin/tuxmix-tui", mode = "755" },
     { source = "assets/tuxmix.desktop", dest = "/usr/share/applications/tuxmix.desktop", mode = "644" },
     { source = "assets/tuxmix.svg", dest = "/usr/share/icons/hicolor/scalable/apps/tuxmix.svg", mode = "644" },
+    { source = "assets/tuxmix-tray-symbolic.svg", dest = "/usr/share/icons/hicolor/scalable/status/tuxmix-tray-symbolic.svg", mode = "644" },
     { source = "assets/tuxmix-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/tuxmix.png", mode = "644" },
     { source = "assets/tuxmix-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/tuxmix.png", mode = "644" },
     { source = "../tools/udev/70-tuxmix.rules", dest = "/usr/lib/udev/rules.d/70-tuxmix.rules", mode = "644" },

@@ -726,7 +726,7 @@ impl BabyfaceProUsb {
     /// directly otherwise, matching the non-An12 branch below.
     /// Writes a mono input's crosspoint pair into `out` at the centred
     /// fader value `raw` and `pan`, with the AN1/2 low-map mirror and the
-    /// phase negation of the left register (see [`Self::set_phase`]).
+    /// phase negation of both registers (see [`Self::set_phase`]).
     fn write_mono_pair(
         &mut self,
         out: Output,
@@ -736,7 +736,10 @@ impl BabyfaceProUsb {
         phase: bool,
     ) -> Result<(), Error> {
         let (l, r) = mono_pair_raw(raw, pan);
-        let l = if phase { !l } else { l };
+        // Both sides: with the left one alone, an input in the middle was out
+        // of phase with itself (TotalMix FX writes 0xE95F on both, usbmon
+        // 2026-12-23).
+        let (l, r) = if phase { (!l, !r) } else { (l, r) };
         if out == Output::An12 {
             self.dev.set_low_map_pair(src, l, r)?;
         }
@@ -1492,11 +1495,17 @@ impl RmeDevice for BabyfaceProUsb {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: self.source_widths(),
         }
     }
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.apply_snapshot(scene, &[])
+    }
+
+    fn apply_snapshot(&mut self, scene: &Scene, keep: &[usize]) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
+        let scene = scene.with_live_masters(self, keep)?;
         // Write every crosspoint (standard + low map), then the masters
         // and the preamp block — mirroring a TotalMix scene load.
         // The analog inputs follow once their pan, phase and mute are
@@ -1519,6 +1528,9 @@ impl RmeDevice for BabyfaceProUsb {
             }
         }
         for (o, out) in scene.outputs.iter().enumerate() {
+            if keep.contains(&(o / 2)) {
+                continue;
+            }
             // `o` is a physical channel index (see the `outputs` doc
             // comment in `open()`) — write each channel independently
             // so a saved split pair is restored faithfully rather than
@@ -1628,6 +1640,7 @@ impl RmeDevice for BabyfaceProUsb {
         for c in splits {
             self.set_stereo_split(c, true)?;
         }
+        self.apply_source_widths(&scene.widths);
         Ok(())
     }
 

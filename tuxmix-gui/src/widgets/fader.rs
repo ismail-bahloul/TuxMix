@@ -48,6 +48,8 @@ const METER_INTERP_MS: f32 = 50.0;
 #[derive(Clone, Copy, Debug)]
 pub struct MeterFrame {
     pub prev: f32,
+    /// Held level shared with the numeric readout.
+    pub peak: f32,
     pub value: f32,
     pub since: Instant,
 }
@@ -58,6 +60,7 @@ impl MeterFrame {
     pub fn still(value: f32) -> Self {
         Self {
             prev: value,
+            peak: value,
             value,
             since: Instant::now(),
         }
@@ -85,43 +88,10 @@ impl MeterFrame {
     }
 }
 
-/// The meter and the dB ruler share one column — the meter is a
-/// translucent color wash filling the whole column, and the ruler's
-/// numbers are drawn centered *on top of* it, like TotalMix — rather
-/// than two separate side-by-side strips. The fader itself gets its own
-/// column right next to it, sharing the ruler's tick marks (see
-/// `draw_ruler`). Narrowed from `30` — that used to be sized for a
-/// slim 7px pill *plus* the numbers in their own lane beside it; once
-/// the numbers moved to sit on top of a full-width wash instead (see
-/// `draw_meter`'s own doc comment — a live screenshot showed this is
-/// what the reference actually does), the column only needs to be as
-/// wide as the widest 2-digit label, not pill-width + gap + label-width
-/// added together. The old, wider value was quietly pushing the fader
-/// (and everything to its right — the icon column, the dB readout) well
-/// past where the reference puts them.
-///
-/// These, and every other pixel constant in this file, are the sizes at
-/// `scale == 1.0` (`theme::SCALE_DEFAULT`) — every widget here takes a
-/// `scale` field/parameter and multiplies it in at both draw time and
-/// hit-test time, so the window's adaptive scale (see
-/// `app::recompute_ui_scale`) stays in sync between what's drawn and
-/// what's clickable.
-/// Narrowed again, 22→17, after the numbers-on-top-of-the-wash change
-/// above made the wider value's original justification (room for a
-/// pill *and* a label side by side) moot — 17px is the tightest this
-/// goes before clipping a 2-digit label at `theme::TEXT_MICRO`, checked
-/// via a live screenshot rather than guessed.
-///
-/// 2026-10-20: the numbers left the meter for a lane of their own. Printed
-/// on the wash they collided with the fill (and, on a linked pair, with the
-/// gap between the two bars), and the wash had to stay translucent just so
-/// they could be read through it. The column is now `[meter][ruler lane]`,
-/// the meter fully opaque; `METER_RULER_W` is still the whole column, so
-/// `layout_x` and the collapsed `vu_meter` keep sizing against one number.
-const METER_W: f32 = 9.0;
-const LANE_GAP: f32 = 1.0;
-const RULER_LANE_W: f32 = 12.0;
-const METER_RULER_W: f32 = METER_W + LANE_GAP + RULER_LANE_W;
+/// Shared space for the bars and their overlaid dB labels at 100%.
+const METER_W: f32 = 11.0;
+const MONO_METER_W: f32 = 9.0;
+const METER_RULER_W: f32 = 20.0;
 const GAP: f32 = 4.0;
 const TRACK_W: f32 = 22.0;
 pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -158,27 +128,39 @@ fn detent(t: f32, mark_t: f32, snap_t: f32) -> f32 {
     }
 }
 
-/// Fader travel is dB-tapered (like real hardware / TotalMix), not linear
-/// amplitude — a power curve (t = 1 - x^K, x = db/FLOOR_DB) gives generous
-/// resolution near unity and compresses the bottom into silence, without
-/// the sharp knee a two-segment mapping produces (which crowded the
-/// 0/-6/-10 ruler ticks together). The track spans FLOOR_DB .. +6 dB
-/// (TOP_DB), TotalMix's fader range.
-const FLOOR_DB: f32 = -60.0;
-/// The fader's top: +6 dB (2.0 linear) like TotalMix, not 0 dB.
+const FLOOR_DB: f32 = -80.0;
 const TOP_DB: f32 = 6.0;
-const TAPER_K: f32 = 0.6;
+
+/// (dB, fraction above the foot) measured from the Babyface mixer ruler.
+/// Interpolate between marks, including the unlabelled tail below -60.
+const SCALE: [(f32, f32); 11] = [
+    (FLOOR_DB, 0.0),
+    (-60.0, 0.101),
+    (-40.0, 0.224),
+    (-30.0, 0.302),
+    (-20.0, 0.395),
+    (-15.0, 0.453),
+    (-10.0, 0.524),
+    (-6.0, 0.609),
+    (0.0, 0.776),
+    (3.0, 0.860),
+    (TOP_DB, 1.0),
+];
 
 fn db_to_t(db: f32) -> f32 {
     let db = db.clamp(FLOOR_DB, TOP_DB);
-    let x = ((db - TOP_DB) / (FLOOR_DB - TOP_DB)).clamp(0.0, 1.0);
-    (1.0 - x.powf(TAPER_K)).clamp(0.0, 1.0)
+    let i = SCALE.partition_point(|&(mark, _)| mark < db).max(1);
+    let (lo, bottom) = SCALE[i - 1];
+    let (hi, top) = SCALE[i];
+    bottom + (db - lo) / (hi - lo) * (top - bottom)
 }
 
 fn t_to_db(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let x = (1.0 - t).powf(1.0 / TAPER_K);
-    (TOP_DB + x * (FLOOR_DB - TOP_DB)).clamp(FLOOR_DB, TOP_DB)
+    let i = SCALE.partition_point(|&(_, pos)| pos < t).max(1);
+    let (lo, bottom) = SCALE[i - 1];
+    let (hi, top) = SCALE[i];
+    lo + (t - bottom) / (top - bottom) * (hi - lo)
 }
 
 pub(crate) fn vol_to_t(vol: f32) -> f32 {
@@ -197,8 +179,47 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
     }
 }
 
+/// Where the measured scale gives way to the ends of the cap's travel: the
+/// lowest mark a cap can sit on (-60 dB) and the highest (+3 dB).
+const LOW_T: f32 = 0.101;
+const HIGH_T: f32 = 0.860;
+
+/// How far from either end of the rail the cap's middle stops, as a
+/// fraction of the rail: half a cap.
+fn cap_inset(height: f32, scale: f32) -> f32 {
+    (CAP_H * scale / 2.0 / height.max(1.0)).min(0.9 * LOW_T)
+}
+
+/// The position of the cap's middle for a position on the scale. The same
+/// between the marks; past them, the rest of the scale fits in what the cap
+/// has left, so it moves until the level stops changing.
+fn cap_pos(t: f32, inset: f32) -> f32 {
+    if t < LOW_T {
+        inset + t / LOW_T * (LOW_T - inset)
+    } else if t > HIGH_T {
+        HIGH_T + (t - HIGH_T) / (1.0 - HIGH_T) * (1.0 - inset - HIGH_T)
+    } else {
+        t
+    }
+}
+
+/// The position on the scale for the cap's middle: `cap_pos` backwards.
+fn scale_pos(pos: f32, inset: f32) -> f32 {
+    let pos = pos.clamp(inset, 1.0 - inset);
+    if pos < LOW_T {
+        (pos - inset) / (LOW_T - inset) * LOW_T
+    } else if pos > HIGH_T {
+        HIGH_T + (pos - HIGH_T) / (1.0 - inset - HIGH_T) * (1.0 - HIGH_T)
+    } else {
+        pos
+    }
+}
+
 pub struct Fader<Message> {
     pub value: f32,
+    pub selected: bool,
+    /// Colours the cap: the fader group it moves with.
+    pub tint: Option<Color>,
     pub range: (f32, f32),
     pub default_value: f32,
     pub meter: MeterFrame,
@@ -345,7 +366,7 @@ pub struct State {
     /// instead of jumping (which a fixed press-time anchor, or falling
     /// back to absolute cursor tracking, would both cause).
     drag_pos: Option<f32>,
-    /// Tapered position accumulated across the current drag. A real mouse
+    /// Cap position accumulated across the current drag. A real mouse
     /// fires several `CursorMoved` events per rendered frame — `self.value`
     /// only reflects the *last frame's* published value, so basing each
     /// event's target on `self.value` silently drops every event but the
@@ -384,9 +405,10 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let inset = cap_inset(bounds.height, self.scale);
         let locate = |y: f32| -> f32 {
             let (lo, hi) = self.range;
-            let screen_t = 1.0 - ((y - bounds.y) / bounds.height).clamp(0.0, 1.0);
+            let screen_t = scale_pos(1.0 - (y - bounds.y) / bounds.height, inset);
             let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
             t_to_vol(t_lo + screen_t * (t_hi - t_lo))
         };
@@ -419,7 +441,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
 
                 let value = locate(pos.y);
                 state.drag_pos = Some(pos.y);
-                state.drag_t = Some(vol_to_t(value));
+                state.drag_t = Some(cap_pos(vol_to_t(value), inset));
                 Some(canvas::Action::publish((self.on_press)(value, None)).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -434,13 +456,15 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 } else {
                     1.0
                 };
-                let base_t = state.drag_t.unwrap_or_else(|| vol_to_t(self.value));
-                let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
+                let base_t = state
+                    .drag_t
+                    .unwrap_or_else(|| cap_pos(vol_to_t(self.value), inset));
+                let t = (base_t + screen_dt * mult).clamp(inset, 1.0 - inset);
                 let snap_t = (SNAP_PX * self.scale) / bounds.height.max(1.0);
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
                 let shown = detent(t, vol_to_t(self.default_value), snap_t);
-                Some(canvas::Action::publish((self.on_drag)(t_to_vol(shown))).and_capture())
+                Some(canvas::Action::publish((self.on_drag)(t_to_vol(scale_pos(shown, inset)))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if !state.dragging {
@@ -520,6 +544,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     if (display.value - self.value).abs() > f32::EPSILON {
                         *display = MeterFrame {
                             prev: display.at(*now),
+                            peak: self.value,
                             value: self.value,
                             since: *now,
                         };
@@ -552,15 +577,16 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
         // one). Redrawn every time.
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if self.show_meter {
-            let (meter_rect, _) = meter_column(meter_x, bounds.height, self.scale);
+            let meter_rect = meter_column(meter_x, bounds.height, self.scale);
             draw_meter(
                 &mut frame,
                 meter_rect,
-                self.meter.shown(Instant::now()),
+                METER_W * self.scale,
+                self.meter,
                 self.scale,
                 (self.meter_available, self.clip),
                 self.meter2
-                    .map(|m| (m.shown(Instant::now()), self.meter2_available, self.clip2)),
+                    .map(|m| (m, self.meter2_available, self.clip2)),
             );
         }
         if let Some(label) = &self.label {
@@ -591,8 +617,8 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 state.ruler_cache.clear();
             }
             layers.push(state.ruler_cache.draw(renderer, bounds.size(), |frame| {
-                let (_, ruler_rect) = meter_column(meter_x, bounds.height, self.scale);
-                draw_ruler(frame, ruler_rect, self.scale);
+                let ruler_rect = meter_column(meter_x, bounds.height, self.scale);
+                draw_ruler(frame, ruler_rect, self.scale, Some(track_x));
             }));
         }
 
@@ -616,7 +642,10 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     .hash(h);
                 (display_value.to_bits(), self.default_value.to_bits()).hash(h);
                 (self.range.0.to_bits(), self.range.1.to_bits()).hash(h);
-                (state.dragging, track_x.to_bits()).hash(h);
+                (track_x.to_bits(), self.selected).hash(h);
+                self.tint
+                    .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()])
+                    .hash(h);
             });
             if state.track_key.replace(key) != key {
                 state.track_cache.clear();
@@ -631,7 +660,8 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                     display_value,
                     self.default_value,
                     self.range,
-                    state.dragging,
+                    self.selected,
+                    self.tint,
                     self.scale,
                 );
             }));
@@ -657,25 +687,18 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
     }
 }
 
-/// Splits the meter/ruler column starting at `x` into the lane the dB
-/// numbers sit in and the bar itself, right of it: the bar runs beside the
-/// fader rail, as TotalMix puts its level next to the fader, instead of at
-/// the card's left edge with the numbers between it and the rail.
-fn meter_column(x: f32, height: f32, scale: f32) -> (Rectangle, Rectangle) {
-    let ruler = Rectangle::new(Point::new(x, 0.0), Size::new(RULER_LANE_W * scale, height));
-    let meter = Rectangle::new(
-        Point::new(x + (RULER_LANE_W + LANE_GAP) * scale, 0.0),
-        Size::new(METER_W * scale, height),
-    );
-    (meter, ruler)
+/// Center the bars and labels together within the meter hit area.
+fn meter_column(x: f32, height: f32, scale: f32) -> Rectangle {
+    let inset = (METER_RULER_W - METER_W) * scale / 2.0;
+    Rectangle::new(Point::new(x + inset, 0.0), Size::new(METER_W * scale, height))
 }
 
-const METER_RADIUS: f32 = 3.0;
-const CLIP_H: f32 = 6.0;
+const METER_RADIUS: f32 = 0.8;
+const CLIP_H: f32 = 4.0;
 /// The signal LED at the meter's foot, at scale 1.
 const SIGNAL_H: f32 = 3.0;
 /// Level (linear) above which the signal LED lights: -90 dBFS, well under
-/// the meter's -60 dB floor, so a quiet source that moves no segment still
+/// the meter's -80 dB floor, so a quiet source that moves no segment still
 /// shows it is there. Our choice, not a measured TotalMix threshold.
 pub(crate) const SIGNAL_LEVEL: f32 = 3.162e-5;
 
@@ -697,55 +720,45 @@ fn safe_clamp(v: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
-/// The meter's color zones, bottom to top, as (upper edge in dB, color):
-/// signal green up to -12 dB, amber to -3 dB, red above. The last edge is
-/// the top of the scale, so every level falls in some zone.
-const METER_ZONES: [(f32, Color); 3] = [
-    (-12.0, theme::MGREEN),
-    (-3.0, theme::YSIM),
-    (TOP_DB, theme::MRED),
+// Keep red exclusive to the latched clip indicator.
+const AMBER_DB: f32 = -6.0;
+const METER_ZONES: [(f32, Color); 2] = [
+    (AMBER_DB, theme::MGREEN),
+    (TOP_DB, theme::YSIM),
 ];
-
-/// Fill opacity. It used to be 0.55 so the ruler's numbers could be read
-/// *through* the wash; they have their own lane now (`RULER_LANE_W`), so
-/// the fill is all but solid, with just enough give to sit in the dark
-/// well instead of glaring.
 const FILL_ALPHA: f32 = 0.92;
 
-/// A full-width wash spanning the whole ruler column — not a slim pill
-/// off to one side — precisely so `draw_ruler`'s numbers can be
-/// superimposed on it rather than pushed into their own extra lane
-/// (which used to widen this whole column well past what the numbers
-/// alone need, shoving the fader and everything after it further right
-/// than the reference: see `METER_RULER_W`'s own doc comment). Tints
-/// through `METER_ZONES` (green, amber, red), plus a
-/// separate clip "LED" above the track that lights up near 0 dBFS.
-/// `available` is a per-session backend capability (see `DeviceHandle::
-/// has_input_meter`/`has_playback_meters`), not a per-tick reading —
-/// when `false`, the channel has no real level data on this backend
-/// (e.g. playback meters on every real backend today; input meters too
-/// on the ALSA/kernel-driver backend, see `PROTOCOL.md`'s "VU meters:
-/// conclusion"). Rendering that as a normal meter pinned at 0 would read
-/// as "silence", which is a different claim than "not measured" — so
-/// this draws a dashed, uncolored track instead of pretending there's a
-/// live reading.
-/// Dispatches to one full-width bar, or — when `right` is `Some` — two
-/// thin bars side by side sharing `r` (same height as a single bar,
-/// half the width each, a small gap between): a linked stereo pair's
-/// meter in real TotalMix isn't one wide bar, it's the two mono meters
-/// placed edge to edge (user-confirmed against the reference, having
-/// caught this session's own earlier gap where a linked pair silently
-/// only ever showed its left/even channel's level).
+/// Keep the full column clickable. Center a single narrow bar in mono
+/// and use the whole column for a linked pair.
+/// An unavailable channel has a dashed track to distinguish it from silence.
 fn draw_meter(
     frame: &mut Frame,
     r: Rectangle,
-    level: f32,
+    track_width: f32,
+    level: MeterFrame,
     scale: f32,
     (available, clip): (bool, bool),
-    right: Option<(f32, bool, bool)>,
+    right: Option<(MeterFrame, bool, bool)>,
 ) {
+    // A linked meter shares one background. Keep it through peak hold,
+    // including when only the right channel carries signal.
+    let live = |m: MeterFrame, valid| valid && m.value.max(m.peak) > SIGNAL_LEVEL;
+    if live(level, available) || right.is_some_and(|(m, valid, _)| live(m, valid)) {
+        let origin = Point::new(r.center_x() - track_width / 2.0, r.y);
+        let size = Size::new(track_width, r.height);
+        frame.fill(
+            &Path::new(|b| b.rounded_rectangle(origin, size, (2.0 * scale).into())),
+            theme::METER_TRACK,
+        );
+    }
     let Some((level2, available2, clip2)) = right else {
-        draw_meter_bar(frame, r, level, scale, available, clip);
+        let width = MONO_METER_W * scale;
+        let mono = Rectangle {
+            x: r.x + (r.width - width) / 2.0,
+            width,
+            ..r
+        };
+        draw_meter_bar(frame, mono, level, scale, available, clip);
         return;
     };
     let gap = 1.0 * scale;
@@ -762,33 +775,17 @@ fn draw_meter(
 fn draw_meter_bar(
     frame: &mut Frame,
     r: Rectangle,
-    level: f32,
+    level: MeterFrame,
     scale: f32,
     available: bool,
     clipping: bool,
 ) {
-    let l = level.clamp(0.0, 1.0);
+    let l = level.shown(Instant::now()).clamp(0.0, 1.0);
     let fill_w = r.width;
     // Never more than half the bar's width: a linked pair's bars are
     // half as wide, and a larger radius would bulge past their sides.
     let radius = (METER_RADIUS * scale).min(fill_w / 2.0);
     let clip_h = CLIP_H * scale;
-
-    // Background/fill are measured against the *full* `r`, exactly like
-    // `draw_ruler`'s ticks and the fader cap next to it — previously
-    // this track was inset by the clip-LED's reserved strip, so a
-    // signal's fill top landed a few px below its own ruler gridline at
-    // every dB value, worst right at 0 dBFS (fixed as its own residual,
-    // right after the linear-vs-tapered curve fix below fixed the
-    // *shape* of that same mismatch). The clip LED is drawn last (see
-    // below) and fully opaque, so it still reads as a distinct control
-    // sitting on top of the meter, not blended into it — it just no
-    // longer reserves its own dead strip that the fill could never
-    // reach.
-    frame.fill(
-        &Path::new(|b| b.rounded_rectangle(r.position(), r.size(), radius.into())),
-        theme::METER_WELL,
-    );
 
     if !available {
         // A handful of short dashes down the middle of the track, in a
@@ -814,16 +811,12 @@ fn draw_meter_bar(
         return;
     }
 
+    if !clipping && l.max(level.peak) <= SIGNAL_LEVEL {
+        return;
+    }
+
     if l > 0.0 {
-        // `l` is linear amplitude (1.0 = 0 dBFS), but the ruler's
-        // ticks — and the fader track right next to this column — are
-        // positioned on the *tapered* dB curve (`db_to_t`/`vol_to_t`),
-        // not linearly. Filling by raw `l` used to land a -6 dBFS
-        // signal's fill top well below the "-6" gridline instead of
-        // right at it (checked: `vol_to_t(0.5)` ≈ 0.63, not 0.5) — real
-        // signal data only started flowing through here this session
-        // (previously every real backend read "N/A"), which is what
-        // made this actually matter rather than being a latent bug.
+        // Meter and fader share the same scale, with 1.0 at 0 dBFS.
         // Fixed color zones, console-style, instead of tinting the whole
         // bar by its peak: with an opaque fill, a hot signal used to turn
         // the entire column red, so "loud" and "clipping" looked alike.
@@ -852,14 +845,31 @@ fn draw_meter_bar(
         }
     }
 
+    // Use the same held sample as the readout, even between meter ticks.
+    if level.peak > SIGNAL_LEVEL {
+        let y = r.y + r.height * (1.0 - vol_to_t(level.peak.min(1.0)));
+        let height = scale.max(1.0);
+        if y + height < r.y + r.height - (SIGNAL_H + 1.0) * scale {
+            frame.fill_rectangle(
+                Point::new(r.x, y - height / 2.0),
+                Size::new(fill_w, height),
+                if level.peak >= 10.0_f32.powf(AMBER_DB / 20.0) {
+                    theme::YSIM
+                } else {
+                    theme::blend(theme::MGREEN, Color::WHITE, 0.35)
+                },
+            );
+        }
+    }
+
     // Signal LED: the meter's foot, as TotalMix has it, green while any
     // signal at all arrives (`SIGNAL_LEVEL`), so a source too quiet for
-    // the -60 dB scale still shows it is there.
+    // the meter floor still shows it is there.
     let signal_h = SIGNAL_H * scale;
     let foot = r.y + r.height - signal_h;
     frame.fill(
         &Path::rectangle(Point::new(r.x, foot - 1.0 * scale), Size::new(fill_w, 1.0 * scale)),
-        theme::METER_WELL,
+        theme::BG_DEEP,
     );
     frame.fill(
         &Path::new(|b| {
@@ -876,7 +886,7 @@ fn draw_meter_bar(
                 },
             )
         }),
-        if level > SIGNAL_LEVEL {
+        if l > SIGNAL_LEVEL {
             Color {
                 a: FILL_ALPHA,
                 ..theme::MGREEN
@@ -895,7 +905,7 @@ fn draw_meter_bar(
             Point::new(r.x, r.y + clip_h),
             Size::new(fill_w, 1.0 * scale),
         ),
-        theme::METER_WELL,
+        theme::BG_DEEP,
     );
     // Lit while the channel's clip is held (`clipping`), not while the
     // smoothed level shown here is high: a clip lasts a few milliseconds
@@ -932,30 +942,27 @@ fn draw_meter_bar(
     );
 }
 
-/// Rail width, shared with the FX fader (`fx_slider`) so every linear
-/// control has the same groove.
-pub(crate) const RAIL_W: f32 = 3.5;
-const CAP_W: f32 = 20.0;
-const CAP_H: f32 = 15.0;
+const RAIL_W: f32 = 3.5;
+const CAP_W: f32 = 15.0;
+const CAP_H: f32 = 28.0;
 const CAP_RADIUS: f32 = 3.0;
-/// Half-length of the unity/default reference tick — wider than the rail
-/// so it reads as a mark crossing it, not a dot sitting on it.
-const REF_HALF_W: f32 = 6.0;
+const TICK_GAP: f32 = 4.0;
 
+#[allow(clippy::too_many_arguments)]
 fn draw_track(
     frame: &mut Frame,
     r: Rectangle,
     value: f32,
     default_value: f32,
     range: (f32, f32),
-    dragging: bool,
+    selected: bool,
+    tint: Option<Color>,
     scale: f32,
 ) {
     let rail_w = RAIL_W * scale;
     let cap_w = CAP_W * scale;
     let cap_h = CAP_H * scale;
     let cap_radius = CAP_RADIUS * scale;
-    let ref_half_w = REF_HALF_W * scale;
 
     let (lo, hi) = range;
     let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
@@ -971,7 +978,9 @@ fn draw_track(
 
     let cx = r.x + r.width / 2.0;
     let half_cap = cap_h / 2.0;
-    let raw_y = pos_of(value);
+    let inset = cap_inset(r.height, scale);
+    let on_scale = (r.y + r.height - pos_of(value)) / r.height.max(1.0);
+    let raw_y = r.y + r.height * (1.0 - cap_pos(on_scale, inset));
     let cap_y = safe_clamp(raw_y, r.y + half_cap, r.y + r.height - half_cap);
 
     // Groove — a dark slot with a faint lit edge, as TotalMix draws its rail.
@@ -987,34 +996,39 @@ fn draw_track(
         &groove,
         Stroke::default().with_color(theme::BORDER).with_width(1.0),
     );
-    // Unity/default reference — a tick crossing the rail, like the 0 dB
-    // mark on a real console strip (a dot read as a blob at this scale;
-    // a line reads immediately as "mark on a ruler").
+    // The grip covers the top of the fill, including at the bottom stop.
+    let fill_w = rail_w / 3.0;
+    let bottom = r.y + r.height - rail_w / 2.0;
+    if cap_y + half_cap < bottom {
+        let color = if selected {
+            theme::TEXT_SEC
+        } else {
+            theme::RAIL_FILL
+        };
+        frame.fill_rectangle(
+            Point::new(cx - fill_w / 2.0, cap_y),
+            Size::new(fill_w, bottom - cap_y),
+            color,
+        );
+    }
+    // Both ends stay visible beside the grip when it sits at unity.
     let ref_y = safe_clamp(pos_of(default_value), r.y, r.y + r.height);
-    let ref_tick = Path::line(
-        Point::new(cx - ref_half_w, ref_y),
-        Point::new(cx + ref_half_w, ref_y),
-    );
-    frame.stroke(
-        &ref_tick,
-        Stroke::default()
-            .with_color(theme::TEXT_SEC)
-            .with_width(1.5),
-    );
+    let gap = TICK_GAP * scale;
+    let mark = Size::new(8.0 * scale, (1.25 * scale).max(1.0));
+    for x in [cx - gap - mark.width, cx + gap] {
+        frame.fill_rectangle(Point::new(x, ref_y - mark.height / 2.0), mark, theme::FADER);
+    }
 
-    draw_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, dragging, scale);
+    draw_volume_cap(frame, cx, cap_y, Size::new(cap_w, cap_h), cap_radius, tint, scale);
 }
 
-/// A fader cap centred on (`cx`, `cy`): flat and ridged like a real
-/// console cap, no heavy bevel. Shared by the strip fader and the FX
-/// fader (`fx_slider`), so every linear control has the same handle.
-pub(crate) fn draw_cap(
+fn draw_volume_cap(
     frame: &mut Frame,
     cx: f32,
     cy: f32,
     size: Size,
     radius: f32,
-    dragging: bool,
+    tint: Option<Color>,
     scale: f32,
 ) {
     let left = cx - size.width / 2.0;
@@ -1022,78 +1036,108 @@ pub(crate) fn draw_cap(
     let body = Path::new(|b| {
         b.rounded_rectangle(Point::new(left, top), size, radius.into())
     });
-    frame.fill(
-        &body,
-        if dragging { theme::FADER_DRAG } else { theme::FADER },
-    );
 
-    // Ridge lines — grip texture. The middle one doubles as a precise
-    // position marker (thin bright line, like the reference line on some
-    // analog console fader caps) rather than a fourth separate line drawn
-    // on top of it at the same y.
-    let inset = (3.0 * scale).min(size.width / 4.0);
-    for i in 1..=3 {
-        let y = top + (size.height / 4.0) * i as f32;
-        let ridge = Path::rectangle(
-            Point::new(left + inset, y - 0.5),
-            Size::new(size.width - 2.0 * inset, 1.0),
-        );
-        let color = if i == 2 {
-            theme::CAP_RIDGE_HI
-        } else {
-            theme::CAP_RIDGE_LO
-        };
-        frame.fill(&ridge, color);
+    let shadow = Path::new(|b| {
+        b.rounded_rectangle(Point::new(left, top + 1.5 * scale), size, radius.into())
+    });
+    frame.fill(&shadow, Color { a: 0.65, ..theme::METER_WELL });
+
+    // The top face rolls into shadow and the lower face catches the light.
+    let face = tint.map_or(theme::FADER, |color| theme::blend(theme::FADER, color, 0.7));
+    let shade = |amount| theme::blend(face, theme::METER_WELL, amount);
+    let metal = canvas::gradient::Linear::new(
+        Point::new(cx, top),
+        Point::new(cx, top + size.height),
+    )
+    .add_stop(0.0, shade(0.30))
+    .add_stop(0.08, shade(0.10))
+    .add_stop(0.22, shade(0.58))
+    .add_stop(0.48, shade(0.36))
+    .add_stop(0.55, shade(0.28))
+    .add_stop(0.80, face)
+    .add_stop(0.91, shade(0.42))
+    .add_stop(1.0, shade(0.21));
+    frame.fill(&body, canvas::Gradient::Linear(metal));
+
+    // Space the grooves farther apart on compact strips to avoid aliasing.
+    let count = if scale < 0.9 { 3 } else { 4 };
+    let pitch = 11.0 * scale / count as f32;
+    let inset = 1.25 * scale;
+    let rib = Size::new(size.width - 2.0 * inset, 0.8 * scale);
+    for side in [-1.0, 1.0] {
+        for index in 1..=count {
+            let y = cy + side * pitch * index as f32;
+            frame.fill_rectangle(Point::new(left + inset, y - rib.height), rib, theme::CAP_RIDGE_LO);
+            frame.fill_rectangle(Point::new(left + inset, y), rib, theme::CAP_RIDGE_HI);
+        }
     }
 
-    frame.stroke(
-        &body,
-        Stroke::default().with_color(theme::BORDER).with_width(1.0),
-    );
+    let marker = Size::new(size.width, 1.6 * scale);
+    frame.fill_rectangle(Point::new(left, cy), marker, theme::ACCENT);
+    frame.fill_rectangle(Point::new(left, cy - marker.height / 2.0), marker, theme::METER_WELL);
+    frame.stroke(&body, Stroke::default().with_color(theme::METER_WELL).with_width(scale));
 }
 
-/// Drawn on top of the (translucent, see `FILL_ALPHA`) meter wash, so it
-/// needs to stay legible against whatever color is lit behind it —
-/// numbers centered in the same rect `draw_meter` just filled, TotalMix-
-/// style, rather than pushed into their own lane to one side of it. The
-/// tick dash sits at the rect's own right edge — right where the fader
-/// track begins right after it (see `Fader::layout_x`), the same
-/// "shared between the meter and the fader" position the reference uses.
-fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32) {
-    const TICKS: [f32; 6] = [0.0, -6.0, -10.0, -20.0, -40.0, -60.0];
-    let label_x = r.x + r.width / 2.0;
-    // Measured against the *full* height, matching `draw_track`'s own
-    // `pos_of` (the fader cap) and `draw_meter`'s fill: all three agree on
-    // where a given dB value sits.
-    // -6 and -10 sit about one text height apart at every zoom; below
-    // ~7 px the two numbers run into each other, so zoomed out only -10
-    // is labelled there.
-    let crowded = theme::TEXT_MICRO * scale < 7.0;
-    for db in TICKS {
-        if crowded && db == -6.0 {
+/// Compact strips put the tick marks on both sides of the numbers.
+fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>) {
+    let y_at = |db| r.y + r.height * (1.0 - db_to_t(db));
+    let ink = theme::TEXT_SEC;
+    let font_size = if track_x.is_none() { 8.5 } else { 7.5 } * scale;
+    let crowded = y_at(-10.0) - y_at(-6.0) < font_size * 1.1;
+
+    if let Some(x) = track_x {
+        let right = x + (TRACK_W / 2.0 - TICK_GAP) * scale;
+        let mut tick = |db, width: f32, color| {
+            let h = scale.max(1.0);
+            frame.fill_rectangle(
+                Point::new(right - width * scale, y_at(db) - h / 2.0),
+                Size::new(width * scale, h),
+                color,
+            );
+        };
+        tick(3.0, 4.0, theme::MRED);
+        tick(-3.0, 4.0, theme::MGREEN);
+        for db in [-6.0, -10.0, -20.0, -40.0, -60.0] {
+            tick(db, 6.0, ink);
+        }
+        for db in [-15.0, -25.0, -30.0, -50.0, -70.0] {
+            tick(db, 1.5, ink);
+        }
+    } else {
+        let h = scale.max(1.0);
+        let mut mark = |db, offset: f32, width: f32, color| {
+            frame.fill_rectangle(
+                Point::new(r.center_x() + offset * scale, y_at(db) - h / 2.0),
+                Size::new(width * scale, h),
+                color,
+            );
+        };
+        let ink = theme::STRIP_INK;
+        mark(3.0, -1.5, 3.0, theme::MRED);
+        mark(-3.0, -1.5, 3.0, theme::MGREEN);
+        for db in [-15.0, -25.0, -30.0, -50.0, -70.0] {
+            mark(db, -1.5, 3.0, ink);
+        }
+        for db in [0.0, -6.0, -10.0, -20.0, -40.0, -60.0] {
+            let width = if db == 0.0 { 4.0 } else { 2.0 };
+            mark(db, -10.0, width, ink);
+            mark(db, 10.0 - width, width, ink);
+        }
+    }
+
+    for db in [0, -6, -10, -20, -40, -60] {
+        if crowded && db == -6 {
             continue;
         }
-        let t = db_to_t(db);
-        let y = r.y + r.height - r.height * t;
-        let y = safe_clamp(y, r.y + 4.0 * scale, r.y + r.height - 4.0 * scale);
-        let label = if db == 0.0 {
-            "0".to_string()
-        } else {
-            format!("{}", -db as i32)
-        };
+        let y = y_at(db as f32);
         frame.fill_text(canvas::Text {
-            content: label,
-            position: Point::new(label_x, y),
-            // 0 dB is the reference the cap rests on: one step brighter.
-            color: if db == 0.0 {
-                theme::TEXT_SEC
-            } else {
-                Color {
-                    a: 0.6,
-                    ..theme::TEXT_SEC
-                }
+            content: (-db).to_string(),
+            position: Point::new(r.center_x(), y),
+            color: Color {
+                a: if db == 0 { 0.90 } else { 0.72 },
+                ..theme::FADER
             },
-            size: (theme::TEXT_MICRO * scale).into(),
+            size: font_size.into(),
             align_x: advanced_text::Alignment::Center,
             align_y: iced::alignment::Vertical::Center,
             ..canvas::Text::default()
@@ -1123,9 +1167,7 @@ where
         .into()
 }
 
-/// The meter+ruler column on its own, with no track/cap and no mouse
-/// interaction at all — for a collapsed strip, which trades every control
-/// (fader, mute/solo, pan) for a glance-only level readout.
+/// Compact meter and ruler. Clicking a lit clip indicator resets it.
 struct VuMeter<Message> {
     level: MeterFrame,
     scale: f32,
@@ -1139,11 +1181,11 @@ struct VuMeter<Message> {
 }
 
 impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
-    type State = ();
+    type State = (canvas::Cache, std::cell::Cell<f32>);
 
     fn update(
         &self,
-        _state: &mut (),
+        _state: &mut Self::State,
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -1171,38 +1213,36 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
 
     fn draw(
         &self,
-        _state: &(),
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        // The bar is centered in the card, under the name and the M/S
-        // buttons, which are; the numbers take the margin to its left. The
-        // [numbers][bar] block used to be centered instead, which left the
-        // bar itself off to the right.
-        let bar_w = METER_W * self.scale;
+        let bar_w = 14.0 * self.scale;
         let bar_x = ((bounds.width - bar_w) / 2.0).max(0.0);
         let meter_rect = Rectangle::new(Point::new(bar_x, 0.0), Size::new(bar_w, bounds.height));
-        let ruler_rect = Rectangle::new(
-            Point::new(0.0, 0.0),
-            Size::new((bar_x - LANE_GAP * self.scale).max(0.0), bounds.height),
-        );
         draw_meter(
             &mut frame,
             meter_rect,
-            self.level.shown(Instant::now()),
+            bounds.width,
+            self.level,
             self.scale,
             (self.available, self.clip),
             // A linked pair shows both channels, the bar split in two as
             // on a full strip: the collapsed card used to show the left
             // one only, so a loud or clipping right channel went unseen.
-            self.right
-                .map(|(m, available, clip)| (m.shown(Instant::now()), available, clip)),
+            self.right,
         );
-        draw_ruler(&mut frame, ruler_rect, self.scale);
-        vec![frame.into_geometry()]
+        let (cache, previous_scale) = state;
+        if previous_scale.replace(self.scale) != self.scale {
+            cache.clear();
+        }
+        let ruler = cache.draw(renderer, bounds.size(), |frame| {
+            draw_ruler(frame, meter_rect, self.scale, None);
+        });
+        vec![frame.into_geometry(), ruler]
     }
 }
 
@@ -1231,6 +1271,17 @@ pub fn vu_meter<'a, Message: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruler_marks_and_intermediate_positions_round_trip() {
+        for (db, position) in SCALE {
+            assert!((db_to_t(db) - position).abs() < 1e-6);
+        }
+        for step in 0..=1000 {
+            let t = step as f32 / 1000.0;
+            assert!((vol_to_t(t_to_vol(t)) - t).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn meter_fill_curve_is_tapered_not_linear() {
@@ -1266,6 +1317,7 @@ mod tests {
         let f = MeterFrame {
             prev: 0.2,
             value: 0.8,
+            peak: 0.8,
             since: Instant::now(),
         };
         assert!(
@@ -1287,6 +1339,7 @@ mod tests {
         let f = MeterFrame {
             prev: 0.0,
             value: 1.0,
+            peak: 1.0,
             since: Instant::now(),
         };
         assert_eq!(f.at(f.since), 0.0);
@@ -1298,6 +1351,30 @@ mod tests {
         );
     }
 
+    /// The cap used to stop at half its height from the ends while the level
+    /// went on: nothing moved between -63 dB and the bottom.
+    #[test]
+    fn the_cap_moves_until_the_level_stops() {
+        for (height, scale) in [(268.0, 1.0), (206.0, 1.0), (150.0, 0.75), (500.0, 2.0)] {
+            let inset = cap_inset(height, scale);
+            let y = |db: f32| cap_pos(db_to_t(db), inset) * height;
+            assert!((y(FLOOR_DB) - CAP_H * scale / 2.0).abs() < 0.01 || inset < CAP_H * scale / 2.0 / height);
+            for db in [-75.0, -70.0, -65.0, -63.0] {
+                assert!(y(db) < y(db + 5.0) - 0.4, "{db} dB, {height} px");
+            }
+            assert!(y(TOP_DB) > y(5.0) + 0.4 && y(5.0) > y(4.0) + 0.4);
+            // The marks stay where the ruler draws them.
+            for (db, t) in SCALE.into_iter().filter(|(db, _)| (-60.0..=3.0).contains(db)) {
+                assert!((cap_pos(db_to_t(db), inset) - t).abs() < 1e-6);
+            }
+            for step in 0..=1000 {
+                let t = step as f32 / 1000.0;
+                assert!((scale_pos(cap_pos(t, inset), inset) - t).abs() < 1e-4);
+            }
+            assert_eq!(t_to_vol(scale_pos(0.0, inset)), 0.0);
+        }
+    }
+
     /// Issue #113: a slow drag from 0 dB, one pixel per event, must get
     /// past the detent instead of being pulled back onto it every move.
     #[test]
@@ -1306,6 +1383,8 @@ mod tests {
         let height = 300.0;
         let fader = Fader {
             value: 1.0,
+            tint: None,
+            selected: false,
             range: (0.0, 2.0),
             default_value: 1.0,
             meter: MeterFrame::still(0.0),

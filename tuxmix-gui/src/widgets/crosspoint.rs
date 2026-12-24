@@ -16,9 +16,9 @@
 //!   used to be hidden faders, which took every wheel event (a wheel
 //!   scroll over the grid rewrote crosspoints instead of scrolling) and
 //!   mapped the whole range onto the cell's 20px height.
-//! * Colors follow TotalMix: green = 0 dB, raised grey + number = any
-//!   other gain, blue = the source is muted, red = its phase is inverted,
-//!   a dark well = no routing.
+//! * Colors follow TotalMix: a green cell = 0 dB, a green number on a faint
+//!   green cell = any other gain, blue = the source is muted, red = its
+//!   phase is inverted, a dark well = no routing.
 
 use std::time::Instant;
 
@@ -213,7 +213,7 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
         } else if unity {
             theme::blend(well, theme::MGREEN, 0.38)
         } else {
-            theme::blend(well, theme::FADER, 0.16)
+            theme::blend(well, theme::MGREEN, 0.13)
         };
         let radius = theme::RADIUS_XS * self.scale;
         let cell = Path::new(|p| p.rounded_rectangle(Point::ORIGIN, bounds.size(), radius.into()));
@@ -243,10 +243,12 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
             frame.fill_text(canvas::Text {
                 content: label,
                 position: Point::new(bounds.width / 2.0, bounds.height / 2.0),
-                color: if routed {
+                color: if !routed {
+                    theme::TEXT_SEC
+                } else if unity || self.muted || self.phase {
                     theme::TEXT_PRIMARY
                 } else {
-                    theme::TEXT_SEC
+                    theme::MGREEN
                 },
                 size: (theme::TEXT_XS * self.scale).into(),
                 align_x: advanced_text::Alignment::Center,

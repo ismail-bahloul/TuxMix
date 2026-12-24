@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::channel::{InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{ChannelId, InputChannel, OutputChannel, PlaybackChannel};
 use crate::device::DeviceSettings;
 use crate::error::Error;
 
@@ -101,6 +101,12 @@ pub struct Scene {
 
     /// Global device-level settings.
     pub settings: DeviceSettings,
+
+    /// The width of each stereo source that has one, by its left channel
+    /// (`RmeDevice::source_widths`). Empty in a scene saved before this
+    /// field existed: the widths of the card are then left alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths: Vec<(ChannelId, f32)>,
 }
 
 impl Scene {
@@ -133,6 +139,7 @@ impl Scene {
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
             },
+            widths: Vec::new(),
         }
     }
 
@@ -144,6 +151,34 @@ impl Scene {
     /// Deserialize a scene from a JSON string.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
+    }
+
+    /// Build the model we will adopt before sending any changes. The slot on
+    /// disk (or in the mock) must still contain the original master levels.
+    pub(crate) fn with_live_masters<'a>(
+        &'a self,
+        device: &(impl crate::device::RmeDevice + ?Sized),
+        keep: &[usize],
+    ) -> Result<std::borrow::Cow<'a, Self>, Error> {
+        if keep.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        let live = device.outputs();
+        let pairs = device.output_pair_count();
+        if live.len() != self.outputs.len() || pairs == 0 || keep.iter().any(|&p| p >= pairs) {
+            return Err(Error::InvalidChannel("Snapshot outputs do not match the device".into()));
+        }
+        let mut scene = self.clone();
+        let width = if live.len() == pairs { 1 } else { 2 };
+        for (i, (out, current)) in scene.outputs.iter_mut().zip(live).enumerate() {
+            if keep.contains(&(i / width)) {
+                out.volume = current.volume;
+                out.mute = current.mute;
+            }
+        }
+        scene.settings.dim = device.settings().dim;
+        scene.settings.dim_level_db = device.settings().dim_level_db;
+        Ok(std::borrow::Cow::Owned(scene))
     }
 
     /// Returns an error if this scene was captured on a different

@@ -158,6 +158,50 @@ fn label_cell(label: String, width: f32, color: Color, scale: f32) -> Element<'s
     .into()
 }
 
+/// Diameter of a row's signal dot at scale 1.
+const SIGNAL_DOT: f32 = 4.0;
+
+/// A row's channel name ("In 1", "FX L") behind its signal dot, white while
+/// the row is hovered. The dot carries the signal and not the name: green
+/// text there read as part of the routing. `None` leaves the dot's room
+/// empty, so the names line up.
+fn channel_cell(
+    label: String,
+    lit: bool,
+    signal: Option<bool>,
+    scale: f32,
+) -> Element<'static, Message> {
+    let d = SIGNAL_DOT * scale;
+    let dot = container(iced::widget::Space::new().width(d).height(d)).style(
+        move |_: &iced::Theme| container::Style {
+            background: signal.map(|on| {
+                iced::Background::Color(if on { theme::MGREEN } else { theme::SIGNAL_OFF })
+            }),
+            border: iced::Border {
+                radius: (d / 2.0).into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        },
+    );
+    container(
+        row![
+            dot,
+            text(label)
+                .size(theme::TEXT_XS * scale)
+                .color(if lit { theme::ACCENT } else { theme::TEXT_SEC })
+                .wrapping(iced::advanced::text::Wrapping::None),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
+    )
+    .width(Length::Fixed(IDX_LABEL_W * scale))
+    .height(Length::Fixed(CELL_H * scale))
+    .align_y(iced::Alignment::Center)
+    .clip(true)
+    .into()
+}
+
 /// A row group's name, as tall as its `rows` rows and centred on them.
 fn group_label(label: String, color: Color, rows: usize, scale: f32) -> Element<'static, Message> {
     let h = rows as f32 * CELL_H * scale + rows.saturating_sub(1) as f32 * theme::SPACE_HAIRLINE;
@@ -272,7 +316,7 @@ fn row_source(state: &TuxMix, cid: ChannelId) -> Option<RowSource> {
             volumes: ch.volumes.clone(),
             pans: None,
             muted: ch.mute,
-            phase: false,
+            phase: ch.phase,
         }),
         ChannelId::Output(_) => None,
     }
@@ -346,16 +390,10 @@ fn push_channel_rows<'a>(
                 continue;
             };
             let lit = hovered_row == Some(cid);
-            let mut r = row![label_cell(
+            let mut r = row![channel_cell(
                 format!("{row_prefix} {}", idx + 1),
-                IDX_LABEL_W,
-                if lit {
-                    theme::ACCENT
-                } else if has_signal(state, cid) {
-                    theme::MGREEN
-                } else {
-                    theme::TEXT_SEC
-                },
+                lit,
+                Some(has_signal(state, cid)),
                 scale
             )]
             .spacing(theme::SPACE_HAIRLINE);
@@ -459,14 +497,21 @@ fn hairline(width: f32) -> Element<'static, Message> {
     .into()
 }
 
+/// Output pair `pair`'s name under its columns: the user's, else its
+/// Control Room role ("Main", "Phones 1") as on its strip, else its bus.
+fn bus_name(state: &TuxMix, pair: usize) -> &str {
+    let cid = ChannelId::Output(pair * 2);
+    crate::app::user_label(state, cid)
+        .or_else(|| crate::app::control_room_name(state, cid))
+        .unwrap_or(out_label(state, pair))
+}
+
 /// The hovered cell, spelled out for the view's caption:
-/// "AN1 -> Out 3 (PH3/4 L): -6.0 dB". `None` when nothing is hovered.
+/// "AN1 -> Out 5 (AS1/2 L): -6.0 dB". `None` when nothing is hovered.
 pub fn hover_readout(state: &TuxMix) -> Option<String> {
     if let Some(col) = state.matrix_fx_hover {
         let pair = col / 2;
-        let bus = crate::app::user_label(state, ChannelId::Output(pair * 2))
-            .unwrap_or(out_label(state, pair))
-            .to_string();
+        let bus = bus_name(state, pair);
         let side = if col % 2 == 0 { "L" } else { "R" };
         let gain = crate::app::fx_db_to_gain(crate::app::shown_fx_return(state, pair));
         let level = cell_text(gain).map_or("off".to_string(), |db| format!("{db} dB"));
@@ -477,9 +522,7 @@ pub fn hover_readout(state: &TuxMix) -> Option<String> {
     }
     let (cid, col) = state.matrix_hover?;
     let pair = col / 2;
-    let bus = crate::app::user_label(state, ChannelId::Output(pair * 2))
-        .unwrap_or(out_label(state, pair))
-        .to_string();
+    let bus = bus_name(state, pair);
     let side = if col % 2 == 0 { "L" } else { "R" };
     let (source, gain) = match cid {
         ChannelId::Output(i) => {
@@ -602,12 +645,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         let mut lines = column![].spacing(theme::SPACE_HAIRLINE);
         for (side, name) in ["FX L", "FX R"].into_iter().enumerate() {
             let side_lit = state.matrix_fx_hover.is_some_and(|c| c % 2 == side);
-            let mut r = row![label_cell(
-                name.into(),
-                IDX_LABEL_W,
-                if side_lit { theme::ACCENT } else { theme::TEXT_SEC },
-                scale
-            )]
+            let mut r = row![channel_cell(name.into(), side_lit, None, scale)]
             .spacing(theme::SPACE_HAIRLINE);
             for &pair in &pairs {
                 let gain = crate::app::fx_db_to_gain(crate::app::shown_fx_return(state, pair));
@@ -622,7 +660,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
             row![
                 group_label(
                     "FX Return".into(),
-                    if fx_lit { theme::ACCENT } else { theme::TEXT_PRIMARY },
+                    if fx_lit { theme::ACCENT } else { theme::TEXT_SEC },
                     2,
                     scale
                 ),
@@ -638,11 +676,7 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     let mut out_row = row![
         group_label(
             "Outputs".into(),
-            if out_lit {
-                theme::ACCENT
-            } else {
-                theme::TEXT_PRIMARY
-            },
+            if out_lit { theme::ACCENT } else { theme::TEXT_SEC },
             1,
             scale
         ),
@@ -680,11 +714,8 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_HAIRLINE);
     for &pair in &pairs {
-        let label = crate::app::user_label(state, ChannelId::Output(pair * 2))
-            .unwrap_or(out_label(state, pair))
-            .to_string();
         footer = footer.push(output_header(
-            label,
+            bus_name(state, pair).to_string(),
             pair == state.sel_out || hovered_col.is_some_and(|c| c / 2 == pair),
             2.0 * cell_w + theme::SPACE_HAIRLINE / scale,
             pair,
@@ -931,11 +962,24 @@ const FIT_SCALE_MIN: f32 = 0.05;
 #[cfg(test)]
 mod tests {
     use super::{
-        cell_width, grid_scale, input_row_groups, mono_sides, playback_row_groups, shown_gain,
+        bus_name, cell_width, grid_scale, input_row_groups, mono_sides, playback_row_groups, shown_gain,
         shown_output_pairs, shown_rows, GridDims, RowSource,
     };
     use crate::app::{new, update, Message};
     use tuxmix_core::{ChannelId, RmeDevice};
+
+    /// The Matrix names an output pair as its strip does in the Mixer.
+    #[test]
+    fn output_pairs_go_by_their_control_room_role_unless_renamed() {
+        let mut state = new(true, None, None);
+        state.main_out = Some(0);
+        state.phones = Some(1);
+        assert_eq!(bus_name(&state, 0), "Main");
+        assert_eq!(bus_name(&state, 1), "Phones 1");
+        assert_eq!(bus_name(&state, 2), "AS1/2");
+        state.labels.insert(ChannelId::Output(0), "Monitors".into());
+        assert_eq!(bus_name(&state, 0), "Monitors");
+    }
 
     /// A hidden strip takes its channels out of the Matrix: both rows of a
     /// linked pair, and an output pair's two columns; the Main stays.

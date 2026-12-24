@@ -108,7 +108,8 @@ tools/alsa/bench-pw-timing.sh --quantum 32 --duration 600
 tools/alsa/bench-pw-timing.sh --variant tsched --quantum 64 --duration 60
 ```
 
-`--variant tsched` edits the WirePlumber rule to set
+The rule is the kernel driver's `tools/wireplumber/51-rme-babyface-pro.conf`,
+installed by its package. `--variant tsched` edits a personal copy of it to set
 `api.alsa.disable-tsched = false`; the rule is backed up and restored
 byte-exact at exit and `clock.force-quantum` is reset. Exit status is 0
 only if every point was clean.

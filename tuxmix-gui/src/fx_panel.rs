@@ -12,21 +12,21 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, container, pick_list, row, text};
+use iced::widget::{button, column, container, pick_list, row, text};
 use iced::{Element, Length};
-use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType};
+use tuxmix_core::host_fx::{EchoParams, EchoType, HostFx, ReverbParams, ReverbType, RunError};
 use tuxmix_core::RmeDevice;
 
 use crate::app::{Message, TuxMix};
 use crate::theme;
 use crate::widgets::fx_slider::fx_slider_to;
-use crate::widgets::knob::{knob, Knob, BOX_SIZE};
+use crate::widgets::knob::{knob_canvas, Knob, BOX_SIZE, EQ};
 
 /// The panel's knobs are drawn smaller than the strips' pan knob, as in
 /// TotalMix FX, so two fit in a row beside the volume fader.
-const KNOB_SCALE: f32 = 0.8;
+const KNOB_SCALE: f32 = 0.9;
 /// The volume fader's column width, at scale 1.
-const VOLUME_W: f32 = 30.0;
+const VOLUME_W: f32 = 38.0;
 
 /// How long after the last change the filter restarts with it.
 pub const APPLY_AFTER: Duration = Duration::from_millis(250);
@@ -99,6 +99,7 @@ pub fn apply(state: &mut TuxMix) {
         // The simulation: nothing to run.
         return;
     };
+    state.fx_needs_pro_audio = false;
     match runner.apply(&fx, None) {
         Ok(()) => {
             state.fx_status = None;
@@ -107,6 +108,7 @@ pub fn apply(state: &mut TuxMix) {
             }
         }
         Err(e) => {
+            state.fx_needs_pro_audio = e == RunError::NotProAudio;
             state.fx_status = Some(e.to_string());
             let _ = state.device.set_host_fx(false);
         }
@@ -154,7 +156,8 @@ fn fx_knob<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     column![
-        knob(Knob {
+        // The EQ's knob without a band colour: TotalMix draws both alike.
+        knob_canvas(Knob::<_, EQ> {
             tint: None,
             value,
             range,
@@ -200,21 +203,29 @@ fn effect_body<'a>(
         }
         grid = grid.push(r);
     }
-    let grid_h = rows as f32 * cell_h(scale) + (rows as f32 - 1.0) * theme::SPACE_SM * scale;
-    let readout_h = theme::TEXT_XS * 1.3 * scale;
+    // The volume stops level with the second row of knobs, its value and
+    // name under it.
+    let two_rows = 2.0 * cell_h(scale) + theme::SPACE_SM * scale;
+    let labels = (theme::TEXT_SM + theme::TEXT_XS) * 1.3 * scale;
     let volume = column![
         fx_slider_to(
             volume_db,
             VOLUME_TOP,
             VOLUME_W * scale,
-            (grid_h - readout_h - theme::SPACE_TIGHT * scale).max(0.0),
+            two_rows - labels - 2.0 * theme::SPACE_TIGHT * scale,
             scale,
             move |v| Message::HostFx(on_volume(v)),
             Message::HostFx(on_volume(default_volume)),
         ),
         text(format!("{volume_db:.1}"))
+            .size(theme::TEXT_SM * scale)
+            .line_height(1.3)
+            .color(theme::STRIP_INK),
+        text("volume")
             .size(theme::TEXT_XS * scale)
-            .color(theme::TEXT_SEC),
+            .line_height(1.3)
+            .color(theme::TEXT_SEC)
+            .wrapping(iced::advanced::text::Wrapping::None),
     ]
     .spacing(theme::SPACE_TIGHT * scale)
     .align_x(iced::Alignment::Center)
@@ -230,7 +241,8 @@ const COLUMNS: usize = 2;
 /// The top of the volume faders, dB.
 const VOLUME_TOP: f32 = 6.0;
 
-/// The on/off switch, named after the effect, and its type list.
+/// The top of an effect's card, as in TotalMix FX: a lighter band with the
+/// on/off switch, named after the effect, and one with its type list.
 fn effect_head<'a, T>(
     name: &'a str,
     on: bool,
@@ -243,30 +255,40 @@ fn effect_head<'a, T>(
 where
     T: Clone + PartialEq + std::fmt::Display + 'a,
 {
-    row![
-        // A slide switch like the EQ's, as in TotalMix.
-        iced::widget::toggler(on)
-            .label(name)
-            .size(theme::SWITCH_H * scale)
-            .text_size(theme::TEXT_XS * scale)
-            .spacing(theme::SPACE_SM * scale)
-            .width(Length::Fixed(SWITCH_W * scale))
-            .style(theme::switch)
-            .on_toggle(move |_| Message::HostFx(toggle)),
+    let band = move |content: Element<'a, Message>, top: bool| {
+        container(content)
+            .padding([0.0, theme::SPACE_MD * scale])
+            .width(Length::Fill)
+            .height(HEAD_H * scale)
+            .align_y(iced::Alignment::Center)
+            .style(theme::card_band(top))
+    };
+    // A slide switch like the EQ's, as in TotalMix.
+    let switch = iced::widget::toggler(on)
+        .label(name)
+        .size(theme::SWITCH_H * scale)
+        .text_size(theme::TEXT_SM * scale)
+        .spacing(theme::SPACE_SM * scale)
+        .style(theme::band_switch)
+        .on_toggle(move |_| Message::HostFx(toggle));
+    let kinds = row![
+        text("type").size(theme::TEXT_XS * scale).color(theme::TEXT_SEC),
         pick_list(kinds, Some(kind), move |k| Message::HostFx(pick(k)))
-            .style(theme::pick_list)
+            .style(theme::band_pick_list)
             .menu_style(theme::menu)
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .text_size(theme::TEXT_XS * scale)
             .width(Length::Fill),
     ]
-    .spacing(theme::SPACE_SM * scale)
-    .align_y(iced::Alignment::Center)
-    .into()
+    .spacing(theme::SPACE_MD * scale)
+    .align_y(iced::Alignment::Center);
+    column![band(switch.into(), true), band(kinds.into(), false)]
+        .spacing(theme::SPACE_HAIRLINE)
+        .into()
 }
 
-/// The on/off switch and its label, at scale 1.
-const SWITCH_W: f32 = 62.0;
+/// The height of a band of the card's top, at scale 1.
+const HEAD_H: f32 = 28.0;
 
 /// For the type lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -313,8 +335,7 @@ fn hz(v: f32) -> String {
 pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
     let r = &state.host_fx.reverb;
     let d = ReverbParams::default();
-    let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
-    col = col.push(effect_head(
+    let head = effect_head(
         "reverb",
         r.enabled,
         FxEdit::ReverbOn(!r.enabled),
@@ -322,8 +343,8 @@ pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Ele
         Kind(r.kind),
         |k: Kind<ReverbType>| FxEdit::ReverbKind(k.0),
         scale,
-    ));
-    col = col.push(effect_body(
+    );
+    let mut col = column![effect_body(
         vec![
             fx_knob(state, "pre delay", r.pre_delay_ms, (0.0, 999.0), format!("{:.0}\nms", r.pre_delay_ms), false, false, FxEdit::PreDelay, FxEdit::PreDelay(d.pre_delay_ms), scale),
             fx_knob(state, "room scale", r.room_scale, (0.5, 3.0), format!("{:.2}", r.room_scale), false, false, FxEdit::RoomScale, FxEdit::RoomScale(d.room_scale), scale),
@@ -336,8 +357,9 @@ pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Ele
         FxEdit::ReverbVolume,
         d.volume_db,
         scale,
-    ));
-
+    )]
+    .spacing(theme::SPACE_SM * scale)
+    .width(Length::Fill);
 
     // Why nothing is heard, when that is the case. Here for both effects:
     // the reverb's card comes first, and has the room.
@@ -350,16 +372,22 @@ pub fn reverb_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Ele
     };
     if let Some(n) = note {
         col = col.push(text(n).size(theme::TEXT_XS * scale).color(theme::TEXT_SEC));
+        if state.fx_needs_pro_audio {
+            col = col.push(
+                button(text("Use Pro Audio").size(theme::TEXT_XS * scale))
+                    .style(theme::action_button)
+                    .on_press_maybe((!state.fx_switching).then_some(Message::UseProAudio)),
+            );
+        }
     }
-    card(col.into(), width, stretch, scale)
+    card(head, col.into(), width, stretch, scale)
 }
 
 /// The echo's card, as `reverb_card`.
 pub fn echo_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
     let x = &state.host_fx.echo;
     let d = EchoParams::default();
-    let mut col = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
-    col = col.push(effect_head(
+    let head = effect_head(
         "echo",
         x.enabled,
         FxEdit::EchoOn(!x.enabled),
@@ -367,12 +395,12 @@ pub fn echo_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Eleme
         Kind(x.kind),
         |k: Kind<EchoType>| FxEdit::EchoKind(k.0),
         scale,
-    ));
+    );
     let cut = x.high_cut_hz.unwrap_or(ECHO_CUT_OFF);
-    col = col.push(effect_body(
+    let body = effect_body(
         vec![
-            fx_knob(state, "delay", x.delay_s, (0.01, 2.0), format!("{:.2}\ns", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.delay_s), scale),
-            fx_knob(state, "bpm", x.bpm(), (30.0, 300.0), format!("{:.0}", x.bpm()), false, false, FxEdit::Bpm, FxEdit::Delay(d.delay_s), scale),
+            fx_knob(state, "delay time", x.delay_s, (0.01, 2.0), format!("{:.2}\ns", x.delay_s), false, false, FxEdit::Delay, FxEdit::Delay(d.delay_s), scale),
+            fx_knob(state, "delay bpm", x.bpm(), (30.0, 300.0), format!("{:.0}", x.bpm()), false, false, FxEdit::Bpm, FxEdit::Delay(d.delay_s), scale),
             fx_knob(state, "feedback", x.feedback, (0.0, 0.99), format!("{:.0}%", x.feedback * 100.0), false, false, FxEdit::Feedback, FxEdit::Feedback(d.feedback), scale),
             fx_knob(
                 state,
@@ -392,14 +420,23 @@ pub fn echo_card(state: &TuxMix, width: f32, stretch: bool, scale: f32) -> Eleme
         FxEdit::EchoVolume,
         d.volume_db,
         scale,
-    ));
-    card(col.into(), width, stretch, scale)
+    );
+    card(head, body, width, stretch, scale)
 }
 
-/// The same darker card as the Control Room's buttons, under it.
-fn card(content: Element<'_, Message>, width: f32, stretch: bool, scale: f32) -> Element<'_, Message> {
-    container(content)
-        .padding(theme::SPACE_SM * scale)
+/// The same darker card as the Control Room's buttons, under it, with
+/// `head` across its top.
+fn card<'a>(
+    head: Element<'a, Message>,
+    content: Element<'a, Message>,
+    width: f32,
+    stretch: bool,
+    scale: f32,
+) -> Element<'a, Message> {
+    let body = container(content).padding([theme::SPACE_MD * scale, theme::SPACE_SM * scale]);
+    container(column![head, body])
+        // The card's border stays visible around the bands.
+        .padding(1)
         .width(Length::Fixed(width))
         .height(if stretch { Length::Fill } else { Length::Shrink })
         .style(theme::side_panel)

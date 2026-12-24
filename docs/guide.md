@@ -23,7 +23,7 @@ project status.
   software playback, hardware outputs) or two on a wide window.
 - **Matrix**: the full routing grid.
 
-The **Reset Mix** menu beside the tabs holds TotalMix's reset entries (straight
+The **reset mix** menu in the side panel holds TotalMix's reset entries (straight
 playback, clear submixes, and so on). Each one can be undone.
 
 `tuxmix --view quick|mixer|matrix` opens a given view; `--mock` runs against
@@ -49,7 +49,9 @@ Two ways to get sound from the Babyface Pro FS:
    [`babyface-pro-linux`](https://github.com/ismail-bahloul/babyface-pro-linux)):
    the production path. It exposes a real ALSA card (PipeWire sink/source,
    low latency) whose mixer is the ALSA control set, and TuxMix drives it
-   through the ALSA backend.
+   through the ALSA backend. Its
+   [PipeWire settings](https://github.com/ismail-bahloul/babyface-pro-linux/blob/main/docs/install.md#pipewire-settings)
+   name the ports after the card's channels in qpwgraph and JACK applications.
 2. **TuxMix's USB backend** (libusb): the reference/development path for
    full control and streaming without the kernel driver.
 

@@ -9,6 +9,65 @@
   and clock. It writes nothing to the unit. Playback routing set before
   the driver was loaded is unknown and shows as off. Never run on a unit:
   if you own one, please tell us what it shows. `--backend ucx` forces it.
+
+### Changed
+- GUI: the device card in the sidebar is one button. The settings icon had its
+  own hover area for the same action.
+- The WirePlumber rule for the card moved to the kernel driver, whose package
+  installs it, and names the ports after the card's channels. A copy made from
+  `tools/alsa/wireplumber-rme.conf` still wins over it: remove
+  `~/.config/wireplumber/wireplumber.conf.d/51-rme.conf` once the driver is
+  updated.
+
+### Fixed
+- The width of a strip was left out of undo, snapshots and scenes: undo after
+  a width change undid the edit before it. A snapshot saved by an older
+  version does not hold the widths and leaves them as they are.
+
+## 0.4.1 (2026-12-23)
+
+### Added
+- GUI: when the reverb and echo cannot run because the card is not on
+  PipeWire's Pro Audio profile, the reverb panel says so and a button
+  switches the profile.
+- Phase left and right on every strip: AS1/2 and ADAT inputs, playbacks and
+  outputs. Phase over OSC reaches the playbacks and the outputs too.
+- Trim (T) on the AS1/2 and ADAT inputs and on the playbacks, and "no trim"
+  on an output whose mix must ignore the trims.
+- MS processing on every stereo strip, and Width on linked AN1/2 and AN3/4.
+- "talkback" on an output makes it a talkback destination, besides the Phones.
+- EQ for Record works with the kernel driver.
+- TUI: `i` and `I` invert the left and right phase of any strip, `b` and `B`
+  move the trim, `x` is the strip's MS processing, or "no trim" on an output.
+
+Phase, trim, "no trim", MS and Width on the new strips need kernel driver
+0.2.13. With an older one, or with the USB backend, they stay greyed out. Their
+sound is checked on playbacks and outputs; on the AS1/2 and ADAT inputs only
+the values sent to the card are.
+
+### Changed
+- The global "MS Proc" switch only shows with a kernel driver older than
+  0.2.13: it muted AN2 in two mixes, and each strip now has its own.
+- GUI: the tray icon follows the light or dark colours of the KDE panel, with
+  a slightly thicker line. Other desktops keep the white icon.
+- GUI: the app icon has an anthracite tile and is easier to read at small sizes.
+
+### Fixed
+- The trim of a linked AN1/2 or AN3/4 strip moved the left input only.
+- A snapshot, a scene and undo brought the phase and the trim back on screen
+  but not on the card (kernel driver).
+- USB backend: the phase switch of AN1 to AN4 only inverted the left side of
+  the mixes. The kernel driver has the same fix in 0.2.13.
+
+## 0.4.0 (2026-12-22)
+
+The three views, the effects and the Control Room have been redrawn, closer to
+TotalMix FX.
+
+### Added
+- GUI: Settings > General can keep the levels and mutes of Main, Main B and
+  assigned Phones when recalling a snapshot, including over OSC and TotalMix
+  Remote. Routing still changes. The option is off by default.
 - Core: MIDI SysEx support for class-compliant Fireface interfaces.
   The cc-probe example listens by default. Use --request to ask for levels
   and, on a UCX II, a register dump.
@@ -17,6 +76,79 @@
   write routing, but cannot read existing crosspoints. They start off in
   the display. A UCX II owner confirmed gain and volume readings and a
   volume change on ADAT 7/8. Other writes still need hardware testing.
+
+### Changed
+- GUI: the Mixer's scrollbars have thinner thumbs with the same click and
+  drag areas.
+- GUI: FX faders use a dark grip with a white level marker that turns grey at minimum.
+- GUI: volume faders have a taller, ribbed grip with a dark centre mark.
+  A thin grey line beneath the grip shows the level and brightens on
+  selected strips.
+- GUI: faders and meters share a revised dB scale with intermediate ticks
+  and coloured marks at +3 and -3 dB. The scale extends to -80 dB.
+  Matrix gain drags follow the same curve.
+- GUI: meters are slim bars with the scale figures overlaid on them, a
+  peak-hold tick and a stereo pair drawn as two bars. Green gives way to
+  amber above -6 dBFS; the red mark is kept for clipping.
+- GUI: a strip's bus selector spans the full width of its footer, and the
+  gain readout drops the "dB" suffix. Mute lights cyan and Solo amber,
+  the pan knob shows its position as a silver arc, and the settings and
+  EQ buttons share one flat style.
+- GUI: strips are narrower and closer together, and the peak readout shows
+  tenths of a dB under Mute and Solo. Collapsed strips are narrower too and
+  keep CUE on the outputs.
+- GUI: the settings panel of a strip follows the channel's type, as in
+  TotalMix FX. Controls TuxMix cannot drive are greyed out. Phase invert and
+  loopback are now only in this panel.
+- GUI: the EQ panel is more compact, with its presets above the curve and a
+  knob for the low cut's slope.
+- GUI: the name of the selected submix's output strip is highlighted.
+- GUI: the output pair picked as Phones is shown as Phones 1 beside Main in
+  the Control Room, and cannot be hidden.
+- GUI: strips no longer print MIC, INST, PB or OUT after their name.
+- GUI: the T button shows on every input and playback strip, greyed out
+  where trim is not available. Only AN 1 to 4 have it.
+- GUI: FX sends and returns are set in tenths of a dB instead of whole dB,
+  and sent that way over OSC.
+- GUI: the reference level of a linked instrument pair (AN 3/4) is set on both
+  inputs at once.
+- GUI: the side panel is narrower by default.
+- GUI: faders that move together in a fader group have a coloured cap, one
+  colour per group. The group's button in the side panel has the same one.
+- GUI: the reverb and echo knobs look like the EQ's, and their volume is a
+  shorter fader with a grey rail. Their switch and type list sit in
+  lighter bands at the top of the card. The effects and the Control Room's
+  buttons are a little wider.
+- GUI: the Control Room's buttons are sorted in four blocks, as in TotalMix
+  FX. "assign" opens the choice of Main Out, Main Out B, Phones 1 and Cue in
+  their place. Store shows the level it holds for Recall.
+- Matrix: gains other than 0 dB are green figures on a faint green cell, as in
+  TotalMix FX, instead of grey. A dot beside a row's name shows its signal,
+  in place of the name turning green. Main and Phones 1 are named as in the
+  Mixer, and FX Return and Outputs light up under the pointer like other rows.
+- Quick: larger strips, without the title or the source strip's bus selector,
+  which the Destination list already covers. The destination is no longer
+  highlighted, as it is always the selected submix, and is named Main or
+  Phones 1 as in the Mixer.
+- GUI: a renamed output has its own name in the Submix field and the bus
+  selectors too.
+- GUI: the Settings window is taller, and shows its General page whole.
+
+### Fixed
+- Kernel driver: the FX send of a linked AN 1/2 or AN 3/4 pair is set on both
+  channels. Only the left one reached the reverb and the echo. With driver
+  0.2.12 or newer the pair also goes in as stereo, left and right, as in
+  TotalMix FX; with an older one it stays mono.
+  The echo keeps the two sides apart; TuxMix's reverb mixes its input to
+  mono, so its tail stays centred.
+- GUI: a volume fader moves over its whole range. Its cap stopped near -63 dB
+  and just below +6 dB while the level still changed.
+- GUI: the wheel on an FX fader counts every notch when turned fast.
+- GUI: dragging an FX fader in a scrolled Mixer no longer sends it straight
+  to the top.
+- GUI: Copy debug info no longer reports a loaded driver as missing when it
+  has no version number. The report includes the PipeWire profile, capture
+  and playback channels and the status of the host effects.
 
 ## 0.3.25 (2026-12-20)
 

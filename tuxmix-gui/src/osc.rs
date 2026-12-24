@@ -94,7 +94,7 @@ pub enum OscCommand {
     Gain(usize, u32),
     Phantom(usize, bool),
     Pad(usize, bool),
-    InputPhase(usize, bool),
+    Phase(ChannelId, bool),
     /// Loopback is a per-pair control; the index is the output pair.
     Loopback(usize, bool),
     /// Links or splits the pair the channel is in.
@@ -170,7 +170,7 @@ pub enum OscOutbound {
     Gain(usize, u32),
     Phantom(usize, bool),
     Pad(usize, bool),
-    InputPhase(usize, bool),
+    Phase(ChannelId, bool),
     Loopback(usize, bool),
     Stereo(ChannelId, bool),
     Dim(bool),
@@ -731,9 +731,9 @@ impl OscCommand {
                     _ => vec![],
                 }
             }
-            [kind, channel, "phase"] if *kind == "input" => {
-                match (channel.parse::<usize>().ok(), first.and_then(arg_bool)) {
-                    (Some(id), Some(on)) => vec![OscCommand::InputPhase(id, on)],
+            [kind, channel, "phase"] => {
+                match (bus_channel(kind, channel), first.and_then(arg_bool)) {
+                    (Some(cid), Some(on)) => vec![OscCommand::Phase(cid, on)],
                     _ => vec![],
                 }
             }
@@ -860,10 +860,10 @@ impl OscOutbound {
                 format!("/input/{id}/pad"),
                 vec![OscType::Float(if on { 1.0 } else { 0.0 })],
             )],
-            OscOutbound::InputPhase(id, on) => vec![msg(
-                format!("/input/{id}/phase"),
-                vec![OscType::Float(if on { 1.0 } else { 0.0 })],
-            )],
+            OscOutbound::Phase(id, on) => {
+                let (kind, i) = channel_prefix(id);
+                vec![msg(format!("/{kind}/{i}/phase"), flag(on))]
+            }
             OscOutbound::Loopback(pair, on) => vec![msg(
                 format!("/output/{}/loopback", pair * 2),
                 vec![OscType::Float(if on { 1.0 } else { 0.0 })],
@@ -1001,7 +1001,7 @@ impl OscOutbound {
             OscOutbound::Gain(..)
             | OscOutbound::Phantom(..)
             | OscOutbound::Pad(..)
-            | OscOutbound::InputPhase(..)
+            | OscOutbound::Phase(..)
             | OscOutbound::Loopback(..)
             | OscOutbound::Stereo(..)
             | OscOutbound::Dim(_)
@@ -1349,7 +1349,11 @@ mod tests {
         );
         assert_eq!(
             OscCommand::parse_rme("/input/2/phase", &[OscType::Float(1.0)]),
-            vec![OscCommand::InputPhase(2, true)]
+            vec![OscCommand::Phase(ChannelId::Input(2), true)]
+        );
+        assert_eq!(
+            OscCommand::parse_rme("/output/3/phase", &[OscType::Float(1.0)]),
+            vec![OscCommand::Phase(ChannelId::Output(3), true)]
         );
         assert_eq!(
             OscCommand::parse_rme("/output/3/loopback", &[OscType::Float(1.0)]),
@@ -1367,7 +1371,8 @@ mod tests {
         assert_eq!(m.args, vec![OscType::Float(35.0)]);
         assert!(matches!(OscOutbound::Gain(1, 35).into_packet(), None));
 
-        let packets = OscOutbound::InputPhase(2, true).into_rme_packets(&Submixes::linked(6));
+        let packets =
+            OscOutbound::Phase(ChannelId::Input(2), true).into_rme_packets(&Submixes::linked(6));
         let OscPacket::Message(m) = &packets[0] else {
             panic!("expected a message")
         };

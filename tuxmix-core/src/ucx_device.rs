@@ -667,12 +667,17 @@ impl RmeDevice for FirefaceUcx {
         set_fx_send(db: f32);
         set_stereo_split(pb: usize, split: bool);
         set_width_of(channel: ChannelId, width: f32);
+        set_phase_of(channel: ChannelId, invert: bool);
+        set_trim_of(channel: ChannelId, db: f32);
+        set_ms_of(channel: ChannelId, on: bool);
+        set_no_trim(pair: usize, on: bool);
         set_width(width: f32);
         set_ref_level(idx: usize, raw: u16);
         set_eq(channel: ChannelId, param: crate::channel::EqParam);
         set_sensitivity(idx: usize, sensitivity: Sensitivity);
         set_clock_source(source: &str);
         apply_scene(scene: &Scene);
+        apply_snapshot(scene: &Scene, keep: &[usize]);
     }
 
     /// Nothing to restore: the unit says what it plays.
@@ -688,6 +693,7 @@ impl RmeDevice for FirefaceUcx {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: Vec::new(),
         }
     }
 
@@ -1061,7 +1067,13 @@ mod tests {
             dev.set_sensitivity(2, Sensitivity::Plus4dBu),
             dev.set_clock_source("Optical"),
             dev.write_crosspoint_raw(i, 0, 1.0, 0),
+            dev.set_phase_of(p, true),
+            dev.set_trim_of(p, 3.0),
+            dev.set_ms_of(p, true),
+            dev.set_no_trim(0, true),
+            dev.set_width_of(p, 0.5),
             dev.apply_scene(&scene),
+            dev.apply_snapshot(&scene, &[0]),
         ];
         for (n, r) in results.iter().enumerate() {
             assert!(matches!(r, Err(Error::ReadOnly { .. })), "{n}: {r:?}");

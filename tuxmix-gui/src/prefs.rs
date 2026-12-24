@@ -54,6 +54,7 @@ pub struct Prefs {
     pub window_size: Option<(f32, f32)>,
     /// Closing the window hides it in the tray instead of quitting.
     pub keep_in_tray: Option<bool>,
+    pub protect_monitors: bool,
     /// The output pair picked as Main in the Control Room ("assign"),
     /// when it is not the device's own.
     pub main_out: Option<usize>,
@@ -65,6 +66,9 @@ pub struct Prefs {
     pub talkback_dim_db: Option<f32>,
     /// The input channel the talkback mic is on.
     pub talkback_input: Option<usize>,
+    /// The output pairs talkback goes to, besides the Phones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub talkback_dests: Vec<usize>,
     /// Main Out B, the output pair that copies the Main.
     pub main_b: Option<usize>,
     /// Speaker B on: B's own levels, to put back when it goes off.
@@ -168,11 +172,13 @@ mod tests {
             engine_force_rate: Some(96_000),
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
+            protect_monitors: true,
             main_out: Some(0),
             ext_input: Some(2),
             ext_gain_db: Some(-6.0),
             talkback_dim_db: Some(-12.0),
             talkback_input: Some(1),
+            talkback_dests: vec![2, 4],
             main_b: Some(0),
             speaker_b: Some([0.5, 0.25]),
             phones: Some(2),

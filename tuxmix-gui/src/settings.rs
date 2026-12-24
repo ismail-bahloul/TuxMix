@@ -54,7 +54,7 @@ impl SettingsPage {
 /// The Settings card's size caps at `ui_scale == 1.0`. Capped rather than
 /// fixed, so a small window shrinks the card instead of clipping it.
 const SETTINGS_W: f32 = 640.0;
-const SETTINGS_H: f32 = 440.0;
+const SETTINGS_H: f32 = 520.0;
 const NAV_W: f32 = 150.0;
 /// The Reset Mix card's width cap.
 const RESET_W: f32 = 460.0;
@@ -285,6 +285,17 @@ fn general_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 )],
                 scale,
             ),
+            group(
+                "SNAPSHOTS",
+                vec![setting(
+                    "Keep monitor levels and mutes",
+                    "Recalling a mix leaves Main, Main B and assigned Phones at their current levels. Routing still changes.".into(),
+                    state.protect_monitors,
+                    Some(Message::SetProtectMonitors),
+                    scale,
+                )],
+                scale,
+            ),
             group("PERFORMANCE", vec![cpu_setting(state, scale)], scale),
             group("TROUBLESHOOTING", vec![troubleshooting(scale)], scale),
         ],
@@ -327,7 +338,7 @@ fn troubleshooting(scale: f32) -> Element<'static, Message> {
             .on_press(message)
     };
     column![
-        text("For a bug report: the versions, the card and the desktop, ready to paste.")
+        text("Copy the driver, PipeWire, FX and desktop details for a bug report.")
             .color(theme::TEXT_SEC)
             .size(theme::TEXT_XS * scale),
         row![

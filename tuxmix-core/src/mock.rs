@@ -89,14 +89,32 @@ impl MockBabyfacePro {
     fn width_key(&self, channel: ChannelId) -> Option<ChannelId> {
         match channel {
             ChannelId::Input(i) => {
-                let t = self.inputs.get(i)?.channel_type;
-                (!matches!(t, ChannelType::Mic | ChannelType::Instrument))
+                // Two mono inputs have a width only as a linked pair.
+                (!self.inputs.get(i)?.is_mono() || self.input_pair_linked(i / 2))
                     .then_some(ChannelId::Input(i & !1))
             }
             ChannelId::Playback(i) => {
                 (i < self.playbacks.len()).then_some(ChannelId::Playback(i & !1))
             }
             ChannelId::Output(_) => None,
+        }
+    }
+
+    /// The channels a trim reaches: one analog input, or its linked pair,
+    /// or a stereo source.
+    fn settings_channels(&self, channel: ChannelId) -> Vec<ChannelId> {
+        match channel {
+            ChannelId::Input(i)
+                if self.inputs.get(i).is_some_and(|ch| ch.is_mono())
+                    && !self.input_pair_linked(i / 2) =>
+            {
+                vec![channel]
+            }
+            ChannelId::Input(i) => vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)],
+            ChannelId::Playback(i) => {
+                vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
+            }
+            ChannelId::Output(_) => vec![channel],
         }
     }
 
@@ -834,6 +852,60 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
+    fn has_strip_settings(&self) -> bool {
+        true
+    }
+
+    fn set_phase_of(&mut self, channel: ChannelId, invert: bool) -> Result<(), Error> {
+        let phase = match channel {
+            ChannelId::Input(i) => self.inputs.get_mut(i).map(|ch| &mut ch.phase),
+            ChannelId::Playback(i) => self.playbacks.get_mut(i).map(|ch| &mut ch.phase),
+            ChannelId::Output(i) => self.outputs.get_mut(i).map(|ch| &mut ch.phase),
+        };
+        *phase.ok_or_else(|| Error::InvalidChannel(channel.to_string()))? = invert;
+        Ok(())
+    }
+
+    fn set_trim_of(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        let db = db.clamp(-65.0, 6.0).round();
+        for c in self.settings_channels(channel) {
+            let trim = match c {
+                ChannelId::Input(i) => self.inputs.get_mut(i).map(|ch| &mut ch.trim),
+                ChannelId::Playback(i) => self.playbacks.get_mut(i).map(|ch| &mut ch.trim),
+                ChannelId::Output(_) => None,
+            };
+            *trim.ok_or_else(|| Error::InvalidChannel(format!("{channel} has no trim")))? = db;
+        }
+        Ok(())
+    }
+
+    fn set_ms_of(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        let (l, r) = match channel {
+            ChannelId::Input(i) | ChannelId::Playback(i) => (i & !1, i | 1),
+            ChannelId::Output(_) => {
+                return Err(Error::InvalidChannel(format!("{channel} has no MS processing")))
+            }
+        };
+        for i in [l, r] {
+            let ms = match channel {
+                ChannelId::Input(_) => self.inputs.get_mut(i).map(|ch| &mut ch.ms),
+                _ => self.playbacks.get_mut(i).map(|ch| &mut ch.ms),
+            };
+            *ms.ok_or_else(|| Error::InvalidChannel(channel.to_string()))? = on;
+        }
+        Ok(())
+    }
+
+    fn set_no_trim(&mut self, pair: usize, on: bool) -> Result<(), Error> {
+        for i in [pair * 2, pair * 2 + 1] {
+            self.outputs
+                .get_mut(i)
+                .ok_or_else(|| Error::InvalidChannel(format!("Output pair {pair}")))?
+                .no_trim = on;
+        }
+        Ok(())
+    }
+
     fn has_source_width(&self) -> bool {
         true
     }
@@ -918,6 +990,7 @@ impl RmeDevice for MockBabyfacePro {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            widths: self.source_widths(),
         }
     }
 
@@ -927,6 +1000,7 @@ impl RmeDevice for MockBabyfacePro {
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
+        self.apply_source_widths(&scene.widths);
         Ok(())
     }
 
