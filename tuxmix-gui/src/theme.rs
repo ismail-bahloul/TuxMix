@@ -1049,6 +1049,19 @@ pub fn slot_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> but
     }
 }
 
+/// A whole card that is one button: `chip`'s box at rest, lit like
+/// `slot_button` on hover and press.
+pub fn card_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = slot_button(active)(theme, status);
+        if matches!(status, button::Status::Active | button::Status::Disabled) {
+            style.background = chip(theme).background;
+        }
+        style.border = chip(theme).border;
+        style
+    }
+}
+
 /// A lighter band across a card (`side_panel`): the first one follows its
 /// top corners.
 pub fn card_band(top: bool) -> impl Fn(&iced::Theme) -> container::Style {

@@ -325,25 +325,31 @@ fn device_chip(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             .color(theme::TEXT_SEC),
     ]
     .spacing(theme::SPACE_HAIRLINE * scale);
-    let device = button(details)
-        .padding([
-            theme::SPACE_SM * scale,
-            if narrow { 3.0 } else { theme::SPACE_MD } * scale,
-        ])
+    // One button for the whole card: the icon only says what a press does.
+    let content = row![
+        container(details).width(Length::Fill).clip(true),
+        container(sliders_icon(state.show_device_panel, scale))
+            .width(Length::Fixed(TOGGLE_W * scale))
+            .height(Length::Fixed(TOGGLE_H * scale)),
+    ]
+    .align_y(iced::Alignment::Center);
+    let card = button(content)
+        .padding(iced::Padding {
+            top: theme::SPACE_SM * scale,
+            right: 0.0,
+            bottom: theme::SPACE_SM * scale,
+            left: if narrow { 3.0 } else { theme::SPACE_MD } * scale,
+        })
         .width(Length::Fill)
-        .clip(true)
-        .style(theme::slot_button(state.show_device_panel))
+        .style(theme::card_button(state.show_device_panel))
         .on_press(Message::ToggleDevicePanel);
-    container(
-        row![
-            hint(device, format!("{display_name} · Device settings"), scale),
-            device_settings_button(state.show_device_panel, scale),
-        ]
-        .align_y(iced::Alignment::Center),
-    )
-    .width(Length::Fill)
-    .style(theme::chip)
-    .into()
+    // A narrow column cuts the name, so the tooltip gives it there.
+    let label = if narrow {
+        format!("{display_name} · Device settings")
+    } else {
+        "Device settings".to_string()
+    };
+    hint(card, label, scale)
 }
 
 /// The device card's third line: what the card is running at. While the card
@@ -536,7 +542,7 @@ fn fx_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     )
 }
 
-/// Keep the same device shortcut on the open card and the folded rail.
+/// The device card's shortcut on the folded rail.
 fn device_settings_button(open: bool, scale: f32) -> Element<'static, Message> {
     hint(
         button(sliders_icon(open, scale))
