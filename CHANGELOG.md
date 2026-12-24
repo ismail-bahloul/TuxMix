@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Changed
+- GUI: the device card in the sidebar is one button. The settings icon had its
+  own hover area for the same action.
 - The WirePlumber rule for the card moved to the kernel driver, whose package
   installs it, and names the ports after the card's channels. A copy made from
   `tools/alsa/wireplumber-rme.conf` still wins over it: remove
