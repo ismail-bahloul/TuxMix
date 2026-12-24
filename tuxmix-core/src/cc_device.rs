@@ -32,8 +32,15 @@
 //!   23-26 band 3 as band 1. Types: [`rme_band_types`].
 //! - mixer cell, output channel `o`, source `s` (input, or `0x20` +
 //!   playback): `0x4000 | o << 6 | s`, the linear coefficient of
-//!   [`latter::mix_coef`] (0x9000 = 0 dB). A negative coefficient is a
-//!   phase-inverted cell, as measured on the UCX (see [`crate::latter`]).
+//!   [`latter::mix_coef`] (0x9000 = 0 dB). An input's phase is its register
+//!   alone: a negative coefficient inverts as well (measured on the UCX, see
+//!   [`crate::latter`]), and the two together would cancel out. oscmix's
+//!   wiki has TotalMix use negative ones on playbacks only.
+//! - a muted input has its cells written at zero besides its register, as
+//!   oscmix does.
+//! - mute, solo, undo and scenes leave alone the cells that show as off: the
+//!   unit may have a route there that TuxMix has not seen and could not put
+//!   back.
 //! - the `0x2000` block, which the unit reports for the matrix, is neither
 //!   written nor read here until its format on this unit is confirmed.
 
@@ -193,8 +200,8 @@ pub struct FirefaceCc<I: MidiIo> {
     playbacks: Vec<PlaybackChannel>,
     outputs: Vec<OutputChannel>,
     settings: DeviceSettings,
-    /// Whether each source currently sits out (muted playback, or outside
-    /// the solo): its cells are written at zero.
+    /// Whether each source currently sits out (muted, or outside the
+    /// solo): its cells are written at zero.
     silent_in: Vec<bool>,
     silent_pb: Vec<bool>,
     /// One per input, then one per output.
@@ -350,9 +357,9 @@ impl<I: MidiIo> FirefaceCc<I> {
     /// The words that put source `channel` into pair `p` as the model says.
     fn cell_words(&self, channel: ChannelId, p: usize) -> Vec<(u16, u16)> {
         let (l, r) = self.sides(channel, p);
-        let (src, phase) = match channel {
-            ChannelId::Input(i) => (i as u16, self.inputs[i].phase),
-            ChannelId::Playback(c) => (latter::MIX_PLAYBACK + c as u16, false),
+        let src = match channel {
+            ChannelId::Input(i) => i as u16,
+            ChannelId::Playback(c) => latter::MIX_PLAYBACK + c as u16,
             ChannelId::Output(_) => return Vec::new(),
         };
         let mut words = Vec::with_capacity(2);
@@ -360,7 +367,6 @@ impl<I: MidiIo> FirefaceCc<I> {
             let out = (p * 2 + side) as u16;
             let lin = (g * latter::MIX_UNITY as f32).round() as i32;
             let lin = lin.clamp(0, latter::MIX_MAX);
-            let lin = if phase { -lin } else { lin };
             words.push((latter::mix_reg(out, src), latter::mix_coef(lin)));
         }
         words
@@ -386,18 +392,35 @@ impl<I: MidiIo> FirefaceCc<I> {
         }
     }
 
-    /// Brings the cells in line with solo, and with mute on the playbacks
-    /// (inputs have a mute register of their own).
+    /// Sets the level of source `channel` in pair `p` from a scene, unless it
+    /// is off on both sides: the unit may have a route TuxMix has not seen.
+    fn recall_volume(&mut self, channel: ChannelId, p: usize, volume: f32) -> Result<(), Error> {
+        if volume == 0.0 && self.volume(channel, p)? == 0.0 {
+            return Ok(());
+        }
+        self.set_volume(channel, p, volume)
+    }
+
+    /// Rewrites the cells of a source that starts or stops sitting out,
+    /// except those that show as off, as in [`Self::recall_volume`].
+    fn write_silence(&mut self, channel: ChannelId) -> Result<(), Error> {
+        for p in 0..self.output_pair_count() {
+            if self.volume(channel, p)? != 0.0 {
+                self.write_cells(channel, p)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings the cells in line with solo and mute.
     fn refresh_silence(&mut self) -> Result<(), Error> {
         let any_solo = self.inputs.iter().any(|c| c.solo) || self.playbacks.iter().any(|c| c.solo);
-        let pairs = self.output_pair_count();
         for i in 0..self.inputs.len() {
-            let silent = any_solo && !self.inputs[i].solo;
+            let ch = &self.inputs[i];
+            let silent = ch.mute || (any_solo && !ch.solo);
             if silent != self.silent_in[i] {
                 self.silent_in[i] = silent;
-                for p in 0..pairs {
-                    self.write_cells(ChannelId::Input(i), p)?;
-                }
+                self.write_silence(ChannelId::Input(i))?;
             }
         }
         for c in 0..self.playbacks.len() {
@@ -405,9 +428,7 @@ impl<I: MidiIo> FirefaceCc<I> {
             let silent = ch.mute || (any_solo && !ch.solo);
             if silent != self.silent_pb[c] {
                 self.silent_pb[c] = silent;
-                for p in 0..pairs {
-                    self.write_cells(ChannelId::Playback(c), p)?;
-                }
+                self.write_silence(ChannelId::Playback(c))?;
             }
         }
         Ok(())
@@ -549,7 +570,8 @@ impl<I: MidiIo> FirefaceCc<I> {
         for m in msgs {
             self.apply(m);
         }
-        Ok(())
+        // The unit may have reported a mute.
+        self.refresh_silence()
     }
 }
 
@@ -695,7 +717,8 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         match channel {
             ChannelId::Input(i) => {
                 self.inputs[i].mute = mute;
-                self.write(&[(channel_reg(i, IN_MUTE), u16::from(mute))])
+                self.write(&[(channel_reg(i, IN_MUTE), u16::from(mute))])?;
+                self.refresh_silence()
             }
             ChannelId::Output(o) => {
                 self.outputs[o].mute = mute;
@@ -868,7 +891,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             self.inputs[i].name.clone_from(&s.name);
             for p in 0..pairs.min(s.volumes.len()).min(s.pans.len()) {
                 self.inputs[i].pans[p] = s.pans[p];
-                self.set_volume(ChannelId::Input(i), p, s.volumes[p])?;
+                self.recall_volume(ChannelId::Input(i), p, s.volumes[p])?;
             }
             self.set_mute(ChannelId::Input(i), s.mute)?;
             if self.profile.input_caps(i).phantom {
@@ -900,7 +923,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             self.playbacks[c].mute = s.mute;
             for p in 0..pairs.min(s.volumes.len()).min(s.pans.len()) {
                 self.playbacks[c].pans[p] = s.pans[p];
-                self.set_volume(ChannelId::Playback(c), p, s.volumes[p])?;
+                self.recall_volume(ChannelId::Playback(c), p, s.volumes[p])?;
             }
         }
         for (o, s) in scene.outputs.iter().enumerate().take(self.outputs.len()) {
@@ -1054,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_inverts_the_coefficient() {
+    fn phase_is_the_register_alone() {
         let (mut dev, port) = ucx2();
         dev.set_phase(4, true).unwrap();
         dev.set_pan(ChannelId::Input(4), 0, -100).unwrap();
@@ -1063,8 +1086,53 @@ mod tests {
         assert_eq!(reg_of(&w, channel_reg(4, IN_PHASE)), Some(1));
         assert_eq!(
             reg_of(&w, latter::mix_reg(0, 4)),
-            Some(latter::mix_coef(-32768))
+            Some(0x9000)
         );
+    }
+
+    #[test]
+    fn a_muted_input_is_silent_in_the_mixer_too() {
+        let (mut dev, port) = ucx2();
+        dev.set_pan(ChannelId::Input(1), 1, -100).unwrap();
+        dev.set_volume(ChannelId::Input(1), 1, 1.0).unwrap();
+        port.sent();
+        let (l, r) = (latter::mix_reg(2, 1), latter::mix_reg(3, 1));
+        // The other pairs show as off: no word goes to them.
+        dev.set_mute(ChannelId::Input(1), true).unwrap();
+        assert_eq!(port.sent(), vec![(0x0040, 1), (l, 0), (r, 0)]);
+        dev.set_volume(ChannelId::Input(1), 1, 0.5).unwrap();
+        assert_eq!(port.sent(), vec![(l, 0), (r, 0)]);
+        dev.set_volume(ChannelId::Input(1), 1, 1.0).unwrap();
+        port.sent();
+        dev.set_mute(ChannelId::Input(1), false).unwrap();
+        assert_eq!(port.sent(), vec![(0x0040, 0), (l, 0x9000), (r, 0)]);
+
+        // Muted on the unit: what is set from here on stays silent.
+        port.unit_says(0, &[latter::word(0x0100, 1)]);
+        dev.poll_events().unwrap();
+        port.sent();
+        dev.set_volume(ChannelId::Input(4), 0, 1.0).unwrap();
+        assert!(port.sent().iter().all(|w| w.1 == 0));
+    }
+
+    #[test]
+    fn solo_and_scenes_leave_unseen_routes_alone() {
+        let (mut dev, port) = ucx2();
+        dev.set_volume(ChannelId::Input(3), 1, 1.0).unwrap();
+        let scene = dev.capture_scene();
+        port.sent();
+        let cells = |port: &Port| -> Vec<u16> {
+            port.sent().iter().map(|w| w.0).filter(|r| *r >= 0x4000).collect()
+        };
+        let mine = vec![latter::mix_reg(2, 3), latter::mix_reg(3, 3)];
+        dev.set_solo(ChannelId::Playback(0), true).unwrap();
+        assert_eq!(cells(&port), mine);
+        dev.set_solo(ChannelId::Playback(0), false).unwrap();
+        assert_eq!(cells(&port), mine);
+        dev.set_volume(ChannelId::Input(3), 1, 0.0).unwrap();
+        port.sent();
+        dev.apply_scene(&scene).unwrap();
+        assert_eq!(cells(&port), mine);
     }
 
     #[test]

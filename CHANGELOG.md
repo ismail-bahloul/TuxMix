@@ -27,6 +27,10 @@
   updated.
 
 ### Fixed
+- Fireface UCX II (experimental): the phase of an input was inverted twice,
+  which cancels out, and its mute left its mixer levels up. Mute, solo, undo
+  and scenes no longer switch off routes set outside TuxMix, which show as
+  off. Found by reading oscmix, not tested on a unit yet.
 - The width of a strip was left out of undo, snapshots and scenes: undo after
   a width change undid the edit before it. A snapshot saved by an older
   version does not hold the widths and leaves them as they are.
