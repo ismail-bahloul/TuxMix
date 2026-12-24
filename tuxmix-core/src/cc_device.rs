@@ -711,6 +711,15 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         false
     }
 
+    fn opening_notice(&self) -> Option<String> {
+        // An owner checked a few readings and a volume change on the UCX II.
+        let tried = if self.map.id == UCX2.id { "little" } else { "never" };
+        Some(format!(
+            "Experimental, {tried} tried on a {}: turn your monitors down first.",
+            self.profile.model_name
+        ))
+    }
+
     fn is_connected(&self) -> bool {
         match self.last_rx {
             Some(t) => t.elapsed() < TIMEOUT,
@@ -1183,6 +1192,15 @@ mod tests {
 
     fn reg_of(words: &[(u16, u16)], reg: u16) -> Option<u16> {
         words.iter().rev().find(|w| w.0 == reg).map(|w| w.1)
+    }
+
+    #[test]
+    fn it_says_it_is_experimental_when_it_opens() {
+        for (id, model) in [("ucx2", "little tried on a Fireface UCX II"), ("ff802", "never tried on a Fireface 802")] {
+            let text = unit(id).0.opening_notice().unwrap();
+            assert!(text.contains(model) && text.contains("monitors down"), "{text}");
+            assert!(text.len() <= 80, "one line of the TUI: {text}");
+        }
     }
 
     #[test]
