@@ -809,7 +809,7 @@ pub enum DeviceHandle {
     /// A Fireface UCX through its own kernel driver. Experimental: never run
     /// against a unit.
     Ucx(FirefaceUcx),
-    /// A Fireface UCX II in class-compliant mode, over its MIDI port.
+    /// A Fireface UCX II or 802 in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
     #[cfg(feature = "alsa")]
     Cc(FirefaceCc<AlsaMidi>),
@@ -984,7 +984,7 @@ impl DeviceHandle {
                 }
             }
         }
-        // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
+        // Last: a UCX II or 802 in class-compliant mode, over its MIDI port. Tried
         // after the Babyface Pro paths so it never changes what they open.
         #[cfg(feature = "alsa")]
         if backend.is_none() || backend == Some("cc") {
@@ -6171,21 +6171,16 @@ fn fail(state: &mut TuxMix, what: &str, error: &dyn std::fmt::Display) {
     state.notice = Some((text, Instant::now()));
 }
 
-/// What to say when a device opens: that it is only shown, or that some of
-/// its controls are stuck.
+/// What to say when a device opens: that it is only shown, that its backend
+/// is experimental, or that some of its controls are stuck.
 fn opening_notice(device: &DeviceHandle, stuck: &[String]) -> Option<(String, Instant)> {
-    if let DeviceHandle::Ucx(d) = device {
-        let text = if d.read_only() {
-            "Read only: TuxMix shows this unit and does not change it."
-        } else {
-            "Experimental, never tried on a Fireface UCX: turn your monitors down first."
-        };
-        return Some((
-            format!(
-                "{text} Playback routing set before its driver loaded is unknown and shows as off."
-            ),
-            Instant::now(),
-        ));
+    if let Some(mut text) = device.opening_notice() {
+        log::warn!("{text}");
+        if matches!(device, DeviceHandle::Ucx(_)) {
+            text += " Playback routing set before its driver loaded is unknown and shows as off.";
+        }
+        // Dated ahead: it has to be read before anything is touched.
+        return Some((text, Instant::now() + NOTICE_FOR * 3));
     }
     stuck_notice(stuck)
 }

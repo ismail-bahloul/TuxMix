@@ -88,7 +88,7 @@ Options:
   --backend NAME         force a backend (default: auto): alsa, usb, ucx (a
                          Fireface UCX with snd-fireface-ucx, experimental),
                          ucx-ro (the same, read only) or cc (a Fireface UCX II
-                         in class-compliant mode, experimental)
+                         or 802 in class-compliant mode, experimental)
   --view quick|mixer|matrix
   --osc                  enable the OSC control surface (UDP, loopback)
   --osc-port PORT        OSC listen port (default 9000)

@@ -121,12 +121,14 @@ pub fn eqd_record(on: bool) -> Vec<u8> {
 }
 
 /// The register write that asks for a dump of every register, per profile
-/// id (`crate::profiles`): only the UCX II's is published (oscmix's
-/// `device_ffucxii.c`). The other units still answer the levels request
-/// and report changes on their own.
+/// id (`crate::profiles`), where upstream oscmix publishes it: the UCX II
+/// (`device_ffucxii.c`) and the 802 (wiki, `Devices/Fireface-802`; no
+/// answer from a unit seen yet). The other units still answer the levels
+/// request and report changes on their own.
 pub fn dump_request(profile_id: &str) -> Option<(u16, u16)> {
     match profile_id {
         "ucx2" => Some((0x3e04, 0x67cd)),
+        "ff802" => Some((latter::REG_REFRESH, 0x0812)),
         _ => None,
     }
 }
@@ -567,6 +569,8 @@ mod tests {
             Err(Refused::Flash(latter::REG_FLASH_STORE))
         );
         assert!(register_write(latter::REG_FLASH_NEAR, 1).is_err());
+        // The 802's slot 1.
+        assert!(register_write(0x3f97, 0x0910).is_err());
     }
 
     #[test]
@@ -655,9 +659,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_ucx2_has_a_dump_request() {
+    fn published_dump_requests() {
         for p in crate::profiles::ALL {
-            assert_eq!(dump_request(p.id).is_some(), p.id == "ucx2", "{}", p.id);
+            let known = ["ucx2", "ff802"].contains(&p.id);
+            assert_eq!(dump_request(p.id).is_some(), known, "{}", p.id);
             if let Some(w) = dump_request(p.id) {
                 assert!(register_write(w.0, w.1).is_ok());
             }

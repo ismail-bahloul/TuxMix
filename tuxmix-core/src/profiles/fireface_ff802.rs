@@ -5,17 +5,19 @@
 // `LICENSES/oscmix-ISC.txt`).
 // Taken from the charlysound/oscmix-ufxplus-linux fork of oscmix.
 
-//! Fireface 802 channel topology, for the simulation only.
-//!
-//! No backend drives a Fireface 802 yet: this profile lets `--mock` show the
-//! unit's layout. Generated from oscmix's table for the unit (the charlysound fork: upstream's table for this unit gives no gain or reference-level ranges),
+//! Fireface 802 channel topology, for the simulation and the
+//! experimental class-compliant backend (`crate::cc_device`). Generated from oscmix's table for the unit (the charlysound fork: upstream's table for this unit gives no gain or reference-level ranges),
 //! by `tools/profiles/gen_oscmix_profiles.py`; edit the generator, not
 //! this file. Not checked on a unit.
+//!
+//! USB IDs: bsteinheber/fireface802-cc, seen on an original 802 (the 802 FS
+//! has others). AN1-8 also have a reference level switch, left out because
+//! the sources disagree on its order (see `crate::cc_device`).
 
 use crate::channel::ChannelType;
 use crate::profile::{
     ControlProtocol, DeviceFeatures, DeviceProfile, GainRange, InputCaps, InputSpec,
-    OutputPairSpec, Support,
+    OutputPairSpec, Support, UsbIdentity,
 };
 
 pub const PROFILE: DeviceProfile = DeviceProfile {
@@ -28,7 +30,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -38,7 +39,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -48,7 +48,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -58,7 +57,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -68,7 +66,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -78,7 +75,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -88,7 +84,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -98,7 +93,6 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
             ChannelType::Line,
             InputCaps {
                 gain: Some(GainRange::db(0, 12)),
-                ref_levels: &["+4dBu", "Lo Gain"],
                 eq: true,
                 ..InputCaps::NONE
             },
@@ -308,8 +302,10 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     // TotalMix's Main is not documented in the source table; the first
     // pair stands in for it.
     main_pair: Some(0),
-    // USB identities not collected yet.
-    usb: &[],
+    usb: &[
+        UsbIdentity::vendor_mode(0x2a39, 0x3fcd),
+        UsbIdentity::class_compliant(0x0424, 0x3fdd),
+    ],
     protocol: ControlProtocol::Latter { refresh: 0x0812 },
     features: DeviceFeatures {
         durec: false,

@@ -515,7 +515,8 @@ mod tests {
             dev.write(&[(REG_LOOPBACK + 3, 1)]),
             Err(HwdepError::DriverRegister(_))
         ));
-        for reg in [0x3d43, 0x3d46, 0x3f97, 0x3f98, latter::REG_REFRESH, latter::REG_POLL] {
+        assert!(matches!(dev.write(&[(0x3f97, 1)]), Err(HwdepError::Forbidden(0x3f97))));
+        for reg in [0x3d43, 0x3d46, 0x3f98, latter::REG_REFRESH, latter::REG_POLL] {
             assert!(matches!(dev.write(&[(reg, 1)]), Err(HwdepError::Command(_))), "{reg:#06x}");
         }
         for reg in [REG_EQD_RECORD, REG_CLOCK, REG_CLOCK + 2] {

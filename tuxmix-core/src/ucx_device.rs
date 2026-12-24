@@ -1137,6 +1137,14 @@ impl RmeDevice for FirefaceUcx {
         self.read_only
     }
 
+    fn opening_notice(&self) -> Option<String> {
+        Some(if self.read_only() {
+            "Read only: TuxMix shows this unit and does not change it.".into()
+        } else {
+            "Experimental, never tried on a Fireface UCX: turn your monitors down first.".into()
+        })
+    }
+
     fn is_connected(&self) -> bool {
         self.shared.alive.load(Ordering::Relaxed)
     }

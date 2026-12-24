@@ -222,6 +222,13 @@ pub trait RmeDevice {
         false
     }
 
+    /// What to say when the unit opens, before anything is changed: that
+    /// its backend was not tried enough on a real one. One short line,
+    /// shown by both interfaces.
+    fn opening_notice(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the device this handle was opened on is still there, and
     /// still the same one. A card that was unplugged (or re-enumerated
     /// under a new card index, e.g. by a personality switch) keeps
