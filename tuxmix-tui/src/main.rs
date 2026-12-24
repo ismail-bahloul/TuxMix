@@ -57,7 +57,7 @@ enum DeviceHandle {
     Usb(BabyfaceProUsb),
     /// A Fireface UCX through its own kernel driver: shown, not driven.
     Ucx(FirefaceUcx),
-    /// A Fireface UCX II in class-compliant mode, over its MIDI port.
+    /// A Fireface UCX II or 802 in class-compliant mode, over its MIDI port.
     /// Experimental: never run against a unit.
     #[cfg(feature = "alsa")]
     Cc(FirefaceCc<AlsaMidi>),
@@ -181,7 +181,7 @@ impl DeviceHandle {
                 }
             }
         }
-        // Last: a UCX II in class-compliant mode, over its MIDI port. Tried
+        // Last: a UCX II or 802 in class-compliant mode, over its MIDI port. Tried
         // after the Babyface Pro paths so it never changes what they open.
         #[cfg(feature = "alsa")]
         if backend.is_none() || backend == Some("cc") {
@@ -629,7 +629,8 @@ Usage: tuxmix-tui [options]
 Options:
   --mock                 run the simulation instead of the hardware
   --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
-                         UCX II in class-compliant mode, experimental)
+                         UCX II or 802 in class-compliant mode,
+                         experimental)
   -h, --help             show this help
   -V, --version          show the version
 ";

@@ -25,7 +25,9 @@ MODELS = [
      [("vendor", 0x2a39, 0x3fc9), ("vendor", 0x0424, 0x3fc9), ("cc", 0x2a39, 0x3fb9)]),
     ("ucx2", "device_ffucxii.c", "Fireface UCX II", "Fireface UCX II", "upstream",
      [("vendor", 0x2a39, 0x3f82), ("cc", 0x2a39, 0x3fd9)]),
-    ("ff802", "device_ff802.c", "Fireface 802", "Fireface 802", "fork", []),
+    # USB ids: bsteinheber/fireface802-cc, docs/detection.md.
+    ("ff802", "device_ff802.c", "Fireface 802", "Fireface 802", "fork",
+     [("vendor", 0x2a39, 0x3fcd), ("cc", 0x0424, 0x3fdd)]),
     ("ufx", "device_ffufx.c", "Fireface UFX", "Fireface UFX", "fork", []),
     ("ufx2", "device_ffufxii.c", "Fireface UFX II", "Fireface UFX II", "fork", []),
     ("ufx3", "device_ffufxiii.c", "Fireface UFX III", "Fireface UFX III", "fork", []),
@@ -129,6 +131,10 @@ for mid, fname, model, card, origin, usb in MODELS:
     # `val * 10` to the unit); the fork stores whole dB.
     for e in ins:
         e["scale"] = 10 if origin == "upstream" else 1
+    if mid == "ff802":
+        # The sources disagree on the order (see cc_device.rs).
+        for e in ins:
+            e["ref"] = []
     no_range = [short(e["name"]) for e in ins if "INPUT_HAS_GAIN" in e["flags"] and not e["gain"]]
     refresh_note = None
     if refresh is None:
@@ -146,12 +152,22 @@ for mid, fname, model, card, origin, usb in MODELS:
     if origin == "fork":
         A("// Taken from the charlysound/oscmix-ufxplus-linux fork of oscmix.")
     A("")
-    A("//! %s channel topology, for the simulation only." % model)
-    A("//!")
-    A("//! No backend drives a %s yet: this profile lets `--mock` show the" % model)
-    A("//! unit's layout. Generated from oscmix's table for the unit (%s)," % ("upstream" if origin == "upstream" else ("the charlysound fork: upstream's table for this unit gives no gain or reference-level ranges" if mid == "ff802" else "the charlysound fork; upstream oscmix has no table for this unit")))
+    if mid == "ff802":
+        A("//! %s channel topology, for the simulation and the" % model)
+        head = "experimental class-compliant backend (`crate::cc_device`)."
+    else:
+        A("//! %s channel topology, for the simulation only." % model)
+        A("//!")
+        A("//! No backend drives a %s yet: this profile lets `--mock` show the" % model)
+        head = "unit's layout."
+    A("//! " + head + " Generated from oscmix's table for the unit (%s)," % ("upstream" if origin == "upstream" else ("the charlysound fork: upstream's table for this unit gives no gain or reference-level ranges" if mid == "ff802" else "the charlysound fork; upstream oscmix has no table for this unit")))
     A("//! by `tools/profiles/gen_oscmix_profiles.py`; edit the generator, not")
     A("//! this file. Not checked on a unit.")
+    if mid == "ff802":
+        A("//!")
+        A("//! USB IDs: bsteinheber/fireface802-cc, seen on an original 802 (the 802 FS")
+        A("//! has others). AN1-8 also have a reference level switch, left out because")
+        A("//! the sources disagree on its order (see `crate::cc_device`).")
     if refresh_line and "//" in refresh_line:
         A("//!")
         A("//! The refresh value is not settled in the source: `%s`." % refresh_line.strip().rstrip(","))

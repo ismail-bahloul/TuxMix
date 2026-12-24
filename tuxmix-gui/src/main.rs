@@ -86,7 +86,8 @@ Usage: tuxmix [options]
 Options:
   --mock                 run the simulation instead of the hardware
   --backend alsa|usb|ucx|cc  force a backend (default: auto; cc: a Fireface
-                         UCX II in class-compliant mode, experimental)
+                         UCX II or 802 in class-compliant mode,
+                         experimental)
   --view quick|mixer|matrix
   --osc                  enable the OSC control surface (UDP, loopback)
   --osc-port PORT        OSC listen port (default 9000)

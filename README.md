@@ -24,7 +24,8 @@ validated on real hardware.
 > see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
 > Fireface UCX II in class-compliant mode (`--backend cc`). An owner checked
 > the gain and volume readings and a volume change; the rest still needs
-> testing on a unit. The Fireface UCX can be shown, read-only, with the driver
+> testing on a unit. The Fireface 802 (not the 802 FS) works the same way, and
+> was never tried on a unit yet. The Fireface UCX can be shown, read-only, with the driver
 > [below](#other-rme-units-on-linux): never tried on a unit yet.
 
 - **Three views**: Quick, Mixer and Matrix

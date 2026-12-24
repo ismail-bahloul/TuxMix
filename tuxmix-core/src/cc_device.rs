@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Ismaïl Bahloul
 
-//! A Fireface UCX II in class-compliant mode, driven over its MIDI port
-//! ([`crate::cc_sysex`]). Experimental: written from oscmix's description
-//! of the unit. An owner read the gains and volumes of one with it and
-//! changed the volume of ADAT 7/8 (2026-12-20); the rest was never run
-//! against a unit.
+//! A Fireface UCX II or 802 in class-compliant mode, driven over its MIDI
+//! port ([`crate::cc_sysex`]). Experimental: written from oscmix's
+//! description of the units. An owner read the gains and volumes of a
+//! UCX II with it and changed the volume of ADAT 7/8 (2026-12-20); the
+//! rest, and everything on the 802, was never run against a unit.
 //!
 //! What it drives: the mixer matrix (level and pan of every input and
 //! playback channel into every output pair, solo), input mute, gain, 48V,
@@ -35,7 +35,8 @@
 //!   [`latter::mix_coef`] (0x9000 = 0 dB). An input's phase is its register
 //!   alone: a negative coefficient inverts as well (measured on the UCX, see
 //!   [`crate::latter`]), and the two together would cancel out. oscmix's
-//!   wiki has TotalMix use negative ones on playbacks only.
+//!   wiki has TotalMix use negative ones on playbacks only. The 802 has the
+//!   same cells.
 //! - a muted input has its cells written at zero besides its register, as
 //!   oscmix does.
 //! - mute, solo, undo and scenes leave alone the cells that show as off: the
@@ -43,6 +44,26 @@
 //!   back.
 //! - the `0x2000` block, which the unit reports for the matrix, is neither
 //!   written nor read here until its format on this unit is confirmed.
+//!
+//! The Fireface 802 (the original, not the 802 FS), from upstream oscmix's
+//! wiki page `Devices/Fireface-802`:
+//!
+//! - channel `n` (inputs 0-29, then outputs 30-59), parameter `p`:
+//!   `n << 8 | p`. Inputs: 0 mute, 6 phase, 7 gain (AN1-8), 8 48V and 9
+//!   Hi-Z (AN9-12). Outputs: 0 volume, 2 mute, 8 reference level (AN1-8).
+//!   The values are the UCX II's.
+//! - bsteinheber/fireface802-cc (MIT) wrote some of these on a real 802 in
+//!   class-compliant mode: the volumes of the phones, the cells from inputs
+//!   9-12 and playbacks 1-12 to outputs 1-12 (0x9000 plays, 0 is silent)
+//!   and Hi-Z. The mute, phase, gain, 48V and reference level registers and
+//!   the dump request have no such check.
+//! - the preamp gain of AN9-12 is a knob on the unit, with no register.
+//! - the inputs' reference level is not driven: oscmix's wiki has 0 as
+//!   +4 dBu and 1 as Lo Gain, ALSA's snd-firewire-ctl-services the reverse.
+//! - Hi-Z turns 48V off, as snd-firewire-ctl-services does.
+//! - the low cut and the EQ, which have other registers than the UCX II's,
+//!   are not driven yet, nor is the `0xe0` block of each output read, where
+//!   the wiki has the unit report the level of the inputs' cells.
 
 use std::time::{Duration, Instant};
 
@@ -56,7 +77,7 @@ use crate::latter;
 use crate::profile::DeviceProfile;
 use crate::{Error, Scene, Sensitivity};
 
-/// Channel parameters, input side.
+/// Channel parameters of the UCX II, input side.
 const IN_MUTE: u16 = 0x00;
 const IN_PHASE: u16 = 0x07;
 const IN_GAIN: u16 = 0x08;
@@ -64,7 +85,7 @@ const IN_48V: u16 = 0x09;
 /// The same register as [`IN_48V`]: no input has both.
 const IN_REF_LEVEL: u16 = 0x09;
 const IN_HI_Z: u16 = 0x0b;
-/// Channel parameters, output side.
+/// Channel parameters of the UCX II, output side.
 const OUT_VOLUME: u16 = 0x00;
 const OUT_MUTE: u16 = 0x02;
 const OUT_REF_LEVEL: u16 = 0x09;
@@ -89,9 +110,74 @@ const LEVELS_EVERY: Duration = Duration::from_millis(50);
 /// Silence after which the unit counts as gone.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The register of parameter `param` on channel `n`.
-const fn channel_reg(n: usize, param: u16) -> u16 {
-    ((n as u16) << 6) | param
+/// Where one model keeps its channel settings. The mixer cells, the level
+/// messages and the units of the values are the same on every model here.
+struct RegMap {
+    /// The profile it goes with.
+    id: &'static str,
+    /// Bits of a register number below the channel.
+    shift: u32,
+    in_mute: u16,
+    in_phase: u16,
+    in_gain: u16,
+    in_48v: u16,
+    /// `None` when it is not driven.
+    in_ref_level: Option<u16>,
+    in_hi_z: u16,
+    out_volume: u16,
+    out_mute: u16,
+    out_ref_level: u16,
+    /// Whether the low cut and the EQ are at [`EQ_FIRST`].
+    eq: bool,
+}
+
+const UCX2: RegMap = RegMap {
+    id: "ucx2",
+    shift: 6,
+    in_mute: IN_MUTE,
+    in_phase: IN_PHASE,
+    in_gain: IN_GAIN,
+    in_48v: IN_48V,
+    in_ref_level: Some(IN_REF_LEVEL),
+    in_hi_z: IN_HI_Z,
+    out_volume: OUT_VOLUME,
+    out_mute: OUT_MUTE,
+    out_ref_level: OUT_REF_LEVEL,
+    eq: true,
+};
+
+const FF802: RegMap = RegMap {
+    id: "ff802",
+    shift: 8,
+    in_mute: 0x00,
+    in_phase: 0x06,
+    in_gain: 0x07,
+    in_48v: 0x08,
+    in_ref_level: None,
+    in_hi_z: 0x09,
+    out_volume: 0x00,
+    out_mute: 0x02,
+    out_ref_level: 0x08,
+    eq: false,
+};
+
+const MAPS: [&RegMap; 2] = [&UCX2, &FF802];
+
+/// Whether this backend has a register map for the profile `id`.
+pub fn drives(id: &str) -> bool {
+    MAPS.iter().any(|m| m.id == id)
+}
+
+impl RegMap {
+    /// The register of parameter `param` on channel `n`.
+    const fn reg(&self, n: usize, param: u16) -> u16 {
+        ((n as u16) << self.shift) | param
+    }
+
+    /// The channel and parameter of register `reg`.
+    const fn channel(&self, reg: u16) -> (usize, u16) {
+        ((reg >> self.shift) as usize, reg & ((1 << self.shift) - 1))
+    }
 }
 
 /// The low cut and EQ registers of one channel, from [`EQ_FIRST`], as the
@@ -190,10 +276,11 @@ fn amplitude(db: Option<f32>) -> f32 {
     db.map_or(0.0, |d| 10f32.powf(d / 20.0).min(1.0))
 }
 
-/// A Fireface UCX II over its MIDI port. `I` is the port: ALSA raw MIDI
+/// A Fireface UCX II or 802 over its MIDI port. `I` is the port: ALSA raw MIDI
 /// in use, a fake in tests.
 pub struct FirefaceCc<I: MidiIo> {
     cc: CcSysex<I>,
+    map: &'static RegMap,
     profile: &'static DeviceProfile,
     model_name: String,
     inputs: Vec<InputChannel>,
@@ -215,21 +302,19 @@ pub struct FirefaceCc<I: MidiIo> {
     last_levels: Instant,
 }
 
-/// The profile this backend has a register map for.
-pub const PROFILE_ID: &str = "ucx2";
-
 impl<I: MidiIo> FirefaceCc<I> {
-    /// The backend on port `io`, sending nothing yet. The UCX II only.
+    /// The backend on port `io`, sending nothing yet. Only for a unit it
+    /// [`drives`].
     pub fn with_io(io: I, profile: &'static DeviceProfile) -> Result<Self, Error> {
         Self::with_cc(CcSysex::with_io(io), profile)
     }
 
     fn with_cc(cc: CcSysex<I>, profile: &'static DeviceProfile) -> Result<Self, Error> {
-        if profile.id != PROFILE_ID {
+        let Some(map) = MAPS.into_iter().find(|m| m.id == profile.id) else {
             return Err(Error::DeviceNotFound {
                 model: format!("{} (no register map over MIDI)", profile.model_name),
             });
-        }
+        };
         let pairs = profile.output_pair_count();
         let mut inputs = profile.build_inputs();
         for (i, ch) in inputs.iter_mut().enumerate() {
@@ -243,6 +328,7 @@ impl<I: MidiIo> FirefaceCc<I> {
         let now = Instant::now();
         Ok(Self {
             cc,
+            map,
             profile,
             model_name: format!("{} (MIDI, experimental)", profile.model_name),
             silent_in: vec![false; inputs.len()],
@@ -507,7 +593,7 @@ impl<I: MidiIo> FirefaceCc<I> {
             .ok_or_else(|| Error::InvalidChannel(format!("{channel:?}: EQ band type")))?;
         let mut words: Vec<_> = (0..EQ_REGS)
             .filter(|&r| new.0[r] != old.0[r])
-            .filter_map(|r| Some((channel_reg(n, EQ_FIRST + r as u16), new.0[r]?)))
+            .filter_map(|r| Some((self.map.reg(n, EQ_FIRST + r as u16), new.0[r]?)))
             .collect();
         let switch = |reg: u16| {
             let r = usize::from((reg & 0x3f) - EQ_FIRST);
@@ -528,9 +614,11 @@ impl<I: MidiIo> FirefaceCc<I> {
 
     fn apply_register(&mut self, reg: u16, value: u16) {
         let n_in = self.inputs.len();
-        if reg < 0x1000 {
-            let (n, param) = ((reg >> 6) as usize, reg & 0x3f);
-            if let Some(r) = param.checked_sub(EQ_FIRST).filter(|r| usize::from(*r) < EQ_REGS) {
+        let m = self.map;
+        let (n, param) = m.channel(reg);
+        if n < n_in + self.outputs.len() {
+            let eq_reg = param.checked_sub(EQ_FIRST).filter(|r| m.eq && usize::from(*r) < EQ_REGS);
+            if let Some(r) = eq_reg {
                 let has_eq = if n < n_in {
                     self.profile.input_caps(n).eq
                 } else {
@@ -546,26 +634,26 @@ impl<I: MidiIo> FirefaceCc<I> {
                 let caps = self.profile.input_caps(n);
                 let level = self.known_ref_level(ChannelId::Input(n), value & 0xf);
                 let ch = &mut self.inputs[n];
-                match param {
-                    IN_MUTE => ch.mute = value != 0,
-                    IN_PHASE => ch.phase = value != 0,
-                    IN_GAIN if caps.gain.is_some() => {
-                        ch.gain = Some((f32::from(value as i16) / 10.0).round().max(0.0) as u32);
-                    }
-                    IN_48V if caps.phantom => ch.phantom = value != 0,
-                    IN_REF_LEVEL => ch.ref_choice = level,
-                    IN_HI_Z if caps.hi_z => ch.hi_z = Some(value != 0),
-                    _ => {}
+                if param == m.in_mute {
+                    ch.mute = value != 0;
+                } else if param == m.in_phase {
+                    ch.phase = value != 0;
+                } else if param == m.in_gain && caps.gain.is_some() {
+                    ch.gain = Some((f32::from(value as i16) / 10.0).round().max(0.0) as u32);
+                } else if param == m.in_48v && caps.phantom {
+                    ch.phantom = value != 0;
+                } else if Some(param) == m.in_ref_level {
+                    ch.ref_choice = level;
+                } else if param == m.in_hi_z && caps.hi_z {
+                    ch.hi_z = Some(value != 0);
                 }
             } else if let Some(o) = n.checked_sub(n_in).filter(|o| *o < self.outputs.len()) {
-                match param {
-                    OUT_VOLUME => self.outputs[o].volume = gain_of_db10(i32::from(value as i16)),
-                    OUT_MUTE => self.outputs[o].mute = value != 0,
-                    OUT_REF_LEVEL => {
-                        self.outputs[o].ref_choice =
-                            self.known_ref_level(ChannelId::Output(o), value);
-                    }
-                    _ => {}
+                if param == m.out_volume {
+                    self.outputs[o].volume = gain_of_db10(i32::from(value as i16));
+                } else if param == m.out_mute {
+                    self.outputs[o].mute = value != 0;
+                } else if param == m.out_ref_level {
+                    self.outputs[o].ref_choice = self.known_ref_level(ChannelId::Output(o), value);
                 }
             }
         }
@@ -595,7 +683,8 @@ impl<I: MidiIo> FirefaceCc<I> {
 
 #[cfg(feature = "alsa")]
 impl FirefaceCc<crate::cc_sysex::AlsaMidi> {
-    /// The first UCX II in class-compliant mode, asked for its state.
+    /// The first unit in class-compliant mode, asked for its state. Fails
+    /// when it is not one this backend [`drives`].
     pub fn open_unit() -> Result<Self, Error> {
         let (cc, profile) = CcSysex::find().map_err(|e| match e {
             CcError::NotFound => Error::DeviceNotFound {
@@ -623,8 +712,10 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
     }
 
     fn opening_notice(&self) -> Option<String> {
+        // An owner checked a few readings and a volume change on the UCX II.
+        let tried = if self.map.id == UCX2.id { "little" } else { "never" };
         Some(format!(
-            "Experimental, little tried on a {}: turn your monitors down first.",
+            "Experimental, {tried} tried on a {}: turn your monitors down first.",
             self.profile.model_name
         ))
     }
@@ -688,7 +779,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         match channel {
             ChannelId::Output(o) => {
                 self.outputs[o].volume = volume;
-                let reg = channel_reg(self.inputs.len() + o, OUT_VOLUME);
+                let reg = self.map.reg(self.inputs.len() + o, self.map.out_volume);
                 self.write(&[(reg, db10(volume) as i16 as u16)])
             }
             ChannelId::Input(i) => {
@@ -758,12 +849,12 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         match channel {
             ChannelId::Input(i) => {
                 self.inputs[i].mute = mute;
-                self.write(&[(channel_reg(i, IN_MUTE), u16::from(mute))])?;
+                self.write(&[(self.map.reg(i, self.map.in_mute), u16::from(mute))])?;
                 self.refresh_silence()
             }
             ChannelId::Output(o) => {
                 self.outputs[o].mute = mute;
-                let reg = channel_reg(self.inputs.len() + o, OUT_MUTE);
+                let reg = self.map.reg(self.inputs.len() + o, self.map.out_mute);
                 self.write(&[(reg, u16::from(mute))])
             }
             ChannelId::Playback(c) => {
@@ -815,8 +906,13 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         if idx >= self.inputs.len() || !self.profile.input_caps(idx).phantom {
             return Err(Error::InvalidChannel(format!("Input {idx} has no 48V")));
         }
+        if on && self.inputs[idx].hi_z == Some(true) {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx}: no 48V while Hi-Z is on"
+            )));
+        }
         self.inputs[idx].phantom = on;
-        self.write(&[(channel_reg(idx, IN_48V), u16::from(on))])
+        self.write(&[(self.map.reg(idx, self.map.in_48v), u16::from(on))])
     }
 
     fn set_pad(&mut self, idx: usize, _on: bool) -> Result<(), Error> {
@@ -830,7 +926,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no gain")))?;
         let gain = gain.clamp(range.min_db, range.max_db);
         self.inputs[idx].gain = Some(gain);
-        self.write(&[(channel_reg(idx, IN_GAIN), (gain * 10) as u16)])
+        self.write(&[(self.map.reg(idx, self.map.in_gain), (gain * 10) as u16)])
     }
 
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -838,7 +934,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             return Err(Error::InvalidChannel(format!("Input {idx}")));
         }
         self.inputs[idx].phase = invert;
-        self.write(&[(channel_reg(idx, IN_PHASE), u16::from(invert))])
+        self.write(&[(self.map.reg(idx, self.map.in_phase), u16::from(invert))])
     }
 
     fn set_pitch(&mut self, _pitch_percent: f32) -> Result<(), Error> {
@@ -848,7 +944,7 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
     }
 
     fn has_eq_control(&self) -> bool {
-        true
+        self.map.eq
     }
 
     fn low_cut_memory(&self, channel: ChannelId) -> Option<u16> {
@@ -880,12 +976,17 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         }
         let reg = match channel {
             ChannelId::Input(i) => {
+                let Some(param) = self.map.in_ref_level else {
+                    return Err(Error::InvalidChannel(format!(
+                        "{channel:?}: reference level not driven"
+                    )));
+                };
                 self.inputs[i].ref_choice = level;
-                channel_reg(i, IN_REF_LEVEL)
+                self.map.reg(i, param)
             }
             ChannelId::Output(o) => {
                 self.outputs[o].ref_choice = level;
-                channel_reg(self.inputs.len() + o, OUT_REF_LEVEL)
+                self.map.reg(self.inputs.len() + o, self.map.out_ref_level)
             }
             // `ref_levels` is empty for a playback.
             ChannelId::Playback(_) => return Ok(()),
@@ -897,8 +998,11 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         if !self.profile.input_caps(idx).hi_z {
             return Err(Error::InvalidChannel(format!("Input {idx} has no Hi-Z")));
         }
+        if on && self.profile.input_caps(idx).phantom {
+            self.set_phantom(idx, false)?;
+        }
         self.inputs[idx].hi_z = Some(on);
-        self.write(&[(channel_reg(idx, IN_HI_Z), u16::from(on))])
+        self.write(&[(self.map.reg(idx, self.map.in_hi_z), u16::from(on))])
     }
 
     fn set_sensitivity(&mut self, idx: usize, _sensitivity: Sensitivity) -> Result<(), Error> {
@@ -945,14 +1049,15 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
                 self.recall_volume(ChannelId::Input(i), p, s.volumes[p])?;
             }
             self.set_mute(ChannelId::Input(i), s.mute)?;
+            if let Some(on) = s.hi_z.filter(|_| self.profile.input_caps(i).hi_z) {
+                self.set_hi_z(i, on)?;
+            }
+            // After Hi-Z, which rules 48V out.
             if self.profile.input_caps(i).phantom {
-                self.set_phantom(i, s.phantom)?;
+                self.set_phantom(i, s.phantom && self.inputs[i].hi_z != Some(true))?;
             }
             if let Some(g) = s.gain.filter(|_| self.profile.input_caps(i).gain.is_some()) {
                 self.set_gain(i, g)?;
-            }
-            if let Some(on) = s.hi_z.filter(|_| self.profile.input_caps(i).hi_z) {
-                self.set_hi_z(i, on)?;
             }
             let level = s
                 .ref_choice
@@ -1071,10 +1176,18 @@ mod tests {
         }
     }
 
-    fn ucx2() -> (FirefaceCc<Port>, Port) {
+    fn unit(id: &str) -> (FirefaceCc<Port>, Port) {
         let port = Port::default();
-        let profile = crate::profiles::by_id(PROFILE_ID).unwrap();
+        let profile = crate::profiles::by_id(id).unwrap();
         (FirefaceCc::with_io(port.clone(), profile).unwrap(), port)
+    }
+
+    fn ucx2() -> (FirefaceCc<Port>, Port) {
+        unit("ucx2")
+    }
+
+    fn channel_reg(n: usize, param: u16) -> u16 {
+        UCX2.reg(n, param)
     }
 
     fn reg_of(words: &[(u16, u16)], reg: u16) -> Option<u16> {
@@ -1083,16 +1196,19 @@ mod tests {
 
     #[test]
     fn it_says_it_is_experimental_when_it_opens() {
-        let text = ucx2().0.opening_notice().unwrap();
-        assert!(text.contains("Fireface UCX II") && text.contains("monitors down"));
-        assert!(text.len() <= 80, "one line of the TUI: {text}");
+        for (id, model) in [("ucx2", "little tried on a Fireface UCX II"), ("ff802", "never tried on a Fireface 802")] {
+            let text = unit(id).0.opening_notice().unwrap();
+            assert!(text.contains(model) && text.contains("monitors down"), "{text}");
+            assert!(text.len() <= 80, "one line of the TUI: {text}");
+        }
     }
 
     #[test]
-    fn only_the_ucx2_has_a_map() {
+    fn only_the_ucx2_and_the_802_have_a_map() {
         for p in crate::profiles::ALL {
             let r = FirefaceCc::with_io(Port::default(), p);
-            assert_eq!(r.is_ok(), p.id == PROFILE_ID, "{}", p.id);
+            assert_eq!(r.is_ok(), ["ucx2", "ff802"].contains(&p.id), "{}", p.id);
+            assert_eq!(r.is_ok(), drives(p.id));
         }
     }
 
@@ -1497,5 +1613,144 @@ mod tests {
         assert_eq!(dev.inputs[0].name, "Kick");
         assert_eq!(dev.inputs[0].volumes[0], 0.0);
         assert!(port.sent().is_empty());
+    }
+
+    #[test]
+    fn the_802_registers() {
+        let (mut dev, port) = unit("ff802");
+        dev.start().unwrap();
+        dev.set_volume(ChannelId::Output(8), 0, 0.1).unwrap(); // -20 dB
+        dev.set_mute(ChannelId::Output(1), true).unwrap();
+        dev.set_ref_choice(ChannelId::Output(7), 2).unwrap();
+        dev.set_gain(7, 12).unwrap();
+        dev.set_phase(2, true).unwrap();
+        dev.set_phantom(9, true).unwrap();
+        assert_eq!(
+            port.sent(),
+            vec![
+                (0x3f99, 0x0812),
+                // As sent to a real 802 by fireface802-cc.
+                (0x2600, 0xff38),
+                (0x1f02, 1),
+                (0x2508, 2),
+                (0x0707, 120),
+                (0x0206, 1),
+                (0x0908, 1),
+            ]
+        );
+
+        assert!(dev.set_ref_choice(ChannelId::Input(0), 1).is_err());
+        assert!(dev.set_ref_choice(ChannelId::Output(8), 1).is_err());
+        assert!(dev.set_gain(8, 10).is_err(), "a knob on the unit");
+        assert!(dev.set_phantom(0, true).is_err());
+        assert!(dev.set_hi_z(0, true).is_err());
+        assert!(!dev.has_eq_control());
+        assert!(dev.set_eq(ChannelId::Input(0), EqParam::Enabled(true)).is_err());
+        assert!(port.sent().is_empty());
+    }
+
+    /// The cells fireface802-cc wrote to a real 802: playback 9 to phones 9
+    /// and playback 10 to phones 10.
+    #[test]
+    fn the_802_cells() {
+        let (mut dev, port) = unit("ff802");
+        dev.set_volume(ChannelId::Playback(8), 4, 1.0).unwrap();
+        dev.set_volume(ChannelId::Playback(9), 4, 1.0).unwrap();
+        assert_eq!(
+            port.sent(),
+            vec![(0x4228, 0x9000), (0x4268, 0), (0x4229, 0), (0x4269, 0x9000)]
+        );
+        // The phase is the input's register alone.
+        dev.set_phase(8, true).unwrap();
+        dev.set_pan(ChannelId::Input(8), 0, -100).unwrap();
+        port.sent();
+        dev.set_volume(ChannelId::Input(8), 0, 1.0).unwrap();
+        assert_eq!(port.sent(), vec![(0x4008, 0x9000), (0x4048, 0)]);
+    }
+
+    #[test]
+    fn on_the_802_hi_z_turns_48v_off() {
+        let (mut dev, port) = unit("ff802");
+        dev.set_phantom(8, true).unwrap();
+        let with_48v = dev.capture_scene();
+        port.sent();
+        dev.set_hi_z(8, true).unwrap();
+        assert_eq!(port.sent(), vec![(0x0808, 0), (0x0809, 1)]);
+        assert!(!dev.inputs[8].phantom);
+        assert!(dev.set_phantom(8, true).is_err());
+        assert!(port.sent().is_empty());
+
+        // The scene knew nothing of Hi-Z: it stays, and 48V stays off.
+        dev.apply_scene(&with_48v).unwrap();
+        assert_eq!(reg_of(&port.sent(), 0x0808), Some(0));
+        dev.set_hi_z(8, false).unwrap();
+        dev.set_phantom(8, true).unwrap();
+        let with_48v = dev.capture_scene();
+        dev.set_hi_z(8, true).unwrap();
+        dev.apply_scene(&with_48v).unwrap();
+        assert!(dev.inputs[8].phantom);
+        assert_eq!(dev.inputs[8].hi_z, Some(false));
+    }
+
+    #[test]
+    fn on_the_802_mute_and_solo_leave_unseen_routes_alone() {
+        let (mut dev, port) = unit("ff802");
+        dev.set_pan(ChannelId::Input(8), 1, -100).unwrap();
+        dev.set_volume(ChannelId::Input(8), 1, 1.0).unwrap();
+        port.sent();
+        dev.set_mute(ChannelId::Input(8), true).unwrap();
+        assert_eq!(port.sent(), vec![(0x0800, 1), (0x4088, 0), (0x40c8, 0)]);
+        // A fader moved while muted stays silent.
+        dev.set_volume(ChannelId::Input(8), 1, 0.5).unwrap();
+        assert_eq!(port.sent(), vec![(0x4088, 0), (0x40c8, 0)]);
+        dev.set_volume(ChannelId::Input(8), 1, 1.0).unwrap();
+        port.sent();
+        dev.set_mute(ChannelId::Input(8), false).unwrap();
+        assert_eq!(port.sent(), vec![(0x0800, 0), (0x4088, 0x9000), (0x40c8, 0)]);
+
+        dev.set_solo(ChannelId::Playback(0), true).unwrap();
+        assert_eq!(port.sent(), vec![(0x4088, 0), (0x40c8, 0)]);
+        dev.set_solo(ChannelId::Playback(0), false).unwrap();
+        assert_eq!(port.sent(), vec![(0x4088, 0x9000), (0x40c8, 0)]);
+
+        // Undo and scenes too: no other cell is written.
+        let scene = dev.capture_scene();
+        dev.set_volume(ChannelId::Input(8), 1, 0.0).unwrap();
+        port.sent();
+        dev.apply_scene(&scene).unwrap();
+        let mut cells = port.sent();
+        cells.retain(|w| w.0 >= 0x4000);
+        assert_eq!(cells, vec![(0x4088, 0x9000), (0x40c8, 0)]);
+    }
+
+    #[test]
+    fn the_802_dump_fills_the_model() {
+        let (mut dev, port) = unit("ff802");
+        port.unit_says(
+            0,
+            &[
+                latter::word(0x0007, 60),
+                latter::word(0x0008, 1),
+                latter::word(0x0808, 1),
+                latter::word(0x0a09, 1),
+                latter::word(0x0b00, 1),
+                latter::word(0x2600, -200i16 as u16),
+                latter::word(0x3b02, 1),
+                latter::word(0x1e08, 0),
+                // Reverb, and what the unit repeats when idle.
+                latter::word(0x3c00, 1),
+                latter::word(0x3f00, 0x0908),
+            ],
+        );
+        dev.poll_events().unwrap();
+        assert_eq!(dev.inputs[0].gain, Some(6));
+        assert_eq!(dev.inputs[0].ref_choice, None);
+        assert!(dev.inputs[8].phantom);
+        assert_eq!(dev.inputs[10].hi_z, Some(true));
+        assert!(dev.inputs[11].mute && dev.silent_in[11]);
+        assert!((dev.outputs[8].volume - 0.1).abs() < 1e-3);
+        assert!(dev.outputs[29].mute);
+        assert_eq!(dev.ref_choice(ChannelId::Output(0)), Some((0, "-10dBV")));
+        assert!(port.sent().iter().all(|w| w.0 == latter::REG_POLL));
     }
 }

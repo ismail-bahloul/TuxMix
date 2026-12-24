@@ -45,6 +45,9 @@ pub const REG_FLASH_STORE: u16 = 0x3e06;
 /// Next to the flash store, guarded by a magic value in TotalMix, purpose
 /// unknown. Never sent.
 pub const REG_FLASH_NEAR: u16 = 0x3e05;
+/// The Fireface 802's setup store (upstream oscmix's wiki,
+/// `Devices/Fireface-802`, "store state"). Never sent, to any unit.
+pub const REG_FLASH_STORE_802: u16 = 0x3f97;
 
 /// Vendor requests that program the unit's flash (FLASH_WRITE,
 /// FLASH_STATUS). Never sent.
@@ -147,7 +150,7 @@ pub const fn poll_word(n: u8) -> u32 {
 /// Whether a writer must refuse `w`: the flash registers.
 pub const fn is_forbidden_word(w: u32) -> bool {
     let reg = ((w >> 16) & 0x7fff) as u16;
-    reg == REG_FLASH_STORE || reg == REG_FLASH_NEAR
+    reg == REG_FLASH_STORE || reg == REG_FLASH_NEAR || reg == REG_FLASH_STORE_802
 }
 
 /// Whether a writer must refuse vendor request `request`.
