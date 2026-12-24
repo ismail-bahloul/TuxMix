@@ -846,7 +846,8 @@ fn run(
                             // Final state save — the next UI (GUI or TUI)
                             // restores this from the shared auto.json.
                             // Sync first (see the 3 s auto-save above).
-                            if dev.read_only() {
+                            // Never the mock's, for the same reason.
+                            if dev.is_mock() || dev.read_only() {
                                 break;
                             }
                             if let Some(their) = tuxmix_core::scene::auto_scene_written_by_other(

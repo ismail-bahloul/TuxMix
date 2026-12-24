@@ -44,6 +44,9 @@
 - TUI: in the Matrix view, the keys of a strip still acted on the last selected
   one, out of sight, 48 V included. They do nothing there now.
 - TUI: 44.1 kHz was shown as 44 kHz.
+- TUI: leaving `--mock` with `q` saved the simulated mix over the real one.
+  The next start with the card refused it, and lost the channel names and the
+  stereo links (kernel driver) or the whole mix (USB backend).
 - Fireface UCX II (experimental): the phase of an input was inverted twice,
   which cancels out, and its mute left its mixer levels up. Mute, solo, undo
   and scenes no longer switch off routes set outside TuxMix, which show as
