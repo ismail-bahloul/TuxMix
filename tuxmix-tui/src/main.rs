@@ -246,6 +246,10 @@ impl RmeDevice for DeviceHandle {
     fn set_input_link(&mut self, linked: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_input_link(linked))
     }
+    // Not the trait's default: it says no input pair has a balance.
+    fn input_pan_is_balance(&self, idx: usize) -> bool {
+        delegate!(self, input_pan_is_balance(idx))
+    }
     fn set_trim(&mut self, idx: usize, db: f32) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_trim(idx, db))
     }
@@ -2373,6 +2377,22 @@ fn adjust_eq_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AS1/2 and the ADAT pairs have one balance for both sides. Without the
+    /// card's word for it, the fader panned them hard left and hard right,
+    /// and the last pan turned the left side off.
+    #[test]
+    fn a_fader_leaves_a_hardware_stereo_pair_centred() {
+        let mut mock = MockBabyfacePro::open().unwrap();
+        mock.set_stereo_input_balance(true);
+        let mut dev = DeviceHandle::Mock(mock);
+        assert!(dev.input_pair_linked(2));
+        set_channel_volume(&mut dev, ChannelId::Input(4), 0, 0.5);
+        for i in [4, 5] {
+            assert_eq!(dev.inputs()[i].volumes[0], 0.5);
+            assert_eq!(dev.inputs()[i].pans[0], 0);
+        }
+    }
 
     #[test]
     fn output_meters_reads_the_right_pair_for_every_individual_channel() {

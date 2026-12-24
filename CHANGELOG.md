@@ -35,6 +35,8 @@
   input pair put both inputs on the right side only. Linking two inputs also
   places them left and right now, and scenes keep the links. Not tested on a
   unit yet.
+- TUI: moving the fader of a linked AS1/2 or ADAT input pair put its balance
+  hard right and turned its left side off.
 - The width of a strip was left out of undo, snapshots and scenes: undo after
   a width change undid the edit before it. A snapshot saved by an older
   version does not hold the widths and leaves them as they are.
