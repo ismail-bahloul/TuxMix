@@ -15,7 +15,7 @@
 use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Color, Element, Length};
 
-use tuxmix_core::{ChannelId, RmeDevice};
+use tuxmix_core::ChannelId;
 
 use crate::app::{Message, TuxMix};
 use crate::theme;
