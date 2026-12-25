@@ -16,10 +16,17 @@
 
 use std::path::Path;
 
+use crate::error::Error;
 use crate::profile::{Support, UsbMode};
+
+/// Where the kernel lists the USB devices.
+const USB_DEVICES: &str = "/sys/bus/usb/devices";
 
 /// RME's USB vendor ID.
 pub const RME_VENDOR: u16 = 0x2a39;
+
+/// SMSC's (now Microchip), under which some Firefaces enumerate.
+const SMSC_VENDOR: u16 = 0x0424;
 
 /// The Babyface Pro in its proprietary mode: the one TuxMix drives.
 pub const BABYFACE_PRO: (u16, u16) = (RME_VENDOR, 0x3fc0);
@@ -146,7 +153,9 @@ pub fn unsupported(dev: &UsbDevice) -> Option<Unsupported> {
             elsewhere: *elsewhere,
         });
     }
-    if dev.vendor != RME_VENDOR {
+    // SMSC's ID is on many hubs too: only the product string tells.
+    let smsc_fireface = dev.vendor == SMSC_VENDOR && dev.name.contains("Fireface");
+    if dev.vendor != RME_VENDOR && !smsc_fireface {
         return None;
     }
     Some(Unsupported {
@@ -210,7 +219,74 @@ pub fn unsupported_hint_in(root: &Path) -> Option<String> {
 
 /// [`unsupported_hint_in`] on the running system's bus.
 pub fn unsupported_hint() -> Option<String> {
-    unsupported_hint_in(Path::new("/sys/bus/usb/devices"))
+    unsupported_hint_in(Path::new(USB_DEVICES))
+}
+
+/// Why the class-compliant backend failed with `err` although a unit it
+/// drives is on the bus in that mode. `None` when there is no such unit.
+pub fn cc_hint_in(root: &Path, err: &Error) -> Option<String> {
+    let (p, d) = scan(root).into_iter().find_map(|d| {
+        let p = crate::profiles::by_usb(d.vendor, d.product)?;
+        let cc = p.usb_mode(d.vendor, d.product) == Some(UsbMode::ClassCompliant);
+        (cc && crate::cc_device::drives(p.id)).then_some((p, d))
+    })?;
+    let found = format!(
+        "{} in class-compliant mode found (USB {:04x}:{:04x})",
+        p.model_name, d.vendor, d.product
+    );
+    Some(match err {
+        Error::DeviceNotFound { .. } => format!(
+            "{found}, but it has no sound card with a MIDI port, which TuxMix needs to drive \
+             it. `amidi -l` lists the ports."
+        ),
+        e => format!(
+            "{found}, but its MIDI port could not be used: {e}. Close the other programs that \
+             may use it (oscmix, a DAW), and check your access to /dev/snd."
+        ),
+    })
+}
+
+/// [`cc_hint_in`] on the running system's bus.
+pub fn cc_hint(err: &Error) -> Option<String> {
+    cc_hint_in(Path::new(USB_DEVICES), err)
+}
+
+/// Why `--backend cc` failed with `err`. Always says something: the user
+/// asked for this backend, so "no device found" alone leaves them guessing.
+pub fn forced_cc_hint_in(root: &Path, err: &Error) -> String {
+    if let Some(hint) = cc_hint_in(root, err) {
+        return hint;
+    }
+    let driven: Vec<String> = crate::profiles::ALL
+        .iter()
+        .filter(|p| crate::cc_device::drives(p.id))
+        .flat_map(|p| p.usb.iter().map(move |u| (p, u)))
+        .filter(|(_, u)| u.mode == UsbMode::ClassCompliant)
+        .map(|(p, u)| format!("{} ({:04x}:{:04x})", p.model_name, u.vendor, u.product))
+        .collect();
+    let drives = format!(
+        "`--backend cc` drives these units in class-compliant mode: {}.",
+        driven.join(", ")
+    );
+    let Some((u, d)) = scan(root)
+        .into_iter()
+        .find_map(|d| Some((unsupported(&d)?, d)))
+    else {
+        return format!("No RME unit for this backend found on USB. {drives}");
+    };
+    let found = format!("{} found (USB {:04x}:{:04x})", u.name, d.vendor, d.product);
+    if u.profile.is_some_and(crate::cc_device::drives) {
+        return format!("{found}, but not in class-compliant mode. {drives}");
+    }
+    format!(
+        "{found}, which this backend does not know. {drives} If yours is one of them, please \
+         report its USB ID: https://github.com/ismail-bahloul/TuxMix/issues"
+    )
+}
+
+/// [`forced_cc_hint_in`] on the running system's bus.
+pub fn forced_cc_hint(err: &Error) -> String {
+    forced_cc_hint_in(Path::new(USB_DEVICES), err)
 }
 
 #[cfg(test)]
@@ -248,6 +324,53 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let root = fake_bus("cc-ucx", &[("1-2", "2a39", "3fc9", "Fireface UCX (1)")]);
         assert!(!unsupported_hint_in(&root).unwrap().contains("--backend cc"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn not_found() -> Error {
+        Error::DeviceNotFound { model: "x".into() }
+    }
+
+    #[test]
+    fn a_class_compliant_unit_that_does_not_open_says_why() {
+        let root = fake_bus("cc-why", &[("1-2", "0424", "3fdd", "Fireface 802 (1)")]);
+        let hint = cc_hint_in(&root, &not_found()).unwrap();
+        assert!(hint.contains("no sound card with a MIDI port"), "{hint}");
+        let busy = Error::Io(std::io::Error::from_raw_os_error(libc::EBUSY));
+        let hint = cc_hint_in(&root, &busy).unwrap();
+        assert!(hint.starts_with("Fireface 802 in class-compliant mode found"));
+        assert!(hint.contains("busy"), "{hint}");
+        assert_eq!(forced_cc_hint_in(&root, &busy), hint);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_forced_cc_backend_names_the_unit_it_cannot_drive() {
+        // The original 802 in its normal mode.
+        let root = fake_bus("cc-pc", &[("1-2", "2a39", "3fcd", "Fireface 802 (1)")]);
+        assert_eq!(cc_hint_in(&root, &not_found()), None);
+        let hint = forced_cc_hint_in(&root, &not_found());
+        assert!(hint.contains("not in class-compliant mode"), "{hint}");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // An ID no profile has, under either vendor. The products are made up.
+        for vendor in ["2a39", "0424"] {
+            let bus = [
+                ("1-1", "0424", "2514", "USB 2.0 Hub"),
+                ("1-2", vendor, "0001", "Fireface 802 FS (1)"),
+            ];
+            let root = fake_bus(&format!("cc-{vendor}"), &bus);
+            let hint = forced_cc_hint_in(&root, &not_found());
+            let id = format!("RME Fireface 802 FS found (USB {vendor}:0001)");
+            assert!(hint.starts_with(&id), "{hint}");
+            assert!(hint.contains("Fireface 802 (0424:3fdd)"), "{hint}");
+            assert!(hint.contains("Fireface UCX II (2a39:3fd9)"), "{hint}");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        let root = fake_bus("cc-none", &[]);
+        let hint = forced_cc_hint_in(&root, &not_found());
+        assert!(hint.starts_with("No RME unit for this backend"), "{hint}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

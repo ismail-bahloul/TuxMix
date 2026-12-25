@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `--backend cc` says why it did not open a unit: none on USB, one it does not
+  know (with its USB ID), one in its normal mode, no MIDI port, or a port that
+  another program uses. It only said that no device was found (#222).
+- TUI: an RME unit that TuxMix cannot drive is named, as in the GUI.
+
 ## 0.5.0 (2026-12-24)
 
 ### Added
