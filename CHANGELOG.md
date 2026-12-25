@@ -7,6 +7,8 @@
   know (with its USB ID), one in its normal mode, no MIDI port, or a port that
   another program uses. It only said that no device was found (#222).
 - TUI: an RME unit that TuxMix cannot drive is named, as in the GUI.
+- USB backend: the volume and mute of the ADAT outputs no longer write into the
+  front panel's gain display registers.
 
 ## 0.5.0 (2026-12-24)
 

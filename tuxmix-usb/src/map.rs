@@ -26,7 +26,7 @@
 //!
 //! ```text
 //! 16-bit: 0x03E0 + 2 * out   (bReq 0x12)
-//! 8-bit:  0x0004 + 2 * out   (bReq 0x1A)
+//! 8-bit:  0x0004 + 2 * out   (bReq 0x1A, AN1/2, PH3/4 and AS1/2 only)
 //! ```
 //!
 //! # Source index space
@@ -215,13 +215,20 @@ pub fn master_16_r(out: Output) -> usize {
 }
 
 /// 8-bit output master register (L side), written with `bReq = 0x1A`.
-pub fn master_8_l(out: Output) -> usize {
-    0x0004 + 2 * out.index()
+///
+/// `None` for the ADAT outputs: the addresses that would follow AS1/2 are
+/// the front panel's gain registers (`0x000A + mic`), and TotalMix writes
+/// these outputs through the 16-bit register alone (cap_sessionstart.pcap).
+pub fn master_8_l(out: Output) -> Option<usize> {
+    match out {
+        Output::An12 | Output::Ph34 | Output::As12 => Some(0x0004 + 2 * out.index()),
+        Output::Adat34 | Output::Adat56 | Output::Adat78 => None,
+    }
 }
 
-/// 8-bit output master register (R side).
-pub fn master_8_r(out: Output) -> usize {
-    0x0005 + 2 * out.index()
+/// 8-bit output master register (R side), see [`master_8_l`].
+pub fn master_8_r(out: Output) -> Option<usize> {
+    master_8_l(out).map(|reg| reg + 1)
 }
 
 /// Mic preamp gain register (0-3). Base `0x0000` kept explicit for the
@@ -318,11 +325,17 @@ mod tests {
         // cap_as_test.pcap: AS1/2 master = 0x03E4/0x03E5 + 0x0008/0x0009.
         assert_eq!(master_16_l(Output::As12), 0x03E4);
         assert_eq!(master_16_r(Output::As12), 0x03E5);
-        assert_eq!(master_8_l(Output::As12), 0x0008);
-        assert_eq!(master_8_r(Output::As12), 0x0009);
+        assert_eq!(master_8_l(Output::As12), Some(0x0008));
+        assert_eq!(master_8_r(Output::As12), Some(0x0009));
         // PH3/4 master = 0x03E2/0x03E3 + 0x0006/0x0007.
         assert_eq!(master_16_l(Output::Ph34), 0x03E2);
-        assert_eq!(master_8_l(Output::Ph34), 0x0006);
+        assert_eq!(master_8_l(Output::Ph34), Some(0x0006));
+        // cap_sessionstart.pcap: the ADAT outputs get 0x03E6-0x03EB and no
+        // 8-bit write.
+        for out in [Output::Adat34, Output::Adat56, Output::Adat78] {
+            assert_eq!(master_8_l(out), None);
+            assert_eq!(master_8_r(out), None);
+        }
     }
 
     #[test]

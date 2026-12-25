@@ -165,20 +165,30 @@ pub fn balance_side(fixed_volume: u16, balance: f32) -> u16 {
     (f32::from(fixed_volume) * (1.0 - balance.abs())) as u16
 }
 
+/// The 8-bit companion writes of an output master (`bReq = 0x1A`, no flag
+/// bits observed); none for the ADAT outputs, see [`map::master_8_l`].
+fn master_8_writes(regs: &[Option<usize>], value: u16) -> Vec<VendorRequest> {
+    regs.iter()
+        .flatten()
+        .map(|&reg| VendorRequest::new(0x1A, value, reg as u16))
+        .collect()
+}
+
 /// Output master fader: 8-bit companion + 16-bit value (both L and R).
 pub fn set_output_master(
     out: Output,
     volume_16: u16,
     volume_8: u8,
 ) -> Vec<VendorRequest> {
-    vec![
-        // 8-bit companion registers (bReq 0x1A, no flag bits observed).
-        VendorRequest::new(0x1A, volume_8 as u16, map::master_8_l(out) as u16),
-        VendorRequest::new(0x1A, volume_8 as u16, map::master_8_r(out) as u16),
-        // 16-bit master registers.
+    let mut reqs = master_8_writes(
+        &[map::master_8_l(out), map::master_8_r(out)],
+        volume_8 as u16,
+    );
+    reqs.extend([
         VendorRequest::new(0x12, volume_16, map::master_16_l(out) as u16),
         VendorRequest::new(0x12, volume_16, map::master_16_r(out) as u16),
-    ]
+    ]);
+    reqs
 }
 
 /// Mute an output master: force the 16-bit volume to 0 and set the 8-bit
@@ -192,19 +202,9 @@ pub fn set_output_master_mute(
     restore_8: u8,
 ) -> Vec<VendorRequest> {
     if muted {
-        vec![
-            VendorRequest::new(0x1A, 0x003B, map::master_8_l(out) as u16),
-            VendorRequest::new(0x1A, 0x003B, map::master_8_r(out) as u16),
-            VendorRequest::new(0x12, 0x0000, map::master_16_l(out) as u16),
-            VendorRequest::new(0x12, 0x0000, map::master_16_r(out) as u16),
-        ]
+        set_output_master(out, 0x0000, 0x3B)
     } else {
-        vec![
-            VendorRequest::new(0x1A, restore_8 as u16, map::master_8_l(out) as u16),
-            VendorRequest::new(0x1A, restore_8 as u16, map::master_8_r(out) as u16),
-            VendorRequest::new(0x12, restore_16, map::master_16_l(out) as u16),
-            VendorRequest::new(0x12, restore_16, map::master_16_r(out) as u16),
-        ]
+        set_output_master(out, restore_16, restore_8)
     }
 }
 
@@ -225,10 +225,9 @@ pub fn set_output_master_channel(
     } else {
         (map::master_8_r(out), map::master_16_r(out))
     };
-    vec![
-        VendorRequest::new(0x1A, volume_8 as u16, addr_8 as u16),
-        VendorRequest::new(0x12, volume_16, addr_16 as u16),
-    ]
+    let mut reqs = master_8_writes(&[addr_8], volume_8 as u16);
+    reqs.push(VendorRequest::new(0x12, volume_16, addr_16 as u16));
+    reqs
 }
 
 /// Mute ONE channel of an output master — same `side` convention and
@@ -241,21 +240,10 @@ pub fn set_output_master_mute_channel(
     restore_16: u16,
     restore_8: u8,
 ) -> Vec<VendorRequest> {
-    let (addr_8, addr_16) = if side == 0 {
-        (map::master_8_l(out), map::master_16_l(out))
-    } else {
-        (map::master_8_r(out), map::master_16_r(out))
-    };
     if muted {
-        vec![
-            VendorRequest::new(0x1A, 0x003B, addr_8 as u16),
-            VendorRequest::new(0x12, 0x0000, addr_16 as u16),
-        ]
+        set_output_master_channel(out, side, 0x0000, 0x3B)
     } else {
-        vec![
-            VendorRequest::new(0x1A, restore_8 as u16, addr_8 as u16),
-            VendorRequest::new(0x12, restore_16, addr_16 as u16),
-        ]
+        set_output_master_channel(out, side, restore_16, restore_8)
     }
 }
 
@@ -996,6 +984,22 @@ mod tests {
                 VendorRequest::new(0x12, 0x0000, 0x03E0),
                 VendorRequest::new(0x12, 0x0000, 0x03E1),
             ]
+        );
+    }
+
+    #[test]
+    fn adat_masters_write_only_the_16_bit_registers() {
+        // 0x1A 0x000A-0x000D are the panel's gain registers.
+        assert_eq!(
+            set_output_master(Output::Adat34, 0x2000, 0xF3),
+            vec![
+                VendorRequest::new(0x12, 0x2000, 0x03E6),
+                VendorRequest::new(0x12, 0x2000, 0x03E7),
+            ]
+        );
+        assert_eq!(
+            set_output_master_mute_channel(Output::Adat56, 1, true, 0, 0),
+            vec![VendorRequest::new(0x12, 0x0000, 0x03E9)]
         );
     }
 
