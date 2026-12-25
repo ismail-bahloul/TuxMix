@@ -23,8 +23,9 @@ validated on real hardware.
 > **Supported today:** the Babyface Pro FS. More RME models are the goal,
 > see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
 > Fireface UCX II in class-compliant mode (`--backend cc`). An owner checked
-> the gain and volume readings and a volume change; the rest still needs
-> testing on a unit. The Fireface 802 (not the 802 FS) works the same way, and
+> the readings (gains, volumes, Hi-Z, reference levels, EQ, low cut), and
+> volume, EQ and low cut changes on ADAT 7/8; the rest still needs testing on
+> a unit. The Fireface 802 (not the 802 FS) works the same way, and
 > was never tried on a unit yet. The Fireface UCX, with the driver
 > [below](#other-rme-units-on-linux): never tried on a unit yet.
 

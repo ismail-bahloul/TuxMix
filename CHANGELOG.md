@@ -22,10 +22,11 @@
 - Fireface UCX II (experimental): the reference levels of the analog inputs
   and outputs and the Hi-Z switch of AN3/4, in the channel settings and in the
   TUI (`v`, `z`). Undo, snapshots and scenes leave the output levels alone, so
-  that none of them makes the speakers louder. Not tested on a unit yet.
+  that none of them makes the speakers louder. relative23 checked the readings
+  on a unit; changing them is not tested yet.
 - Fireface UCX II (experimental): the EQ and the low cut of every input and
   output, high pass and low pass types included. They show what the unit
-  reports. Not tested on a unit yet.
+  reports. relative23 checked the readings on a unit, and changes on ADAT 7/8.
 - Fireface UCX (the first one), experimental: with realbogart's
   [snd-fireface-ucx](https://github.com/realbogart/fireface-ucx-linux)
   driver loaded, TuxMix drives the mixer, output levels, balances and mutes,
@@ -58,11 +59,12 @@
 - Fireface UCX II (experimental): the phase of an input was inverted twice,
   which cancels out, and its mute left its mixer levels up. Mute, solo, undo
   and scenes no longer switch off routes set outside TuxMix, which show as
-  off. Found by reading oscmix, not tested on a unit yet.
+  off. Found by reading oscmix, and the routes reported by relative23 too. Not
+  tested on a unit yet.
 - Fireface UCX II (experimental): moving the fader or the pan of a linked
   input pair put both inputs on the right side only. Linking two inputs also
-  places them left and right now, and scenes keep the links. Not tested on a
-  unit yet.
+  places them left and right now, and scenes keep the links. Found by
+  relative23 with a simulated unit, not tested on a real one yet.
 - TUI: moving the fader of a linked AS1/2 or ADAT input pair put its balance
   hard right and turned its left side off.
 - The width of a strip was left out of undo, snapshots and scenes: undo after
@@ -119,8 +121,9 @@ TotalMix FX.
 - Experimental Fireface UCX II support in class-compliant mode. Select it
   with --backend cc. The mixer can read channel settings and meters and
   write routing, but cannot read existing crosspoints. They start off in
-  the display. A UCX II owner confirmed gain and volume readings and a
-  volume change on ADAT 7/8. Other writes still need hardware testing.
+  the display. relative23 confirmed gain and volume readings and a volume
+  change on ADAT 7/8 on a UCX II, and found why the unit showed as
+  disconnected. Other writes still need hardware testing.
 
 ### Changed
 - GUI: the Mixer's scrollbars have thinner thumbs with the same click and
