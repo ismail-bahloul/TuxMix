@@ -994,10 +994,9 @@ impl DeviceHandle {
                     return Ok(DeviceHandle::Cc(d));
                 }
                 Err(e) if backend == Some("cc") => {
-                    log::warn!("--backend cc requested but the MIDI open failed: {e:?}");
-                    return Err(None);
+                    return Err(Some(tuxmix_core::usb_ids::forced_cc_hint(&e)));
                 }
-                Err(_) => {}
+                Err(e) => hint = hint.or_else(|| tuxmix_core::usb_ids::cc_hint(&e)),
             }
         }
         // Nothing opened: an RME unit TuxMix cannot drive may still be on
