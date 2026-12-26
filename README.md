@@ -23,10 +23,11 @@ validated on real hardware.
 > **Supported today:** the Babyface Pro FS. More RME models are the goal,
 > see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
 > Fireface UCX II in class-compliant mode (`--backend cc`). An owner checked
-> the readings (gains, volumes, Hi-Z, reference levels, EQ, low cut), and
-> volume, EQ and low cut changes on ADAT 7/8; the rest still needs testing on
-> a unit. The Fireface 802 (not the 802 FS) works the same way, and
-> was never tried on a unit yet. The Fireface UCX, with the driver
+> the readings (gains, volumes, Hi-Z, reference levels, EQ, low cut, input
+> routes), and changes on ADAT 7/8 (volume, EQ, low cut, routes, mute, input
+> phase, stereo link of the inputs); the rest still needs testing on a unit.
+> The Fireface 802 (not the 802 FS) works the same way, and was never tried on
+> a unit yet. The Fireface UCX, with the driver
 > [below](#other-rme-units-on-linux): never tried on a unit yet.
 
 - **Three views**: Quick, Mixer and Matrix
@@ -72,6 +73,8 @@ Until TuxMix drives them, these projects do:
   kernel driver and a terminal mixer for the Fireface UCX.
 - [oscmix](https://github.com/michaelforney/oscmix): the mixer of the
   Fireface UCX II, 802 and UFX family in class-compliant mode.
+- [oscmix-desk](https://github.com/relative23/oscmix-desk): a desktop mixer
+  for the Fireface UCX II, by relative23, who also tests TuxMix on theirs.
 
 ## License
 
