@@ -12,8 +12,9 @@
 //! Hi-Z, reference level and phase, output volume, mute and reference
 //! level, the 3-band EQ and the low cut of both, and the unit's level meters. What
 //! it reads back from the unit's register dump: the channel settings
-//! above. Not the crosspoints: how the UCX II reports them is not settled
-//! in public sources, so they show as off until set from TuxMix.
+//! above and, on the UCX II, the routes and stereo links of the inputs. The
+//! routes of the playbacks, and every route of the 802, are not reported (or
+//! not read here): they show as off until set from TuxMix.
 //! The rest of the DSP (dynamics, reverb, echo, room EQ), AutoSet, clock and DURec are not driven: [`RmeDevice::protocol_features`]
 //! is false so the UIs do not offer them.
 //!
@@ -21,29 +22,41 @@
 //! `device_ffucxii.c` and `oscmix.c` (michaelforney/oscmix, ISC):
 //!
 //! - channel `n` (inputs 0-19, then outputs 20-39), parameter `p`:
-//!   `n << 6 | p`. Inputs: 0 mute, 7 phase, 8 gain (1/10 dB), 9 48V
-//!   on the microphone inputs and the reference level on the other analog
-//!   ones (low 4 bits), 11 Hi-Z.
-//!   Outputs: 0 volume (signed 1/10 dB, -65 to +6 dB), 2 mute, 9 reference
-//!   level. A level is its index in the profile's list.
+//!   `n << 6 | p`. Inputs: 0 mute, 2 stereo link (on both sides), 7 phase,
+//!   8 gain (1/10 dB), 9 48V on the microphone inputs and the reference
+//!   level on the other analog ones (low 4 bits), 11 Hi-Z.
+//!   Outputs: 0 volume (signed 1/10 dB, -65 to +6 dB), 2 mute, 4 stereo
+//!   link, 8 phase, 9 reference level. A level is its index in the
+//!   profile's list.
 //!   Both: 12 low cut on, 13 its frequency (20-500 Hz), 14 its slope (index
 //!   of 6, 12, 18, 24 dB/oct), 15 EQ on, 16-19 band 1 type, gain (1/10 dB,
 //!   +-20 dB), frequency and Q (1/10, 0.4-9.9), 20-22 band 2 without a type,
 //!   23-26 band 3 as band 1. Types: [`rme_band_types`].
 //! - mixer cell, output channel `o`, source `s` (input, or `0x20` +
 //!   playback): `0x4000 | o << 6 | s`, the linear coefficient of
-//!   [`latter::mix_coef`] (0x9000 = 0 dB). An input's phase is its register
-//!   alone: a negative coefficient inverts as well (measured on the UCX, see
-//!   [`crate::latter`]), and the two together would cancel out. oscmix's
-//!   wiki has TotalMix use negative ones on playbacks only. The 802 has the
-//!   same cells.
+//!   [`latter::mix_coef`] (0x9000 = 0 dB). The 802 has the same cells.
+//! - the phase of an input or an output is its register and the sign of its
+//!   coefficients: the register alone changes nothing that is heard, with the
+//!   coefficients negated as well the signal inverts (relative23, loopback on
+//!   the 20 outputs and inputs 1-4 of a UCX II, `phase-register-only-ucx2` and
+//!   `phase-probes-ucx2` in oscmix-desk). Not measured on the 802, where only
+//!   the register is written, as oscmix does.
 //! - a muted input has its cells written at zero besides its register, as
 //!   oscmix does.
 //! - mute, solo, undo and scenes leave alone the cells that show as off: the
 //!   unit may have a route there that TuxMix has not seen and could not put
 //!   back.
-//! - the `0x2000` block, which the unit reports for the matrix, is neither
-//!   written nor read here until its format on this unit is confirmed.
+//! - route of input `s` to output `o`: `0x2000 | o << 6 | s`, two words on the
+//!   same register: the level (bit 15 clear, 1/10 dB, -650 = off) and the pan
+//!   (bit 15 set, -100 to 100), both 15-bit signed. The unit stores them and
+//!   gives them back in its dump; the sound follows the coefficients. Both
+//!   sides of a linked output pair report the same route, the left one is
+//!   used. The two sides of a linked input pair have a route each, at pan -100
+//!   and 100 (other pans are a width, which is not kept here). On an unlinked
+//!   output the level goes to that output alone. Format from relative23, read
+//!   on a UCX II (oscmix-desk #3), unlinked outputs and the writing from
+//!   oscmix's code. A route is written with its coefficients, except by mute,
+//!   solo and phase, which leave it alone.
 //!
 //! The Fireface 802 (the original, not the 802 FS), from upstream oscmix's
 //! wiki page `Devices/Fireface-802`:
@@ -65,6 +78,7 @@
 //!   are not driven yet, nor is the `0xe0` block of each output read, where
 //!   the wiki has the unit report the level of the inputs' cells.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::cc_sysex::{CcError, CcSysex, LevelBank, Message, MidiIo};
@@ -72,13 +86,16 @@ use crate::channel::{
     rme_band_types, ChannelEq, ChannelId, EqBand, EqParam, InputChannel, OutputChannel,
     PlaybackChannel,
 };
-use crate::device::{join_panned_inputs, split_panned_inputs, DeviceSettings, RmeDevice};
+use crate::device::{
+    balance_join, join_panned_inputs, split_panned_inputs, DeviceSettings, RmeDevice,
+};
 use crate::latter;
 use crate::profile::DeviceProfile;
 use crate::{Error, Scene, Sensitivity};
 
 /// Channel parameters of the UCX II, input side.
 const IN_MUTE: u16 = 0x00;
+const IN_STEREO: u16 = 0x02;
 const IN_PHASE: u16 = 0x07;
 const IN_GAIN: u16 = 0x08;
 const IN_48V: u16 = 0x09;
@@ -88,6 +105,8 @@ const IN_HI_Z: u16 = 0x0b;
 /// Channel parameters of the UCX II, output side.
 const OUT_VOLUME: u16 = 0x00;
 const OUT_MUTE: u16 = 0x02;
+const OUT_STEREO: u16 = 0x04;
+const OUT_PHASE: u16 = 0x08;
 const OUT_REF_LEVEL: u16 = 0x09;
 /// Channel parameters of the low cut and the EQ, input and output side.
 const EQ_FIRST: u16 = 0x0c;
@@ -102,6 +121,9 @@ const BAND_GAIN: [usize; 3] = [5, 8, 12];
 const BAND_TYPE: [Option<usize>; 3] = [Some(4), None, Some(11)];
 /// Floor of the volume registers, 1/10 dB.
 const FLOOR_DB10: i32 = -650;
+/// The routes of the inputs, and the bit that tells a pan from a level.
+const ROUTES: u16 = 0x2000;
+const ROUTE_PAN: u16 = 0x8000;
 const TOP_DB10: i32 = 60;
 
 /// The keep-alive rate (oscmix: about 30 Hz) and the meter rate.
@@ -129,6 +151,19 @@ struct RegMap {
     out_ref_level: u16,
     /// Whether the low cut and the EQ are at [`EQ_FIRST`].
     eq: bool,
+    /// The stereo links, and the routes at [`ROUTES`]. `None` when they are
+    /// neither read nor written.
+    links: Option<Links>,
+    /// The phase of an output, when it is known to go to the sign of the
+    /// cells, like that of the inputs then.
+    out_phase: Option<u16>,
+}
+
+/// The stereo link registers, one per side.
+#[derive(Clone, Copy)]
+struct Links {
+    input: u16,
+    output: u16,
 }
 
 const UCX2: RegMap = RegMap {
@@ -144,6 +179,8 @@ const UCX2: RegMap = RegMap {
     out_mute: OUT_MUTE,
     out_ref_level: OUT_REF_LEVEL,
     eq: true,
+    links: Some(Links { input: IN_STEREO, output: OUT_STEREO }),
+    out_phase: Some(OUT_PHASE),
 };
 
 const FF802: RegMap = RegMap {
@@ -159,6 +196,8 @@ const FF802: RegMap = RegMap {
     out_mute: 0x02,
     out_ref_level: 0x08,
     eq: false,
+    links: None,
+    out_phase: None,
 };
 
 const MAPS: [&RegMap; 2] = [&UCX2, &FF802];
@@ -177,6 +216,44 @@ impl RegMap {
     /// The channel and parameter of register `reg`.
     const fn channel(&self, reg: u16) -> (usize, u16) {
         ((reg >> self.shift) as usize, reg & ((1 << self.shift) - 1))
+    }
+}
+
+/// The route of an input to an output, as last reported or written.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Route {
+    db10: Option<i16>,
+    pan: Option<i8>,
+}
+
+impl Route {
+    fn new(level: f32, pan: i8) -> Self {
+        Self {
+            db10: Some(db10(level) as i16),
+            pan: Some(pan.clamp(-100, 100)),
+        }
+    }
+
+    /// Takes in one of the two words.
+    fn take(&mut self, value: u16) {
+        let v = ((value << 1) as i16) >> 1;
+        if value & ROUTE_PAN != 0 {
+            self.pan = Some(v.clamp(-100, 100) as i8);
+        } else {
+            self.db10 = Some(v);
+        }
+    }
+
+    /// Level and pan, once both are known.
+    fn get(self) -> Option<(f32, i8)> {
+        let level = gain_of_db10(i32::from(self.db10?)).min(2.0);
+        Some((level, self.pan?))
+    }
+
+    fn words(self, reg: u16) -> impl Iterator<Item = (u16, u16)> {
+        let level = self.db10.map(|v| v as u16 & !ROUTE_PAN);
+        let pan = self.pan.map(|v| i16::from(v) as u16 | ROUTE_PAN);
+        level.into_iter().chain(pan).map(move |w| (reg, w))
     }
 }
 
@@ -259,6 +336,15 @@ fn mono_sides(level: f32, pan: i8) -> (f32, f32) {
     (level * a.cos(), level * a.sin())
 }
 
+/// The inverse of [`mono_sides`].
+fn mono_join(l: f32, r: f32) -> (f32, i8) {
+    if l <= 0.0 && r <= 0.0 {
+        return (0.0, 0);
+    }
+    let pan = (r.atan2(l) / std::f32::consts::FRAC_PI_4 - 1.0) * 100.0;
+    (l.hypot(r).min(2.0), pan.round().clamp(-100.0, 100.0) as i8)
+}
+
 /// A stereo strip's share on each side at balance `pan`.
 fn balance(pan: i8) -> (f32, f32) {
     let p = f32::from(pan.clamp(-100, 100)) / 100.0;
@@ -293,6 +379,13 @@ pub struct FirefaceCc<I: MidiIo> {
     silent_pb: Vec<bool>,
     /// One per input, then one per output.
     eq_regs: Vec<EqRegs>,
+    /// The routes of the inputs, by output then input; empty when the model
+    /// has none that are read.
+    routes: Vec<Route>,
+    /// The (output pair, input pair) routes reported since they were shown.
+    new_routes: BTreeSet<(usize, usize)>,
+    /// Whether the unit has each output pair linked.
+    out_stereo: Vec<bool>,
     input_meters: Vec<f32>,
     playback_meters: Vec<f32>,
     output_meters: Vec<f32>,
@@ -325,6 +418,11 @@ impl<I: MidiIo> FirefaceCc<I> {
         for ch in &mut playbacks {
             ch.volumes.fill(0.0);
         }
+        let n_routes = if map.links.is_some() {
+            inputs.len() * pairs * 2
+        } else {
+            0
+        };
         let now = Instant::now();
         Ok(Self {
             cc,
@@ -334,6 +432,9 @@ impl<I: MidiIo> FirefaceCc<I> {
             silent_in: vec![false; inputs.len()],
             silent_pb: vec![false; playbacks.len()],
             eq_regs: vec![EqRegs::default(); inputs.len() + pairs * 2],
+            routes: vec![Route::default(); n_routes],
+            new_routes: BTreeSet::new(),
+            out_stereo: vec![true; pairs],
             input_meters: vec![0.0; inputs.len()],
             playback_meters: vec![0.0; playbacks.len()],
             output_meters: vec![0.0; pairs * 2],
@@ -417,17 +518,34 @@ impl<I: MidiIo> FirefaceCc<I> {
         true
     }
 
+    /// Tells the unit whether input pair `pair` is linked.
+    fn write_input_link(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        let Some(links) = self.map.links else {
+            return Ok(());
+        };
+        let word = |i| (self.map.reg(i, links.input), u16::from(linked));
+        self.write(&[word(pair * 2), word(pair * 2 + 1)])
+    }
+
+    /// Whether source `channel` currently sits out.
+    fn silent(&self, channel: ChannelId) -> bool {
+        match channel {
+            ChannelId::Input(i) => self.silent_in[i],
+            ChannelId::Playback(c) => self.silent_pb[c],
+            ChannelId::Output(_) => false,
+        }
+    }
+
     /// The gains of source `channel` towards the two sides of pair `p`,
-    /// from the model.
+    /// from its level and pan in the model.
     fn sides(&self, channel: ChannelId, p: usize) -> (f32, f32) {
-        let (level, pan, linked, silent, odd) = match channel {
+        let (level, pan, linked, odd) = match channel {
             ChannelId::Input(i) => {
                 let c = &self.inputs[i];
                 (
                     c.volumes[p],
                     c.pans[p],
                     self.input_linked(i),
-                    self.silent_in[i],
                     i % 2 == 1,
                 )
             }
@@ -437,15 +555,11 @@ impl<I: MidiIo> FirefaceCc<I> {
                     ch.volumes[p],
                     ch.pans[p],
                     self.playback_linked(c / 2),
-                    self.silent_pb[c],
                     c % 2 == 1,
                 )
             }
             ChannelId::Output(_) => return (0.0, 0.0),
         };
-        if silent {
-            return (0.0, 0.0);
-        }
         if linked {
             let (bl, br) = balance(pan);
             if odd {
@@ -458,27 +572,115 @@ impl<I: MidiIo> FirefaceCc<I> {
         }
     }
 
-    /// The words that put source `channel` into pair `p` as the model says.
+    /// The words that put source `channel` into pair `p` as the model says:
+    /// its coefficients, at zero while it sits out.
     fn cell_words(&self, channel: ChannelId, p: usize) -> Vec<(u16, u16)> {
-        let (l, r) = self.sides(channel, p);
-        let src = match channel {
-            ChannelId::Input(i) => i as u16,
-            ChannelId::Playback(c) => latter::MIX_PLAYBACK + c as u16,
+        let (l, r) = if self.silent(channel) {
+            (0.0, 0.0)
+        } else {
+            self.sides(channel, p)
+        };
+        let (src, phase) = match channel {
+            ChannelId::Input(i) => (i as u16, self.inputs[i].phase),
+            ChannelId::Playback(c) => (latter::MIX_PLAYBACK + c as u16, false),
             ChannelId::Output(_) => return Vec::new(),
         };
         let mut words = Vec::with_capacity(2);
         for (side, g) in [(0, l), (1, r)] {
-            let out = (p * 2 + side) as u16;
+            let out = p * 2 + side;
             let lin = (g * latter::MIX_UNITY as f32).round() as i32;
             let lin = lin.clamp(0, latter::MIX_MAX);
-            words.push((latter::mix_reg(out, src), latter::mix_coef(lin)));
+            let invert = self.map.out_phase.is_some() && phase != self.outputs[out].phase;
+            let lin = if invert { -lin } else { lin };
+            words.push((latter::mix_reg(out as u16, src), latter::mix_coef(lin)));
         }
         words
     }
 
+    /// Puts source `channel` into pair `p` as the model says, with the route
+    /// the unit keeps for it.
     fn write_cells(&mut self, channel: ChannelId, p: usize) -> Result<(), Error> {
-        let words = self.cell_words(channel, p);
+        let mut words = self.cell_words(channel, p);
+        if let ChannelId::Input(i) = channel {
+            words.extend(self.new_route_words(i, p));
+        }
         self.write(&words)
+    }
+
+    /// The words for the route of input `i` into pair `p`, which is noted.
+    fn new_route_words(&mut self, i: usize, p: usize) -> Vec<(u16, u16)> {
+        if self.routes.is_empty() {
+            return Vec::new();
+        }
+        let (l, r) = self.sides(ChannelId::Input(i), p);
+        let routes = if !self.out_stereo[p] {
+            vec![(p * 2, Route::new(l, 0)), (p * 2 + 1, Route::new(r, 0))]
+        } else if self.input_linked(i) {
+            let pan = if i % 2 == 1 { 100 } else { -100 };
+            vec![(p * 2, Route::new(l.max(r), pan))]
+        } else {
+            let ch = &self.inputs[i];
+            vec![(p * 2, Route::new(ch.volumes[p], ch.pans[p]))]
+        };
+        let mut words = Vec::new();
+        for (out, route) in routes {
+            let n_in = self.inputs.len();
+            self.routes[out * n_in + i] = route;
+            words.extend(route.words(ROUTES | (out << 6 | i) as u16));
+        }
+        words
+    }
+
+    /// Takes in a word about the route in register `reg`. `false` when it is
+    /// not one.
+    fn apply_route(&mut self, reg: u16, value: u16) -> bool {
+        let Some(cell) = reg.checked_sub(ROUTES).map(usize::from) else {
+            return false;
+        };
+        let (out, i) = (cell >> 6, cell & 0x3f);
+        if self.routes.is_empty() || out >= self.outputs.len() || i >= self.inputs.len() {
+            return false;
+        }
+        let route = &mut self.routes[out * self.inputs.len() + i];
+        let old = *route;
+        route.take(value);
+        if *route != old {
+            self.new_routes.insert((out / 2, i / 2));
+        }
+        true
+    }
+
+    /// Shows the routes of input pair `ip` into output pair `p`.
+    fn show_route(&mut self, p: usize, ip: usize) {
+        let n_in = self.inputs.len();
+        let route = |out: usize, i: usize| self.routes[out * n_in + i].get();
+        let (l, r) = (ip * 2, ip * 2 + 1);
+        if self.input_linked(l) {
+            // Each side goes to its own: the right output keeps the route of
+            // the right input only when the pair is not linked.
+            let right = if self.out_stereo[p] { p * 2 } else { p * 2 + 1 };
+            let (Some((gl, _)), Some((gr, _))) = (route(p * 2, l), route(right, r)) else {
+                return;
+            };
+            let (level, pan) = balance_join(gl, gr);
+            for ch in &mut self.inputs[l..=r] {
+                (ch.volumes[p], ch.pans[p]) = (level, pan);
+            }
+            return;
+        }
+        for i in l..=r {
+            let shown = if self.out_stereo[p] {
+                route(p * 2, i)
+            } else {
+                route(p * 2, i)
+                    .zip(route(p * 2 + 1, i))
+                    .map(|((gl, _), (gr, _))| mono_join(gl, gr))
+            };
+            if let Some((level, pan)) = shown {
+                let ch = &mut self.inputs[i];
+                (ch.volumes[p], ch.pans[p]) = (level, pan);
+            }
+        }
     }
 
     /// The source and, when linked, its partner: they share their cells.
@@ -505,12 +707,14 @@ impl<I: MidiIo> FirefaceCc<I> {
         self.set_volume(channel, p, volume)
     }
 
-    /// Rewrites the cells of a source that starts or stops sitting out,
-    /// except those that show as off, as in [`Self::recall_volume`].
-    fn write_silence(&mut self, channel: ChannelId) -> Result<(), Error> {
+    /// Rewrites the coefficients of a source that starts or stops sitting
+    /// out, or whose phase changes, except those that show as off, as in
+    /// [`Self::recall_volume`]. Its routes stay.
+    fn rewrite_coefs(&mut self, channel: ChannelId) -> Result<(), Error> {
         for p in 0..self.output_pair_count() {
             if self.volume(channel, p)? != 0.0 {
-                self.write_cells(channel, p)?;
+                let words = self.cell_words(channel, p);
+                self.write(&words)?;
             }
         }
         Ok(())
@@ -524,7 +728,7 @@ impl<I: MidiIo> FirefaceCc<I> {
             let silent = ch.mute || (any_solo && !ch.solo);
             if silent != self.silent_in[i] {
                 self.silent_in[i] = silent;
-                self.write_silence(ChannelId::Input(i))?;
+                self.rewrite_coefs(ChannelId::Input(i))?;
             }
         }
         for c in 0..self.playbacks.len() {
@@ -532,7 +736,7 @@ impl<I: MidiIo> FirefaceCc<I> {
             let silent = ch.mute || (any_solo && !ch.solo);
             if silent != self.silent_pb[c] {
                 self.silent_pb[c] = silent;
-                self.write_silence(ChannelId::Playback(c))?;
+                self.rewrite_coefs(ChannelId::Playback(c))?;
             }
         }
         Ok(())
@@ -613,6 +817,9 @@ impl<I: MidiIo> FirefaceCc<I> {
     }
 
     fn apply_register(&mut self, reg: u16, value: u16) {
+        if self.apply_route(reg, value) {
+            return;
+        }
         let n_in = self.inputs.len();
         let m = self.map;
         let (n, param) = m.channel(reg);
@@ -631,6 +838,12 @@ impl<I: MidiIo> FirefaceCc<I> {
                 return;
             }
             if n < n_in {
+                if m.links.is_some_and(|l| param == l.input) {
+                    if self.adopt_input_link(n / 2, value != 0) {
+                        self.new_routes.extend((0..self.out_stereo.len()).map(|p| (p, n / 2)));
+                    }
+                    return;
+                }
                 let caps = self.profile.input_caps(n);
                 let level = self.known_ref_level(ChannelId::Input(n), value & 0xf);
                 let ch = &mut self.inputs[n];
@@ -652,6 +865,13 @@ impl<I: MidiIo> FirefaceCc<I> {
                     self.outputs[o].volume = gain_of_db10(i32::from(value as i16));
                 } else if param == m.out_mute {
                     self.outputs[o].mute = value != 0;
+                } else if Some(param) == m.out_phase {
+                    self.outputs[o].phase = value != 0;
+                } else if m.links.is_some_and(|l| param == l.output) {
+                    if self.out_stereo[o / 2] != (value != 0) {
+                        self.out_stereo[o / 2] = value != 0;
+                        self.new_routes.extend((0..n_in / 2).map(|ip| (o / 2, ip)));
+                    }
                 } else if param == m.out_ref_level {
                     self.outputs[o].ref_choice = self.known_ref_level(ChannelId::Output(o), value);
                 }
@@ -676,8 +896,13 @@ impl<I: MidiIo> FirefaceCc<I> {
         for m in msgs {
             self.apply(m);
         }
-        // The unit may have reported a mute.
-        self.refresh_silence()
+        // The unit may have reported a mute. First, so that a route it reports
+        // together with a mute is only shown, not written.
+        self.refresh_silence()?;
+        for (p, ip) in std::mem::take(&mut self.new_routes) {
+            self.show_route(p, ip);
+        }
+        Ok(())
     }
 }
 
@@ -837,11 +1062,21 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
     /// unlinking leaves them there. What shows as off is not written.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         self.in_range(ChannelId::Input(pair * 2 + 1), None)?;
-        if !self.adopt_input_link(pair, linked) || !linked {
+        if !self.adopt_input_link(pair, linked) {
             return Ok(());
         }
-        self.write_silence(ChannelId::Input(pair * 2))?;
-        self.write_silence(ChannelId::Input(pair * 2 + 1))
+        self.write_input_link(pair, linked)?;
+        if !linked {
+            return Ok(());
+        }
+        for channel in [ChannelId::Input(pair * 2), ChannelId::Input(pair * 2 + 1)] {
+            for p in 0..self.output_pair_count() {
+                if self.volume(channel, p)? != 0.0 {
+                    self.write_cells(channel, p)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
@@ -934,7 +1169,11 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             return Err(Error::InvalidChannel(format!("Input {idx}")));
         }
         self.inputs[idx].phase = invert;
-        self.write(&[(self.map.reg(idx, self.map.in_phase), u16::from(invert))])
+        self.write(&[(self.map.reg(idx, self.map.in_phase), u16::from(invert))])?;
+        if self.map.out_phase.is_some() {
+            self.rewrite_coefs(ChannelId::Input(idx))?;
+        }
+        Ok(())
     }
 
     fn set_pitch(&mut self, _pitch_percent: f32) -> Result<(), Error> {
@@ -1038,8 +1277,8 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
         let pairs = self.output_pair_count();
         // First: a level and a pan mean something else on a linked pair.
         for (pair, linked) in scene.settings.input_pair_link.iter().enumerate() {
-            if pair * 2 + 1 < self.inputs.len() {
-                self.adopt_input_link(pair, *linked);
+            if pair * 2 + 1 < self.inputs.len() && self.adopt_input_link(pair, *linked) {
+                self.write_input_link(pair, *linked)?;
             }
         }
         for (i, s) in scene.inputs.iter().enumerate().take(self.inputs.len()) {
@@ -1234,8 +1473,8 @@ mod tests {
         let coef = latter::mix_coef(23170);
         assert_eq!(reg_of(&w, 0x4000), Some(coef));
         assert_eq!(reg_of(&w, 0x4040), Some(coef));
-        // Nothing in the 0x2000 block until its format is confirmed.
-        assert_eq!(w.len(), 2);
+        // The route the unit keeps: 0 dB, centred.
+        assert_eq!(w[2..], [(0x2000, 0), (0x2000, 0x8000)]);
     }
 
     #[test]
@@ -1283,16 +1522,25 @@ mod tests {
         // The other output pairs show as off: no word goes to them.
         let (l, r) = (latter::mix_coef(32768), latter::mix_coef(16384));
         assert_eq!(port.sent(), [
+            (channel_reg(0, IN_STEREO), 1),
+            (channel_reg(1, IN_STEREO), 1),
             (latter::mix_reg(2, 0), l),
             (latter::mix_reg(3, 0), 0),
+            (0x2080, 0),
+            (0x2080, 0xff9c),
             (latter::mix_reg(2, 1), 0),
             (latter::mix_reg(3, 1), r),
+            (0x2081, (-60i16 as u16) & 0x7fff),
+            (0x2081, 0x8064),
         ]);
         assert_eq!(dev.volume(ChannelId::Input(1), 1).unwrap(), 1.0);
         assert_eq!(dev.input_pair_pan(0, 1), -50);
         // Splitting changes nothing that is heard.
         dev.set_input_pair_linked(0, false).unwrap();
-        assert!(port.sent().is_empty());
+        assert_eq!(port.sent(), [
+            (channel_reg(0, IN_STEREO), 0),
+            (channel_reg(1, IN_STEREO), 0),
+        ]);
         assert_eq!(dev.volume(ChannelId::Input(1), 1).unwrap(), 0.5);
         assert_eq!(dev.pan(ChannelId::Input(0), 1).unwrap(), -100);
         assert_eq!(dev.pan(ChannelId::Input(1), 1).unwrap(), 100);
@@ -1307,18 +1555,48 @@ mod tests {
         assert_eq!(reg_of(&w, latter::mix_reg(3, 0)), Some(half));
     }
 
+    /// relative23's measurement: the register alone does not invert.
     #[test]
-    fn phase_is_the_register_alone() {
+    fn phase_goes_to_the_register_and_the_coefficients() {
         let (mut dev, port) = ucx2();
-        dev.set_phase(4, true).unwrap();
+        dev.set_input_pair_linked(2, false).unwrap();
         dev.set_pan(ChannelId::Input(4), 0, -100).unwrap();
         dev.set_volume(ChannelId::Input(4), 0, 1.0).unwrap();
-        let w = port.sent();
-        assert_eq!(reg_of(&w, channel_reg(4, IN_PHASE)), Some(1));
-        assert_eq!(
-            reg_of(&w, latter::mix_reg(0, 4)),
-            Some(0x9000)
-        );
+        port.sent();
+        let cell = latter::mix_reg(0, 4);
+        dev.set_phase(4, true).unwrap();
+        // The other pairs show as off, and the route has no phase.
+        let right = (latter::mix_reg(1, 4), 0);
+        assert_eq!(port.sent(), [(channel_reg(4, IN_PHASE), 1), (cell, 0xf000), right]);
+        dev.set_mute(ChannelId::Input(4), true).unwrap();
+        assert_eq!(reg_of(&port.sent(), cell), Some(0));
+        dev.set_mute(ChannelId::Input(4), false).unwrap();
+        assert_eq!(reg_of(&port.sent(), cell), Some(0xf000));
+        dev.set_phase(4, false).unwrap();
+        assert_eq!(reg_of(&port.sent(), cell), Some(0x9000));
+    }
+
+    /// Set by another program: a fader moved here must not undo it.
+    #[test]
+    fn a_reported_phase_is_kept_by_the_faders() {
+        let (mut dev, port) = ucx2();
+        port.unit_says(0, &[
+            latter::word(channel_reg(4, IN_PHASE), 1),
+            latter::word(channel_reg(20 + 2, OUT_PHASE), 1),
+        ]);
+        dev.poll_events().unwrap();
+        assert!(dev.inputs[4].phase && dev.outputs[2].phase);
+        port.sent();
+        let coef = |dev: &mut FirefaceCc<Port>, ch, pair: usize, src| {
+            dev.set_volume(ch, pair, 1.0).unwrap();
+            reg_of(&port.sent(), latter::mix_reg(pair as u16 * 2, src))
+        };
+        assert_eq!(coef(&mut dev, ChannelId::Input(4), 0, 4), Some(0xf000));
+        // Inverted twice: by the input and by the output.
+        assert_eq!(coef(&mut dev, ChannelId::Input(4), 1, 4), Some(0x9000));
+        let pb = latter::MIX_PLAYBACK;
+        assert_eq!(coef(&mut dev, ChannelId::Playback(0), 0, pb), Some(0x9000));
+        assert_eq!(coef(&mut dev, ChannelId::Playback(0), 1, pb), Some(0xf000));
     }
 
     #[test]
@@ -1331,8 +1609,9 @@ mod tests {
         // The other pairs show as off: no word goes to them.
         dev.set_mute(ChannelId::Input(1), true).unwrap();
         assert_eq!(port.sent(), vec![(0x0040, 1), (l, 0), (r, 0)]);
+        // A fader moved while muted stays silent, but the unit keeps its level.
         dev.set_volume(ChannelId::Input(1), 1, 0.5).unwrap();
-        assert_eq!(port.sent(), vec![(l, 0), (r, 0)]);
+        assert_eq!(port.sent(), vec![(l, 0), (r, 0), (0x2081, 0x7fc4), (0x2081, 0xff9c)]);
         dev.set_volume(ChannelId::Input(1), 1, 1.0).unwrap();
         port.sent();
         dev.set_mute(ChannelId::Input(1), false).unwrap();
@@ -1343,7 +1622,7 @@ mod tests {
         dev.poll_events().unwrap();
         port.sent();
         dev.set_volume(ChannelId::Input(4), 0, 1.0).unwrap();
-        assert!(port.sent().iter().all(|w| w.1 == 0));
+        assert!(port.sent().iter().all(|w| w.0 < 0x4000 || w.1 == 0));
     }
 
     #[test]
@@ -1563,16 +1842,117 @@ mod tests {
         assert_eq!(reg_of(&w, channel_reg(21, 0x0f)), Some(0));
     }
 
+    /// The two words of a route: input `i` to output `out`.
+    fn route(out: u16, i: u16, db10: i16, pan: i16) -> [u32; 2] {
+        let reg = 0x2000 | out << 6 | i;
+        [
+            latter::word(reg, db10 as u16 & 0x7fff),
+            latter::word(reg, pan as u16 | 0x8000),
+        ]
+    }
+
     #[test]
-    fn the_matrix_report_is_left_alone() {
+    fn a_route_word_as_an_owner_read_it() {
+        // Input 1 to output 1 at -18 dB, panned left (relative23).
+        let mut r = Route::default();
+        r.take(0x7f4c);
+        assert_eq!(r.get(), None);
+        r.take(0xff9c);
+        assert_eq!((r.db10, r.pan), (Some(-180), Some(-100)));
+        let words: Vec<_> = r.words(0x2000).collect();
+        assert_eq!(words, [(0x2000, 0x7f4c), (0x2000, 0xff9c)]);
+    }
+
+    #[test]
+    fn the_routes_of_the_dump_show() {
         let (mut dev, port) = ucx2();
-        port.unit_says(
-            0,
-            &[latter::word(0x2000, 0x1234), latter::word(0x2040, 0x8010)],
-        );
+        // Mono inputs 1 and 2, off elsewhere; the pair 5/6 linked at -6 dB
+        // with its balance to the right. Both linked outputs report a route.
+        let mut words = Vec::new();
+        for out in [2, 3] {
+            words.extend(route(out, 0, -180, -100));
+            words.extend(route(out, 1, 0, 0));
+            words.extend(route(out, 4, -120, -100));
+            words.extend(route(out, 5, -60, 100));
+            words.extend(route(out, 6, -650, -100));
+            words.extend(route(out, 7, -650, 100));
+        }
+        for m in words.chunks(5) {
+            port.unit_says(0, m);
+        }
         dev.poll_events().unwrap();
-        assert_eq!(dev.inputs[0].volumes[0], 0.0);
-        assert_eq!(dev.inputs[0].pans[0], 0);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(dev.inputs[0].volumes[1], 0.1259) && dev.inputs[0].pans[1] == -100);
+        assert!(near(dev.inputs[1].volumes[1], 1.0) && dev.inputs[1].pans[1] == 0);
+        for i in [4, 5] {
+            assert!(near(dev.inputs[i].volumes[1], 0.5012));
+            assert_eq!(dev.inputs[i].pans[1], 50);
+        }
+        assert_eq!(dev.inputs[6].volumes[1], 0.0);
+        assert_eq!(dev.inputs[0].volumes[0], 0.0, "not reported");
+        let quiet = |port: &Port| port.sent().iter().all(|w| w.0 == latter::REG_POLL);
+        assert!(quiet(&port), "nothing but the keep-alive");
+
+        // A word that repeats what was written keeps the fader where it is.
+        dev.set_volume(ChannelId::Input(0), 1, 0.123_456).unwrap();
+        let sent = port.sent();
+        let back: Vec<u32> = sent
+            .iter()
+            .filter(|w| w.0 < 0x4000)
+            .map(|w| latter::word(w.0, w.1))
+            .collect();
+        assert_eq!(back.len(), 2);
+        port.unit_says(0, &back);
+        dev.poll_events().unwrap();
+        assert_eq!(dev.inputs[0].volumes[1], 0.123_456);
+
+        // Now known: solo, scenes and undo act on it.
+        port.sent();
+        dev.set_solo(ChannelId::Playback(0), true).unwrap();
+        assert_eq!(reg_of(&port.sent(), latter::mix_reg(2, 1)), Some(0));
+    }
+
+    #[test]
+    fn the_unit_says_what_is_linked() {
+        let (mut dev, port) = ucx2();
+        assert!(!dev.input_pair_linked(0) && dev.input_pair_linked(2));
+        // The links come after the routes: the pair 5/6 is not linked, the
+        // pair 1/2 is, and so are not the outputs 3/4.
+        let mut words = Vec::new();
+        words.extend(route(0, 0, 0, -100));
+        words.extend(route(0, 1, -60, 100));
+        words.extend(route(0, 4, 0, 20));
+        words.extend(route(0, 5, -100, 0));
+        words.extend(route(2, 4, -30, 0));
+        words.extend(route(3, 4, -30, 0));
+        words.extend([0, 1].map(|i| latter::word(channel_reg(i, IN_STEREO), 1)));
+        words.extend([4, 5].map(|i| latter::word(channel_reg(i, IN_STEREO), 0)));
+        words.extend([22, 23].map(|o| latter::word(channel_reg(o, OUT_STEREO), 0)));
+        for m in words.chunks(4) {
+            port.unit_says(0, m);
+        }
+        dev.poll_events().unwrap();
+        assert!(dev.input_pair_linked(0) && !dev.input_pair_linked(2));
+        assert_eq!((dev.inputs[0].volumes[0], dev.inputs[0].pans[0]), (1.0, -50));
+        assert_eq!((dev.inputs[1].volumes[0], dev.inputs[1].pans[0]), (1.0, -50));
+        assert_eq!((dev.inputs[4].volumes[0], dev.inputs[4].pans[0]), (1.0, 20));
+        assert_eq!(dev.inputs[5].pans[0], 0);
+        // -3 dB on each of two unlinked outputs is 0 dB in the middle.
+        assert!((dev.inputs[4].volumes[1] - 1.0).abs() < 0.01);
+        assert_eq!(dev.inputs[4].pans[1], 0);
+
+        // And back: one route per unlinked output, without a pan.
+        port.sent();
+        dev.set_pan(ChannelId::Input(4), 1, -100).unwrap();
+        dev.set_volume(ChannelId::Input(4), 1, 1.0).unwrap();
+        let sent = port.sent();
+        let routes: Vec<_> = sent[sent.len() - 4..].to_vec();
+        assert_eq!(routes, [
+            (0x2084, 0),
+            (0x2084, 0x8000),
+            (0x20c4, (-650i16 as u16) & 0x7fff),
+            (0x20c4, 0x8000),
+        ]);
     }
 
     #[test]

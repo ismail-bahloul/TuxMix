@@ -61,7 +61,13 @@ fn main() {
             Ok(msgs) => {
                 for m in msgs {
                     match m {
-                        Message::Registers(words) => regs.extend(words),
+                        // A route of the UCX II is two words on one register,
+                        // its level and, with bit 15 set, its pan.
+                        Message::Registers(words) => regs.extend(words.into_iter().map(|(r, v)| {
+                            let route = profile.id == "ucx2" && (0x2000..0x2500).contains(&r);
+                            let pan = route && v & 0x8000 != 0;
+                            ((r, pan), v)
+                        })),
                         Message::Levels { bank, levels: l } => {
                             levels.insert(format!("{bank:?}"), l);
                         }
@@ -79,8 +85,8 @@ fn main() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    println!("{} registers reported", regs.len());
-    for (r, v) in regs.iter().take(64) {
+    println!("{} register values reported", regs.len());
+    for ((r, _), v) in regs.iter().take(64) {
         println!("  {r:#06x} = {v:#06x}");
     }
     if regs.len() > 64 {
