@@ -241,7 +241,8 @@ pub fn cc_hint_in(root: &Path, err: &Error) -> Option<String> {
         ),
         e => format!(
             "{found}, but its MIDI port could not be used: {e}. Close the other programs that \
-             may use it (oscmix, a DAW), and check your access to /dev/snd."
+             may use it (oscmix, a DAW), stop Openface Mixer's service if you have it (it keeps \
+             the port with its window closed), and check your access to /dev/snd."
         ),
     })
 }
@@ -340,6 +341,7 @@ mod tests {
         let hint = cc_hint_in(&root, &busy).unwrap();
         assert!(hint.starts_with("Fireface 802 in class-compliant mode found"));
         assert!(hint.contains("busy"), "{hint}");
+        assert!(hint.contains("Openface Mixer's service"), "{hint}");
         assert_eq!(forced_cc_hint_in(&root, &busy), hint);
         std::fs::remove_dir_all(&root).unwrap();
     }
