@@ -152,9 +152,10 @@ cargo run -p tuxmix-core --example cc-probe -- --request
 
 On a Fireface UCX II, `tuxmix --backend cc` (`tuxmix-core/src/cc_device.rs`)
 goes further and drives the mixer. It was written from oscmix's register
-map. One owner has checked the gain and volume readings and a volume change
-on ADAT 7/8; nothing else has been tried on a unit, the EQ, the reference levels
-and Hi-Z included. Try it with the outputs turned down,
+map. One owner has checked the readings, and changes on ADAT 7/8 only: volume,
+EQ, low cut, routes, mute, input phase and the stereo link of the inputs. Not
+tried on a unit yet: the phase of an output, solo, and writing the gains, 48 V,
+Hi-Z and reference levels. Try it with the outputs turned down,
 and say in an issue what moved on the unit when you moved what in TuxMix,
 and what did not.
 

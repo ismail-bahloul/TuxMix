@@ -4,8 +4,10 @@
 //! A Fireface UCX II or 802 in class-compliant mode, driven over its MIDI
 //! port ([`crate::cc_sysex`]). Experimental: written from oscmix's
 //! description of the units. An owner read the gains and volumes of a
-//! UCX II with it and changed the volume of ADAT 7/8 (2026-12-20); the
-//! rest, and everything on the 802, was never run against a unit.
+//! UCX II with it and changed the volume of ADAT 7/8 (2026-12-20), then
+//! checked the routes, the mute, the phase of an input and the link of an
+//! input pair (2026-12-26, writes on ADAT 7/8 only). The phase of an output,
+//! solo and undo were not tried, nor was anything on the 802.
 //!
 //! What it drives: the mixer matrix (level and pan of every input and
 //! playback channel into every output pair, solo), input mute, gain, 48V,
