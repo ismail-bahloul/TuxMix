@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- Fireface UCX II (experimental): the routes and stereo links of the inputs are
+  read from the unit, so what was set outside TuxMix shows with its level and
+  pan, and mute, solo and undo act on it. TuxMix writes them back too. The
+  playbacks still show as off until they are set. A snapshot saved with 0.5.0
+  holds the routes it did not see as off: save it again before recalling it.
+  Not tried on a unit yet; thanks to relative23 for the format.
+
 ### Fixed
 - `--backend cc` says why it did not open a unit: none on USB, one it does not
   know (with its USB ID), one in its normal mode, no MIDI port, or a port that
@@ -9,6 +17,10 @@
 - TUI: an RME unit that TuxMix cannot drive is named, as in the GUI.
 - USB backend: the volume and mute of the ADAT outputs no longer write into the
   front panel's gain display registers.
+- Fireface UCX II (experimental): a phase inverted in another program is no
+  longer undone by the next fader move. The unit needs the inversion in the
+  mixer levels too, which 0.5.0 had removed by mistake (measured by relative23
+  on a UCX II).
 
 ## 0.5.0 (2026-12-24)
 
