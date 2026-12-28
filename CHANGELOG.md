@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-28)
 
 ### Added
 - Fireface UCX II (experimental): the routes and stereo links of the inputs are
