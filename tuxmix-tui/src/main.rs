@@ -301,10 +301,11 @@ impl DeviceHandle {
     /// so the sum used a near-empty second drain. See
     /// `power_sum_output_meters`'s own doc comment for the math.
     fn output_meters_from(&self, input_meters: &[f32], playback_meters: &[f32]) -> Vec<f32> {
+        let (inputs, playbacks) = self.audible_sends();
         power_sum_output_meters(
-            &self.inputs().iter().map(|c| c.side_levels()).collect::<Vec<_>>(),
+            &inputs,
             input_meters,
-            &self.playbacks().iter().map(|c| c.side_levels()).collect::<Vec<_>>(),
+            &playbacks,
             playback_meters,
             self.outputs().len(),
         )
@@ -315,7 +316,30 @@ impl DeviceHandle {
     /// Whether the unit measures its playbacks and outputs itself, so
     /// neither the PipeWire tap nor the computed outputs are needed.
     fn measures_itself(&self) -> bool {
-        matches!(self, DeviceHandle::Ucx(d) if d.hw_meters_live())
+        self.hw_playback_levels().is_some()
+    }
+    /// Playback levels the unit measured itself, when it reports them. As
+    /// in `tuxmix-gui`, `input_meters()` reads them all first.
+    fn hw_playback_levels(&self) -> Option<Vec<f32>> {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d.playback_levels(),
+            DeviceHandle::Ucx(d) if d.hw_meters_live() => d.playback_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.playback_levels(),
+            _ => None,
+        }
+    }
+    /// Output levels the unit measured itself, when it reports them.
+    fn hw_output_levels(&self) -> Option<Vec<f32>> {
+        match self {
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Real(d) => d.output_levels(),
+            DeviceHandle::Ucx(d) if d.hw_meters_live() => d.output_levels(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Cc(d) => d.output_levels(),
+            _ => None,
+        }
     }
 }
 
@@ -386,7 +410,7 @@ fn power_sum_output_meters(
     out
 }
 
-const OUT_LABELS: [&str; 6] = ["AN1/2", "PH3/4", "AS1/2", "A3/A4", "A5/A6", "A7/A8"];
+const OUT_LABELS: [&str; 6] = ["AN1/2", "PH3/4", "AS1/2", "ADAT3/4", "ADAT5/6", "ADAT7/8"];
 
 /// One entry in a pair-grouped section's display list (Hardware Inputs,
 /// Software Playbacks, Hardware Outputs) — a linked pair (shown as one
@@ -528,6 +552,39 @@ fn toggle_phase(dev: &mut DeviceHandle, cid: ChannelId, right: bool) {
     };
     if let Some(on) = dev.phase_of(cid) {
         let _ = dev.set_phase_of(cid, !on);
+    }
+}
+
+/// A strip's pan into submix `out`. A linked input pair shows as one strip,
+/// and its pan is the pair's: see `RmeDevice::set_input_pair_pan`.
+fn strip_pan(dev: &DeviceHandle, cid: ChannelId, out: usize) -> Option<i8> {
+    match cid {
+        ChannelId::Input(i) if dev.input_pair_linked(i / 2) => Some(dev.input_pair_pan(i / 2, out)),
+        _ => dev.pan(cid, out).ok(),
+    }
+}
+
+/// `,` and `.`: moves a strip's pan by `step`.
+fn nudge_pan(dev: &mut DeviceHandle, cid: ChannelId, out: usize, step: i8) {
+    let Some(pan) = strip_pan(dev, cid, out).map(|p| (p + step).clamp(-100, 100)) else {
+        return;
+    };
+    let _ = match cid {
+        ChannelId::Input(i) if dev.input_pair_linked(i / 2) => {
+            dev.set_input_pair_pan(i / 2, out, pan)
+        }
+        _ => dev.set_pan(cid, out, pan),
+    };
+}
+
+/// `v`: the sensitivity of an input, and of the other one of a linked pair.
+fn set_strip_sensitivity(dev: &mut DeviceHandle, idx: usize, to: tuxmix_core::Sensitivity) {
+    let _ = dev.set_sensitivity(idx, to);
+    let other = idx ^ 1;
+    if dev.input_pair_linked(idx / 2)
+        && dev.inputs().get(other).is_some_and(|c| c.sensitivity.is_some())
+    {
+        let _ = dev.set_sensitivity(other, to);
     }
 }
 
@@ -785,16 +842,16 @@ fn run(
         // Meters are draining on the USB backend — fetch once per draw.
         let in_meters = dev.input_meters();
         let (tap_levels, tap_channels) = playback_tap.drain();
-        let pb_meters = if dev.is_mock() || dev.measures_itself() {
+        let pb_meters = if let Some(levels) = dev.hw_playback_levels() {
+            levels
+        } else if dev.is_mock() {
             dev.playback_meters()
         } else {
             tap_levels.to_vec()
         };
-        let out_meters = match dev {
-            DeviceHandle::Ucx(d) if d.hw_meters_live() => d.output_levels(),
-            _ => None,
-        }
-        .unwrap_or_else(|| dev.output_meters_from(&in_meters, &pb_meters));
+        let out_meters = dev
+            .hw_output_levels()
+            .unwrap_or_else(|| dev.output_meters_from(&in_meters, &pb_meters));
         term.draw(|f| {
             ui(
                 f,
@@ -1039,7 +1096,7 @@ fn run(
                                                 tuxmix_core::Sensitivity::Plus4dBu
                                             }
                                         };
-                                        let _ = dev.set_sensitivity(idx, next);
+                                        set_strip_sensitivity(dev, idx, next);
                                     }
                                 }
                             }
@@ -1060,17 +1117,13 @@ fn run(
                         KeyCode::Char(',') => {
                             if section == 0 || section == 1 {
                                 let cid = selected_channel_id(dev, section, channel);
-                                if let Ok(p) = dev.pan(cid, sel_out) {
-                                    let _ = dev.set_pan(cid, sel_out, (p - 5).max(-100));
-                                }
+                                nudge_pan(dev, cid, sel_out, -5);
                             }
                         }
                         KeyCode::Char('.') => {
                             if section == 0 || section == 1 {
                                 let cid = selected_channel_id(dev, section, channel);
-                                if let Ok(p) = dev.pan(cid, sel_out) {
-                                    let _ = dev.set_pan(cid, sel_out, (p + 5).min(100));
-                                }
+                                nudge_pan(dev, cid, sel_out, 5);
                             }
                         }
                         // The control room's Dim and Mono, on the unit's Main.
@@ -1361,6 +1414,8 @@ enum Needs {
     Sensitivity,
     RefLevel,
     HiZ,
+    /// A sample rate that is TuxMix's to set, not the sound server's.
+    Rate,
 }
 
 /// What the unit, or one of its strips, has for the keys that need it.
@@ -1373,6 +1428,7 @@ struct Can {
     sensitivity: bool,
     ref_level: bool,
     hi_z: bool,
+    rate: bool,
 }
 
 impl Can {
@@ -1392,6 +1448,7 @@ impl Can {
             sensitivity: dev.inputs().iter().any(|c| c.sensitivity.is_some()),
             ref_level: channels.any(|c| dev.ref_choice(c).is_some()),
             hi_z: dev.inputs().iter().any(|c| c.hi_z.is_some()),
+            rate: matches!(dev, DeviceHandle::Mock(_) | DeviceHandle::Usb(_)),
         }
     }
 
@@ -1415,6 +1472,7 @@ impl Can {
             Needs::Sensitivity => self.sensitivity,
             Needs::RefLevel => self.ref_level,
             Needs::HiZ => self.hi_z,
+            Needs::Rate => self.rate,
         }
     }
 }
@@ -1460,7 +1518,7 @@ const KEYS: &[KeyHelp] = &[
     key("o/O", "submix", "next/previous submix", KeyScope::Unit, Needs::Nothing),
     key("D", "dim", "dim the Main output", KeyScope::Unit, Needs::Protocol),
     key("M", "mono", "Main output in mono", KeyScope::Unit, Needs::Protocol),
-    key("r", "rate", "next sample rate", KeyScope::Unit, Needs::Nothing),
+    key("r", "rate", "next sample rate", KeyScope::Unit, Needs::Rate),
     key("y/h", "pitch", "pitch 0.1 %, Y/H: 1 %", KeyScope::Unit, Needs::Protocol),
     key("a", "AN1>2", "AN 1>2 switch", KeyScope::Unit, Needs::Protocol),
     key("k", "input link", "link AN1 and AN2", KeyScope::Unit, Needs::Protocol),
@@ -1748,7 +1806,10 @@ fn ui(
                     tag: Some(format!("{:?}", ch.channel_type)),
                     vol: ch.volumes[sel_out],
                     level: db_text(ch.volumes[sel_out]),
-                    pan: Some(pan_text(ch.pans[sel_out])),
+                    pan: Some(pan_text(
+                        strip_pan(dev, ChannelId::Input(ch_idx), sel_out)
+                            .unwrap_or(ch.pans[sel_out]),
+                    )),
                     badges,
                     meter: in_meters.get(ch_idx).copied().unwrap_or(0.0),
                     meter_available: dev.has_input_meter(ch_idx),
@@ -2193,7 +2254,7 @@ fn matrix_pair_label(left: &str, right: &str) -> String {
 /// mirrors `tuxmix-gui::matrix`'s identical cells.
 fn matrix_cell_text(vol: f32) -> String {
     if vol > f32::EPSILON {
-        format!("{:>5.1}", 20.0 * vol.log10())
+        format!("{:>5}", db_text(vol).trim_end_matches("dB"))
     } else {
         "    .".to_string()
     }
@@ -2300,7 +2361,7 @@ fn render_matrix(
         dev.playbacks()[idx].volumes.clone()
     });
 
-    // Master "Outputs" row + pair-group footer.
+    // Master "Outputs" row, then the outputs' names under their columns.
     lines.push(String::new());
     let mut out_row = format!("{:<label_w$}", "Out", label_w = MATRIX_LABEL_W);
     for &o in &cols {
@@ -2311,9 +2372,8 @@ fn render_matrix(
 
     let mut footer = format!("{:<label_w$}", "", label_w = MATRIX_LABEL_W);
     for &o in &cols {
-        let pair = o / 2;
-        let label = OUT_LABELS.get(pair).copied().unwrap_or_default();
-        footer.push_str(&format!("{:>col_w$}", label, col_w = MATRIX_COL_W));
+        let name = dev.outputs().get(o).map_or("", |c| bare_name(&c.name));
+        footer.push_str(&format!("{:>col_w$.max$}", name, col_w = MATRIX_COL_W, max = MATRIX_COL_W - 1));
     }
     lines.push(footer);
 
@@ -2577,6 +2637,7 @@ mod tests {
                 sensitivity: true,
                 ref_level: true,
                 hi_z: true,
+                rate: true,
             };
             let full = footer_text(section, all, 400);
             let cc = footer_text(section, Can { protocol: false, ..all }, 400);
@@ -2730,6 +2791,75 @@ mod tests {
         dev.set_sample_rate(44100).unwrap();
         let line = drawn(&dev, &mut Screen::default(), 80, 24, (0, 0))[1].clone();
         assert!(line.contains("44.1 kHz"), "{line}");
+    }
+
+    /// A linked input pair pans as one strip: `.` used to move the left
+    /// input alone (#231).
+    #[test]
+    fn a_linked_input_pair_pans_as_one() {
+        let mut dev = DeviceHandle::open_mock();
+        dev.set_input_pair_linked(0, true).unwrap();
+        let an1 = ChannelId::Input(0);
+        assert_eq!(strip_pan(&dev, an1, 0), Some(0), "left and right is the centre");
+        for _ in 0..10 {
+            nudge_pan(&mut dev, an1, 0, 5);
+        }
+        assert_eq!(strip_pan(&dev, an1, 0), Some(50));
+        assert_eq!(dev.inputs()[0].pans[0], -50, "the left input moves in");
+        assert_eq!(dev.inputs()[1].pans[0], 100, "the right one stays right");
+        dev.set_input_pair_linked(0, false).unwrap();
+        nudge_pan(&mut dev, an1, 0, -5);
+        assert_eq!((dev.inputs()[0].pans[0], dev.inputs()[1].pans[0]), (-55, 100), "split, one alone");
+    }
+
+    /// `v` on linked AN3/4 used to change AN3 alone (#231).
+    #[test]
+    fn a_linked_pair_shares_its_sensitivity() {
+        use tuxmix_core::Sensitivity::{Minus10dBV, Plus4dBu};
+        let mut dev = DeviceHandle::open_mock();
+        let both = |dev: &DeviceHandle| (dev.inputs()[2].sensitivity, dev.inputs()[3].sensitivity);
+        dev.set_input_pair_linked(1, true).unwrap();
+        set_strip_sensitivity(&mut dev, 2, Plus4dBu);
+        assert_eq!(both(&dev), (Some(Plus4dBu), Some(Plus4dBu)));
+        set_strip_sensitivity(&mut dev, 2, Minus10dBV);
+        assert_eq!(both(&dev), (Some(Minus10dBV), Some(Minus10dBV)));
+        dev.set_input_pair_linked(1, false).unwrap();
+        set_strip_sensitivity(&mut dev, 2, Plus4dBu);
+        assert_eq!(both(&dev), (Some(Plus4dBu), Some(Minus10dBV)), "split, one alone");
+    }
+
+    /// A muted source, or one another's solo silences, does not reach the
+    /// computed output meters (#231).
+    #[test]
+    fn a_silenced_source_leaves_the_output_meters() {
+        let mut dev = DeviceHandle::open_mock();
+        let (ins, mut pbs) = (vec![0.0; dev.inputs().len()], vec![0.0; dev.playbacks().len()]);
+        pbs[0] = 0.5;
+        dev.set_volume(ChannelId::Playback(0), 0, 1.0).unwrap();
+        let left = |dev: &DeviceHandle| dev.output_meters_from(&ins, &pbs)[0];
+        assert!(left(&dev) > 0.1);
+        dev.set_mute(ChannelId::Playback(0), true).unwrap();
+        assert_eq!(left(&dev), 0.0, "muted");
+        dev.set_mute(ChannelId::Playback(0), false).unwrap();
+        dev.set_solo(ChannelId::Input(0), true).unwrap();
+        assert_eq!(left(&dev), 0.0, "another source is soloed");
+        dev.set_solo(ChannelId::Playback(0), true).unwrap();
+        assert!(left(&dev) > 0.1, "soloed too");
+    }
+
+    /// Unity a hair under 0 dB used to read "-0.0" in the matrix.
+    #[test]
+    fn unity_reads_zero_in_the_matrix() {
+        assert_eq!(matrix_cell_text(0.99999), "  0.0");
+        assert_eq!(matrix_cell_text(0.5), " -6.0");
+        assert_eq!(matrix_cell_text(0.0), "    .");
+    }
+
+    #[test]
+    fn the_rate_key_is_listed_only_where_it_works() {
+        let can = Can::unit(&DeviceHandle::open_mock());
+        assert!(can.has(Needs::Rate));
+        assert!(!footer_text(0, Can { rate: false, ..can }, 400).contains("r:rate"));
     }
 
     /// In the Matrix view the strips are out of sight: their keys, 48 V

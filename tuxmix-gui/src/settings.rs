@@ -420,8 +420,8 @@ fn remote_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                     ),
                     text(
                         "RME's TotalMix Remote app, on a phone, a tablet or another \
-                     computer, finds this mixer on the local network. Open the UDP \
-                     port in your firewall if it does not.",
+                     computer, finds this mixer on the local network. Open the \
+                     port in your firewall if it does not, for both UDP and TCP.",
                     )
                     .color(theme::TEXT_SEC)
                     .size(theme::TEXT_XS * scale)

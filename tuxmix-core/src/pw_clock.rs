@@ -188,6 +188,21 @@ pub fn card_stream(card_id: &str) -> Option<CardStream> {
     None
 }
 
+/// The rate the ALSA card `card_name` ("hw:N") runs at, from its open
+/// stream. The unit has one clock, so the capture side tells it as well.
+/// `None` when no stream is open.
+pub fn card_rate(card_name: &str) -> Option<u32> {
+    let card = card_name.strip_prefix("hw:")?;
+    rate_in(&std::path::Path::new("/proc/asound").join(format!("card{card}")))
+}
+
+fn rate_in(card: &std::path::Path) -> Option<u32> {
+    ["pcm0p", "pcm0c"].iter().find_map(|pcm| {
+        let text = std::fs::read_to_string(card.join(pcm).join("sub0/hw_params")).ok()?;
+        parse_hw_params(&text).map(|s| s.rate)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +233,25 @@ update: id:0 key:'clock.force-rate' value:'0' type:''
         // `clock.quantum` must not be confused with `clock.min-quantum`.
         assert_eq!(c.effective_quantum(), 64);
         assert!((c.latency_ms() - 1.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_rate_comes_from_whichever_stream_is_open() {
+        let card = std::env::temp_dir().join(format!("tuxmix-rate-{}", std::process::id()));
+        let write = |pcm: &str, text: &str| {
+            let dir = card.join(pcm).join("sub0");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("hw_params"), text).unwrap();
+        };
+        let open = |rate: u32| format!("rate: {rate} ({rate}/1)\nperiod_size: 256\nbuffer_size: 512\n");
+        write("pcm0p", "closed\n");
+        write("pcm0c", "closed\n");
+        assert_eq!(rate_in(&card), None);
+        write("pcm0c", &open(96_000));
+        assert_eq!(rate_in(&card), Some(96_000));
+        write("pcm0p", &open(44_100));
+        assert_eq!(rate_in(&card), Some(44_100));
+        std::fs::remove_dir_all(&card).unwrap();
     }
 
     #[test]

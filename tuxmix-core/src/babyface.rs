@@ -791,11 +791,6 @@ pub struct BabyfacePro {
     playbacks: Vec<PlaybackChannel>,
     outputs: Vec<OutputChannel>,
     settings: DeviceSettings,
-    /// AN1/2 input-strip stereo link state (`"AN1/2 Link"`).
-    /// Not exposed via [`DeviceSettings`] — matches the USB backend,
-    /// which also keeps this outside `DeviceSettings` (no getter exists
-    /// in [`RmeDevice`] for it, only `set_input_link`).
-    linked: bool,
     /// The driver's `Main Out` (kernel driver 0.2.7): the output pair its
     /// Dim, CUE and Mono act on. `None` with an older driver.
     main_out: Option<usize>,
@@ -981,6 +976,14 @@ impl BabyfacePro {
     /// Diagnostic only; the meter recovers on its own.
     pub fn meter_reconnects(&self) -> usize {
         self.capture_meter.as_ref().map_or(0, |cm| cm.reconnects())
+    }
+
+    /// Reads the rate the card runs at, which is the sound server's to set.
+    /// While no stream is open there is none to read: the last one stays.
+    fn refresh_sample_rate(&mut self) {
+        if let Some(rate) = crate::pw_clock::card_rate(self.mixer.card_name()) {
+            self.settings.sample_rate = rate;
+        }
     }
 
     /// Re-read the four preamp gains. Kept separate from
@@ -1952,7 +1955,7 @@ impl BabyfacePro {
         }
         if let Some(selem) = self.mixer.find_selem("AN1/2 Link", 0) {
             if let Ok(v) = selem.get_playback_switch(mono) {
-                self.linked = v != 0;
+                self.settings.input_link = v != 0;
             }
         }
         if let Some(selem) = self.mixer.find_selem("EQ for Record", 0) {
@@ -2283,7 +2286,6 @@ impl RmeDevice for BabyfacePro {
             hw_last: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
             #[cfg(feature = "usb")]
             hw_last_rms: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
-            linked: true,
             dim_press_count: None,
             panel: None,
             resync_at: None,
@@ -2292,6 +2294,7 @@ impl RmeDevice for BabyfacePro {
             gain_poll_at: None,
         };
         device.attach_mixer_elements(false);
+        device.refresh_sample_rate();
         Ok(device)
     }
 
@@ -2936,7 +2939,6 @@ impl RmeDevice for BabyfacePro {
         if let Some(selem) = self.mixer.find_selem("AN1/2 Link", 0) {
             selem.put_switch(SelemChannelId::mono(), linked as i32)?;
         }
-        self.linked = linked;
         self.settings.input_link = linked;
         Ok(())
     }
@@ -3505,6 +3507,7 @@ impl RmeDevice for BabyfacePro {
         let poll_due = self.resync_poll_at.is_some_and(|t| now >= t);
         if poll_due {
             self.resync_poll_at = Some(now + RESYNC_POLL);
+            self.refresh_sample_rate();
         }
         if self.mixer.handle_events()? > 0 {
             self.attach_mixer_elements(true);

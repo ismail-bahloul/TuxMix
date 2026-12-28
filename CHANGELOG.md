@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The "Link" of AN1/2 shows what the card has at startup. It always read as on
+  with the kernel driver, in the GUI and the TUI (#231).
+- The sample rate is the card's own with the kernel driver. It stayed at
+  48 kHz in the TUI's header, in the curve of the GUI's EQ, in the debug info
+  and in TotalMix Remote (#231).
+- TUI: the output meters are the unit's own, as in the GUI, so mute and solo
+  show on them. Where TuxMix computes them, a muted source or one that a solo
+  silences no longer counts, in the GUI either (#231).
+- TUI: `,` and `.` pan a linked input pair as one, and `v` sets both inputs of
+  a linked AN3/4. They changed the left one alone (#231).
+- TUI: `r` is listed only where TuxMix sets the sample rate. The matrix reads
+  0.0 at unity, not -0.0, and names the ADAT outputs in full (#231).
+- The help of TotalMix Remote says that the firewall must let its port through
+  in TCP as well as UDP (#231).
+
 ## 0.5.1 (2026-12-28)
 
 ### Added
