@@ -159,6 +159,9 @@ fn default_eq_for_record() -> bool {
     true
 }
 
+/// A source's linear `[left, right]` level into each output pair.
+pub type SideLevels = Vec<[f32; 2]>;
+
 /// A generic RME audio interface.
 ///
 /// Each implementation maps to a specific hardware model and knows
@@ -769,6 +772,31 @@ pub trait RmeDevice {
     fn input_pan_is_balance(&self, idx: usize) -> bool {
         let _ = idx;
         false
+    }
+
+    /// What each input and each playback sends into the left and right side
+    /// of every output pair (`side_levels`), nothing for a source that is
+    /// muted or that another one's solo silences.
+    fn audible_sends(&self) -> (Vec<SideLevels>, Vec<SideLevels>) {
+        let any_solo =
+            self.inputs().iter().any(|c| c.solo) || self.playbacks().iter().any(|c| c.solo);
+        let heard = |mute: bool, solo: bool| !mute && (solo || !any_solo);
+        let sends = |mut levels: SideLevels, heard: bool| {
+            if !heard {
+                levels.fill([0.0; 2]);
+            }
+            levels
+        };
+        (
+            self.inputs()
+                .iter()
+                .map(|c| sends(c.side_levels(), heard(c.mute, c.solo)))
+                .collect(),
+            self.playbacks()
+                .iter()
+                .map(|c| sends(c.side_levels(), heard(c.mute, c.solo)))
+                .collect(),
+        )
     }
 
     /// Sets whether input pair `pair` is linked. Linking puts the pair's

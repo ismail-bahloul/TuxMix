@@ -1156,18 +1156,11 @@ impl DeviceHandle {
     /// USB and ALSA the sum was computed from the near-empty second drain.
     /// See `power_sum_output_meters`'s own doc comment for the math.
     pub fn output_meters_from(&self, input_meters: &[f32], playback_meters: &[f32]) -> Vec<f32> {
+        let (inputs, playbacks) = self.audible_sends();
         power_sum_output_meters(
-            &self
-                .inputs()
-                .iter()
-                .map(|c| c.side_levels())
-                .collect::<Vec<_>>(),
+            &inputs,
             input_meters,
-            &self
-                .playbacks()
-                .iter()
-                .map(|c| c.side_levels())
-                .collect::<Vec<_>>(),
+            &playbacks,
             playback_meters,
             self.outputs().len(),
         )
