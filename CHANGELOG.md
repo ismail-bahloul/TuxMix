@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (2026-12-28)
 
 ### Fixed
 - The "Link" of AN1/2 shows what the card has at startup. It always read as on
