@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 (2026-12-29)
 
 ### Fixed
 - With the GUI and the TUI open together, a mute or a solo made in one no longer
