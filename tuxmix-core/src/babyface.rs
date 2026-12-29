@@ -712,6 +712,81 @@ fn resync_differs(model: f32, card: f32) -> bool {
     (model - card).abs() > RESYNC_EPSILON
 }
 
+/// How long a level that dropped to zero on the card is kept in the model
+/// before it is believed. Mute and solo are zeros on the card and exist only in
+/// the program that set them, so the zeros may be the mute of the other UI,
+/// whose auto file says so by then (see [`crate::scene::AutoSave`]).
+/// Just under [`RESYNC_POLL`]: the next poll takes a real zero.
+const SILENCE_HOLD: std::time::Duration = std::time::Duration::from_millis(1900);
+
+/// The levels held up by [`SILENCE_HOLD`], by strip and output pair (0 for an
+/// output's own master), with when their zero was first read.
+#[derive(Default)]
+struct Silences(std::collections::HashMap<(ChannelId, usize), std::time::Instant>);
+
+impl Silences {
+    /// Whether the card's level is a zero that is too recent to be believed.
+    fn hold(
+        &mut self,
+        key: (ChannelId, usize),
+        model: f32,
+        card: f32,
+        now: std::time::Instant,
+    ) -> bool {
+        if card > 0.0 || model <= 0.0 {
+            self.0.remove(&key);
+            return false;
+        }
+        let since = *self.0.entry(key).or_insert(now);
+        now.saturating_duration_since(since) < SILENCE_HOLD
+    }
+
+    fn forget(&mut self, key: (ChannelId, usize)) {
+        self.0.remove(&key);
+    }
+
+    fn forget_strip(&mut self, strip: ChannelId) {
+        self.0.retain(|(s, _), _| *s != strip);
+    }
+}
+
+/// Which inputs and playbacks are zeros on the card in `scene`: the muted ones
+/// and, with a solo, every other strip.
+fn scene_silences(scene: &Scene) -> (Vec<bool>, Vec<bool>) {
+    let solo = scene.inputs.iter().any(|c| c.solo) || scene.playbacks.iter().any(|c| c.solo);
+    (
+        scene.inputs.iter().map(|c| c.mute || (solo && !c.solo)).collect(),
+        scene.playbacks.iter().map(|c| c.mute || (solo && !c.solo)).collect(),
+    )
+}
+
+/// The strips that `scene` saved as muted or outside the solo and that are
+/// silent here, `(inputs, playbacks)`: the card has only zeros for them, their
+/// levels are in the scene. With a solo it is all of them or none, since a
+/// part would be the state of something else.
+fn silenced_strips(
+    scene: &Scene,
+    inputs: &[InputChannel],
+    playbacks: &[PlaybackChannel],
+) -> (Vec<usize>, Vec<usize>) {
+    let solo = scene.inputs.iter().any(|c| c.solo) || scene.playbacks.iter().any(|c| c.solo);
+    let (inputs_off, playbacks_off) = scene_silences(scene);
+    let silent = |here: &[f32], saved: &[f32]| {
+        here.len() == saved.len() && here.iter().all(|v| *v == 0.0)
+    };
+    let i: Vec<usize> = (0..inputs.len().min(inputs_off.len()))
+        .filter(|&i| inputs_off[i] && silent(&inputs[i].volumes, &scene.inputs[i].volumes))
+        .collect();
+    let p: Vec<usize> = (0..playbacks.len().min(playbacks_off.len()))
+        .filter(|&c| playbacks_off[c] && silent(&playbacks[c].volumes, &scene.playbacks[c].volumes))
+        .collect();
+    let all = inputs_off.iter().chain(&playbacks_off).filter(|off| **off).count();
+    if solo && i.len() + p.len() != all {
+        return (Vec::new(), Vec::new());
+    }
+    (i, p)
+}
+
 /// The driver's "Front Panel In"/"Front Panel Out" enum item (0 = not
 /// known yet, 1..=3 = the three positions) as the 0-based selection the
 /// USB backend reports: IN 0 = Ch 1/2, 1 = Ch 3/4, 2 = Opt; OUT 0 = Ch
@@ -831,6 +906,7 @@ pub struct BabyfacePro {
     fx_levels: FxLevels,
     /// Next periodic full re-read, see [`RESYNC_POLL`].
     resync_poll_at: Option<std::time::Instant>,
+    silences: Silences,
     /// Next due re-read of the preamp gains, see [`GAIN_POLL`].
     gain_poll_at: Option<std::time::Instant>,
 }
@@ -1456,6 +1532,35 @@ impl BabyfacePro {
         }
     }
 
+    /// Takes the mutes and the solo back from the auto-saved scene, with the
+    /// levels behind them, where the card is as TuxMix left it (see
+    /// [`silenced_strips`]): it holds zeros there, which read as faders pulled
+    /// down. Writes nothing.
+    fn adopt_silenced(&mut self, scene: &Scene) {
+        let (inputs, playbacks) = silenced_strips(scene, &self.inputs, &self.playbacks);
+        if inputs.is_empty() && playbacks.is_empty() {
+            return;
+        }
+        for i in inputs {
+            let (ch, s) = (&mut self.inputs[i], &scene.inputs[i]);
+            ch.volumes.clone_from(&s.volumes);
+            ch.pans.clone_from(&s.pans);
+            ch.mute = s.mute;
+        }
+        for c in playbacks {
+            let (ch, s) = (&mut self.playbacks[c], &scene.playbacks[c]);
+            ch.volumes.clone_from(&s.volumes);
+            ch.pans.clone_from(&s.pans);
+            ch.mute = s.mute;
+        }
+        for (ch, s) in self.inputs.iter_mut().zip(&scene.inputs) {
+            ch.solo = s.solo;
+        }
+        for (ch, s) in self.playbacks.iter_mut().zip(&scene.playbacks) {
+            ch.solo = s.solo;
+        }
+    }
+
     /// Whether the model's crosspoint value is what the card holds - the
     /// re-read test.  The driver's crosspoints are converted through dB, so
     /// compare raw values: a write rounds to the control's grid, and a
@@ -1589,6 +1694,7 @@ impl BabyfacePro {
     /// muted, which is model-level there too.
     fn attach_mixer_elements(&mut self, resync: bool) {
         let mono = SelemChannelId::mono();
+        let now = std::time::Instant::now();
 
         for (name, selem) in self.mixer.iter_selems() {
             if name == "Sample Clock Source" {
@@ -1759,6 +1865,7 @@ impl BabyfacePro {
                 continue;
             };
             if resync && (self.inputs[i].mute || any_solo) {
+                self.silences.forget_strip(ChannelId::Input(i));
                 continue;
             }
             // A linked stereo pair reads as one strip: its level and its
@@ -1795,7 +1902,13 @@ impl BabyfacePro {
                             side,
                         )
                     };
+                    let key = (ChannelId::Input(i), out);
                     if resync && matches {
+                        self.silences.forget(key);
+                        continue;
+                    }
+                    let model = self.inputs[i].volumes[out];
+                    if resync && self.silences.hold(key, model, volume, now) {
                         continue;
                     }
                     self.inputs[i].volumes[out] = volume;
@@ -1814,6 +1927,7 @@ impl BabyfacePro {
                 continue;
             };
             if resync && (self.playbacks[i].mute || any_solo) {
+                self.silences.forget_strip(ChannelId::Playback(i));
                 continue;
             }
             let balanced = self.playback_linked(i / 2);
@@ -1848,7 +1962,13 @@ impl BabyfacePro {
                         side,
                     )
                 };
+                let key = (ChannelId::Playback(i), out);
                 if resync && matches {
+                    self.silences.forget(key);
+                    continue;
+                }
+                let model = self.playbacks[i].volumes[out];
+                if resync && self.silences.hold(key, model, volume, now) {
                     continue;
                 }
                 self.playbacks[i].volumes[out] = volume;
@@ -1920,7 +2040,15 @@ impl BabyfacePro {
                 if let Some(out) = self.outputs.get_mut(pair_idx * 2 + side) {
                     // Class-compliant mute is the master driven to 0.
                     let model_level_mute = muted.is_none() && out.mute;
-                    if !(resync && (model_level_mute || !resync_differs(out.volume, volume))) {
+                    let key = (ChannelId::Output(pair_idx * 2 + side), 0);
+                    // Only there can a zero be someone's mute.
+                    let held = resync
+                        && muted.is_none()
+                        && !out.mute
+                        && self.silences.hold(key, out.volume, volume, now);
+                    if !(resync
+                        && (model_level_mute || held || !resync_differs(out.volume, volume)))
+                    {
                         out.volume = volume;
                     }
                     if let Some(m) = muted {
@@ -2291,6 +2419,7 @@ impl RmeDevice for BabyfacePro {
             resync_at: None,
             fx_levels: FxLevels::default(),
             resync_poll_at: Some(std::time::Instant::now() + FIRST_RESYNC),
+            silences: Silences::default(),
             gain_poll_at: None,
         };
         device.attach_mixer_elements(false);
@@ -3375,12 +3504,15 @@ impl RmeDevice for BabyfacePro {
                 let _ = self.set_stereo_split(left, split);
             }
         }
-        for (i, saved) in scene.inputs.iter().enumerate() {
+        // A strip that is muted or outside the solo gets its zeros below:
+        // its levels must not reach the card on the way, they would be heard.
+        let (inputs_off, playbacks_off) = scene_silences(&scene);
+        for (i, saved) in scene.inputs.iter().enumerate().filter(|(i, _)| !inputs_off[*i]) {
             for (out, &v) in saved.volumes.iter().enumerate() {
                 self.set_volume(ChannelId::Input(i), out, v)?;
             }
         }
-        for (i, saved) in scene.playbacks.iter().enumerate() {
+        for (i, saved) in scene.playbacks.iter().enumerate().filter(|(i, _)| !playbacks_off[*i]) {
             for (out, &v) in saved.volumes.iter().enumerate() {
                 self.set_volume(ChannelId::Playback(i), out, v)?;
             }
@@ -3404,16 +3536,17 @@ impl RmeDevice for BabyfacePro {
         // previously this only ever updated the in-memory model above
         // (`self.inputs`/etc.), so loading a scene looked right in the
         // GUI but never touched real hardware for anything except
-        // volume. `set_mute`/`set_solo` read `self.inputs`/`self.
-        // playbacks`/`self.outputs` to decide what to restore, so this
-        // runs after the state's been adopted, not before.
-        for i in 0..self.inputs.len() {
-            self.set_mute(ChannelId::Input(i), scene.inputs[i].mute)?;
-            self.set_solo(ChannelId::Input(i), scene.inputs[i].solo)?;
+        // volume. `set_mute` reads `self.inputs`/`self.playbacks`/
+        // `self.outputs` to decide what to restore, so this runs after the
+        // state's been adopted, not before. A solo is the other strips'
+        // zeros: `set_solo(false)` on each of them would bring them all back.
+        for (i, &off) in inputs_off.iter().enumerate() {
+            self.set_mute(ChannelId::Input(i), off)?;
+            self.inputs[i].mute = scene.inputs[i].mute;
         }
-        for i in 0..self.playbacks.len() {
-            self.set_mute(ChannelId::Playback(i), scene.playbacks[i].mute)?;
-            self.set_solo(ChannelId::Playback(i), scene.playbacks[i].solo)?;
+        for (i, &off) in playbacks_off.iter().enumerate() {
+            self.set_mute(ChannelId::Playback(i), off)?;
+            self.playbacks[i].mute = scene.playbacks[i].mute;
         }
         for pair in 0..self.profile.output_pair_count() {
             if let Some(out) = scene.outputs.get(pair * 2) {
@@ -3481,9 +3614,9 @@ impl RmeDevice for BabyfacePro {
     fn restore_auto_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         scene.check_compatible(self.canonical_model())?;
         // The hardware already told us every level when it opened, so only
-        // what lives in the app, the names and the stereo links, is
-        // restored from the saved snapshot. Re-applying the levels would
-        // move the unit back to a stale state.
+        // what lives in the app, the names, the stereo links and the mutes
+        // and solo, is restored from the saved snapshot. Re-applying the
+        // levels would move the unit back to a stale state.
         for (mine, saved) in self.inputs.iter_mut().zip(&scene.inputs) {
             mine.name = saved.name.clone();
         }
@@ -3496,6 +3629,7 @@ impl RmeDevice for BabyfacePro {
         // The links too: the card holds no such state for an input or an
         // output pair (a playback pair's is the driver's Stereo Split).
         crate::device::restore_links(self, &scene.settings);
+        self.adopt_silenced(scene);
         Ok(())
     }
 
@@ -3863,6 +3997,59 @@ mod tests {
         assert_eq!(panel_enum_to_sel(2), Some(1)); // Ch 3/4 / Phones
         assert_eq!(panel_enum_to_sel(3), Some(2)); // Opt
         assert_eq!(panel_enum_to_sel(4), None);
+    }
+
+    /// Issue #231: the mute of the other UI is zeros on the card.
+    #[test]
+    fn a_level_that_drops_to_zero_is_believed_at_the_next_poll() {
+        let (key, t) = ((ChannelId::Playback(0), 0), std::time::Instant::now());
+        let mut silences = Silences::default();
+        assert!(silences.hold(key, 0.5, 0.0, t));
+        assert!(silences.hold(key, 0.5, 0.0, t + RESYNC_SETTLE), "same burst");
+        assert!(!silences.hold(key, 0.5, 0.0, t + RESYNC_POLL));
+        // A level that came back meanwhile starts over.
+        assert!(!silences.hold(key, 0.5, 0.4, t + RESYNC_POLL));
+        assert!(silences.hold(key, 0.5, 0.0, t + RESYNC_POLL * 2));
+        // So does a strip that was muted here since.
+        silences.forget_strip(ChannelId::Playback(0));
+        assert!(silences.hold(key, 0.5, 0.0, t + RESYNC_POLL * 4));
+        // Nothing to lose, nothing to hold.
+        assert!(!silences.hold(key, 0.0, 0.0, t));
+    }
+
+    #[test]
+    fn a_muted_strip_is_known_again_after_a_restart() {
+        let (mut inputs, mut playbacks) = (PROFILE.build_inputs(), PROFILE.build_playbacks());
+        for v in inputs.iter_mut().map(|c| &mut c.volumes) {
+            v.fill(0.5);
+        }
+        for v in playbacks.iter_mut().map(|c| &mut c.volumes) {
+            v.fill(0.5);
+        }
+        let mut scene = Scene::new("auto");
+        (scene.inputs, scene.playbacks) = (inputs.clone(), playbacks.clone());
+        scene.playbacks[0].mute = true;
+        scene.inputs[2].mute = true;
+        // Only the playback is silent on the card: the input was opened by
+        // something else, and what the card says wins.
+        playbacks[0].volumes.fill(0.0);
+        assert_eq!(silenced_strips(&scene, &inputs, &playbacks), (vec![], vec![0]));
+
+        // A solo comes back only when every other strip is silent.
+        scene.playbacks[0].mute = false;
+        scene.inputs[2].mute = false;
+        scene.inputs[0].solo = true;
+        assert_eq!(silenced_strips(&scene, &inputs, &playbacks), (vec![], vec![]));
+        for v in inputs.iter_mut().skip(1).map(|c| &mut c.volumes) {
+            v.fill(0.0);
+        }
+        for v in playbacks.iter_mut().map(|c| &mut c.volumes) {
+            v.fill(0.0);
+        }
+        let (i, p) = silenced_strips(&scene, &inputs, &playbacks);
+        let off = scene_silences(&scene).0;
+        assert!(!off[0] && off[1..].iter().all(|off| *off), "all but the soloed strip");
+        assert_eq!((i.len(), p.len()), (inputs.len() - 1, playbacks.len()));
     }
 
     #[test]

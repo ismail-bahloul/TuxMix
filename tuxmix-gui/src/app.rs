@@ -37,6 +37,7 @@ use crate::widgets::knob::{knob, Knob};
 use crate::widgets::strip::{self, hint};
 use tuxmix_core::pw_clock::{self, CardStream, PwClock};
 use tuxmix_core::pw_meter;
+use tuxmix_core::scene::AutoSave;
 
 /// The bus name of output pair `pair` on the open device ("AN1/2"), from
 /// its profile; `""` past the last pair.
@@ -2049,12 +2050,10 @@ pub struct TuxMix {
     /// When the connection was last probed. The throttle for the Tick
     /// probe; `None` = never, so the first tick probes.
     last_conn_check: Option<Instant>,
-    /// Debounce timer for the auto-saved mixer state (see
+    /// The auto-saved mixer state, shared with the TUI (see
     /// `Message::Tick` — the device has no readback, so this is how the
     /// UI restores the gains/volumes/48V on the next open).
-    pub last_auto_save: Instant,
-    /// Last JSON written to the "auto" scene, to skip redundant writes.
-    pub last_saved_json: Option<String>,
+    pub auto_save: AutoSave,
 
     // ── Right sidebar ────────────────────────────────────────────────
     /// Coarse, `Scene`-snapshot-based undo — see `Message::Undo`'s own
@@ -2544,8 +2543,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         last_conn_check: None,
         // State persistence (the device has no gain/volume readback —
         // TotalMix re-applies its saved state; this is our equivalent).
-        last_auto_save: Instant::now(),
-        last_saved_json: loaded_json,
+        auto_save: AutoSave::new(loaded_json),
         undo_stack: Vec::new(),
         redo_stack: Vec::new(),
         groups: Default::default(),
@@ -2645,12 +2643,12 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     if let Some(n) = opening_notice(&state.device, &[]) {
         state.notice = Some(n);
     }
-    state.last_saved_json = None;
+    state.auto_save = AutoSave::new(None);
     if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
         if let Err(e) = state.device.restore_auto_scene(&scene) {
             fail(state, "apply_scene", &e);
         }
-        state.last_saved_json = Some(json);
+        state.auto_save = AutoSave::new(Some(json));
     }
     drop_missing_channels(state);
     state.input_meters = vec![MeterAnim::new(); state.device.inputs().len()];
@@ -2701,7 +2699,7 @@ fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
         if let Err(e) = state.device.restore_auto_scene(&scene) {
             fail(state, "apply_scene", &e);
         }
-        state.last_saved_json = Some(json);
+        state.auto_save = AutoSave::new(Some(json));
     }
 }
 
@@ -4376,6 +4374,18 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             if state.no_device == Some(NoDevice::Waiting) {
                 return Task::none();
             }
+            // The mock has no hardware and its state would pollute the
+            // SHARED auto.json with a "(mock)" model (making the real
+            // device reject it on load) — never persist it. Nor a unit that
+            // is only shown: there is nothing to restore on it, and the
+            // file holds the mix of one that is driven.
+            let shared = !state.device.is_mock() && !state.device.read_only();
+            // What the TUI changed, before its mutes are read as zeros.
+            if shared {
+                if let Err(e) = state.auto_save.adopt(&mut *state.device) {
+                    fail(state, "apply_scene", &e);
+                }
+            }
             let before = panel_fingerprint(state);
             let _ = state.device.poll_events();
             let told = state.device.replug_notice();
@@ -4415,34 +4425,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             // Persist the mixer state (debounced 3 s) — no hardware
             // readback for gains/volumes, so this is the restore source
             // for the next open (loaded in `new()`). Shared with the TUI.
-            if state.last_auto_save.elapsed() >= Duration::from_secs(3) {
-                state.last_auto_save = Instant::now();
-                // The mock has no hardware and its state would pollute
-                // the SHARED auto.json with a "(mock)" model (making the
-                // real device reject it on load) — never persist it. Nor a
-                // unit that is only shown: there is nothing to restore on
-                // it, and the file holds the mix of one that is driven.
-                if state.device.is_mock() || state.device.read_only() {
-                    state.last_saved_json = None;
-                    return Task::none();
-                }
-                // GUI/TUI sync: if the OTHER UI wrote auto.json since our
-                // last save, re-apply its state first so we don't clobber
-                // it with our own (possibly stale) copy — then save ours.
-                if let Some(their) = tuxmix_core::scene::auto_scene_written_by_other(
-                    state.last_saved_json.as_deref(),
-                ) {
-                    if let Err(e) = state.device.apply_scene(&their) {
-                        fail(state, "apply_scene", &e);
-                    }
-                }
-                let scene = state.device.capture_scene();
-                if let Ok(json) = scene.to_json() {
-                    if state.last_saved_json.as_deref() != Some(json.as_str()) {
-                        if tuxmix_core::scene::save_auto_scene(&scene).is_ok() {
-                            state.last_saved_json = Some(json);
-                        }
-                    }
+            if shared {
+                if let Err(e) = state.auto_save.save(&mut *state.device) {
+                    fail(state, "apply_scene", &e);
                 }
             }
         }
@@ -4614,18 +4599,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.prefs_dirty = true;
             flush_prefs(state);
             if !state.device.is_mock() && !state.device.read_only() {
-                if let Some(their) = tuxmix_core::scene::auto_scene_written_by_other(
-                    state.last_saved_json.as_deref(),
-                ) {
-                    if let Err(e) = state.device.apply_scene(&their) {
-                        fail(state, "apply_scene", &e);
-                    }
-                }
-                let scene = state.device.capture_scene();
-                if let Ok(json) = scene.to_json() {
-                    if tuxmix_core::scene::save_auto_scene(&scene).is_ok() {
-                        state.last_saved_json = Some(json);
-                    }
+                if let Err(e) = state.auto_save.flush(&mut *state.device) {
+                    fail(state, "apply_scene", &e);
                 }
             }
         }

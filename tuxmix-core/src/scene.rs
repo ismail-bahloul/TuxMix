@@ -3,9 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::channel::{ChannelId, InputChannel, OutputChannel, PlaybackChannel};
-use crate::device::DeviceSettings;
+use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 
 /// Directory for saved scenes/presets (~/.local/share/tuxmix/scenes).
@@ -50,28 +51,109 @@ pub fn read_auto_scene_raw() -> Option<String> {
     std::fs::read_to_string(auto_scene_path()).ok()
 }
 
-/// Detect whether the OTHER UI (GUI ↔ TUI) has written the shared auto
-/// file since our last write.
+/// One UI's side of the shared auto file: takes over what the other UI (GUI
+/// or TUI) wrote, and saves its own state.
 ///
-/// Both UIs auto-save their in-memory state every few seconds and on
-/// exit, and neither has a hardware readback to re-derive the other's
-/// changes — so without a check the last UI to save would clobber the
-/// other's state with its own (possibly stale) copy. Before saving,
-/// call this: if it returns `Some`, re-apply that scene (the other UI's
-/// changes) to the device first, THEN save your own capture.
+/// Mute and solo of a strip exist only in the UI that set them: on the card
+/// they are levels at zero, which the other UI cannot tell from a fader pulled
+/// down. So they are saved at once, and the file is looked at more often than
+/// the card's levels are believed to be zero (`SILENCE_HOLD` in `babyface.rs`).
+/// With both on the 3 s auto-save, the other UI could save the zeros first and
+/// the level was lost (#231).
 ///
-/// `our_last_json` = the JSON string of our most recent write, or the one
-/// [`load_auto_scene`] returned at startup (pass the UI's
-/// `last_saved_json`). If the file on disk differs, another UI has written
-/// since — return the parsed scene.
-pub fn auto_scene_written_by_other(our_last_json: Option<&str>) -> Option<Scene> {
-    let raw = read_auto_scene_raw()?;
-    if our_last_json.is_some_and(|ours| ours == raw) {
-        return None; // the file still holds what we last wrote or loaded
+/// Not for the mock (the file would hold its "(mock)" model, which the real
+/// device rejects) nor for a unit that is only shown: the UI checks.
+pub struct AutoSave {
+    /// The file as we last wrote or read it.
+    last_json: Option<String>,
+    looked: Option<Instant>,
+    saved: Instant,
+    silences: Option<Vec<(bool, bool)>>,
+}
+
+/// How often the auto file is looked at for the other UI's changes.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How often our own state is saved, mute and solo apart.
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+
+/// Mute and solo of every input and playback, mute of every output.
+fn silences(device: &dyn RmeDevice) -> Vec<(bool, bool)> {
+    let inputs = device.inputs().iter().map(|c| (c.mute, c.solo));
+    let playbacks = device.playbacks().iter().map(|c| (c.mute, c.solo));
+    let outputs = device.outputs().iter().map(|c| (c.mute, false));
+    inputs.chain(playbacks).chain(outputs).collect()
+}
+
+impl AutoSave {
+    /// `loaded` is the JSON [`load_auto_scene`] returned, `None` when there
+    /// was no file.
+    pub fn new(loaded: Option<String>) -> Self {
+        Self {
+            last_json: loaded,
+            looked: None,
+            saved: Instant::now(),
+            silences: None,
+        }
     }
-    // Another UI wrote after us (or created the file we did not find at
-    // startup) — reload their state.
-    Scene::from_json(&raw).ok()
+
+    /// Applies what the other UI wrote since our last look, if anything. To
+    /// be called before each `poll_events`, so that its mute is known before
+    /// the zeros it left on the card are read.
+    pub fn adopt(&mut self, device: &mut dyn RmeDevice) -> Result<(), Error> {
+        if self.looked.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
+            return Ok(());
+        }
+        self.adopt_now(device).map(|_| ())
+    }
+
+    /// Whether the other UI had written.
+    fn adopt_now(&mut self, device: &mut dyn RmeDevice) -> Result<bool, Error> {
+        self.looked = Some(Instant::now());
+        let Some(raw) = read_auto_scene_raw() else {
+            return Ok(false);
+        };
+        if self.last_json.as_deref() == Some(raw.as_str()) {
+            return Ok(false);
+        }
+        let Ok(scene) = Scene::from_json(&raw) else {
+            return Ok(false);
+        };
+        self.last_json = Some(raw);
+        let applied = device.apply_scene(&scene);
+        self.silences = Some(silences(device));
+        applied.map(|()| true)
+    }
+
+    /// Saves our state if it is time to, every 3 s and as soon as a mute or
+    /// a solo changed. What the other UI wrote meanwhile comes first: our
+    /// state is then saved the next time, if it still differs.
+    pub fn save(&mut self, device: &mut dyn RmeDevice) -> Result<(), Error> {
+        let now = silences(device);
+        let changed = self.silences.replace(now.clone()).is_some_and(|before| before != now);
+        if !changed && self.saved.elapsed() < SAVE_EVERY {
+            return Ok(());
+        }
+        self.saved = Instant::now();
+        if !self.adopt_now(device)? {
+            self.write(device);
+        }
+        Ok(())
+    }
+
+    /// Saves our state now, over the other UI's changes: for closing.
+    pub fn flush(&mut self, device: &mut dyn RmeDevice) -> Result<(), Error> {
+        let adopted = self.adopt_now(device);
+        self.write(device);
+        adopted.map(|_| ())
+    }
+
+    fn write(&mut self, device: &dyn RmeDevice) {
+        let scene = device.capture_scene();
+        let Ok(json) = scene.to_json() else { return };
+        if self.last_json.as_deref() != Some(json.as_str()) && save_auto_scene(&scene).is_ok() {
+            self.last_json = Some(json);
+        }
+    }
 }
 
 /// A snapshot of the full device state, serializable for
@@ -202,13 +284,15 @@ mod tests {
     /// Point the shared auto file at a temp path so tests never touch
     /// the real `~/.local/share/tuxmix`. `scenes_dir()` is fixed, so
     /// instead we override the HOME env var for the duration.
-    struct TempHome;
+    struct TempHome(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     impl TempHome {
         fn new() -> Self {
+            let guard = HOME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let dir = std::env::temp_dir().join(format!("tuxmix-test-{}", std::process::id()));
             std::env::set_var("HOME", &dir);
             let _ = std::fs::remove_dir_all(&dir);
-            Self
+            Self(guard)
         }
     }
     impl Drop for TempHome {
@@ -218,41 +302,76 @@ mod tests {
         }
     }
 
+    fn device() -> crate::MockBabyfacePro {
+        crate::MockBabyfacePro::open().unwrap()
+    }
+
+    /// A look or a save that does not wait for its turn.
+    fn due(ui: &mut AutoSave) {
+        ui.looked = None;
+        ui.saved = Instant::now() - SAVE_EVERY;
+    }
+
     #[test]
-    fn auto_scene_other_write_detection() {
+    fn the_other_ui_s_file_is_taken_over_once_and_ours_never() {
         let _home = TempHome::new();
-        let ours = Scene::new("ours");
-        let ours_json = ours.to_json().unwrap();
-        let theirs = Scene::new("theirs");
+        let (mut gui, mut tui) = (device(), device());
+        let (mut gui_file, mut tui_file) = (AutoSave::new(None), AutoSave::new(None));
 
-        // No file yet: nothing written by "the other" (nothing to
-        // clobber).
-        assert!(auto_scene_written_by_other(None).is_none());
+        // No file yet: nothing to take over, and the first save makes it.
+        gui_file.adopt(&mut gui).unwrap();
+        gui.set_volume(ChannelId::Playback(0), 0, 0.25).unwrap();
+        due(&mut gui_file);
+        gui_file.save(&mut gui).unwrap();
+        let saved = read_auto_scene_raw().unwrap();
 
-        // We write, then the other UI overwrites with a different scene:
-        // our last_json no longer matches the disk → detected.
-        save_auto_scene(&ours).unwrap();
-        save_auto_scene(&theirs).unwrap();
-        let detected = auto_scene_written_by_other(Some(&ours_json));
-        assert!(detected.is_some());
-        assert_eq!(detected.unwrap().name, "theirs");
+        // Our own file changes nothing here.
+        gui.set_volume(ChannelId::Playback(0), 0, 0.5).unwrap();
+        due(&mut gui_file);
+        gui_file.adopt(&mut gui).unwrap();
+        assert_eq!(gui.playbacks()[0].volumes[0], 0.5);
 
-        // Disk still holds OUR write → not "other".
-        save_auto_scene(&ours).unwrap();
-        assert!(auto_scene_written_by_other(Some(&ours_json)).is_none());
+        // The other's does, and its state is not written over ours first.
+        tui.set_volume(ChannelId::Playback(0), 0, 0.75).unwrap();
+        due(&mut tui_file);
+        tui_file.save(&mut tui).unwrap();
+        assert_eq!(tui.playbacks()[0].volumes[0], 0.25);
+        assert_eq!(read_auto_scene_raw().unwrap(), saved);
 
-        // There was no file when we started, and now there is one → other.
-        save_auto_scene(&theirs).unwrap();
-        assert!(auto_scene_written_by_other(None).is_some());
+        // A file loaded at startup is not the other's write: taking it for
+        // one pushed the saved mix over the card's after every start.
+        let (_, json) = load_auto_scene().unwrap();
+        let mut restarted = AutoSave::new(Some(json));
+        tui.set_volume(ChannelId::Playback(0), 0, 1.0).unwrap();
+        restarted.adopt(&mut tui).unwrap();
+        assert_eq!(tui.playbacks()[0].volumes[0], 1.0);
+    }
 
-        // The file a restarted UI loads is not the other's write: taking it
-        // for one pushed the saved mix over the card's a few seconds after
-        // every start. A write that comes after the load still is.
-        let (loaded, loaded_json) = load_auto_scene().unwrap();
-        assert_eq!(loaded.name, "theirs");
-        assert!(auto_scene_written_by_other(Some(&loaded_json)).is_none());
-        save_auto_scene(&ours).unwrap();
-        assert!(auto_scene_written_by_other(Some(&loaded_json)).is_some());
+    #[test]
+    fn a_mute_is_saved_at_once_and_keeps_its_level_in_the_other_ui() {
+        let _home = TempHome::new();
+        let (mut gui, mut tui) = (device(), device());
+        let strip = ChannelId::Playback(0);
+        for dev in [&mut gui, &mut tui] {
+            dev.set_volume(strip, 0, 0.5).unwrap();
+        }
+        let (mut gui_file, mut tui_file) = (AutoSave::new(None), AutoSave::new(None));
+        gui_file.save(&mut gui).unwrap();
+        tui_file.save(&mut tui).unwrap();
+        assert!(read_auto_scene_raw().is_none(), "nothing is due yet");
+
+        for muted in [true, false] {
+            tui.set_mute(strip, muted).unwrap();
+            tui_file.save(&mut tui).unwrap();
+            gui_file.looked = None;
+            gui_file.adopt(&mut gui).unwrap();
+            assert_eq!(gui.playbacks()[0].mute, muted);
+            assert_eq!(gui.playbacks()[0].volumes[0], 0.5);
+            // Taking it over is no change of ours to save.
+            let file = read_auto_scene_raw();
+            gui_file.save(&mut gui).unwrap();
+            assert_eq!(read_auto_scene_raw(), file);
+        }
     }
 
     #[test]

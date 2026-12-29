@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- With the GUI and the TUI open together, a mute or a solo made in one no longer
+  loses the levels of the muted strips. The other could take the silence for
+  faders pulled down and save it (kernel driver, reported by QutritLogic in
+  #231).
+- A strip left muted or a solo left on is shown as such after a restart, with
+  its level, with the kernel driver. It came back as an unmuted strip with its
+  fader down.
+- A snapshot saved with a solo on silences the other strips when it is recalled,
+  with the kernel driver. They stayed audible while the solo showed.
+
 ## 0.5.2 (2026-12-28)
 
 ### Fixed
