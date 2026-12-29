@@ -363,8 +363,8 @@ pub fn raw_to_gain_db(raw: u8) -> f32 {
 
 /// Decode the `0x17` status readback into the preamp state: byte 0
 /// mirrors the state register (base 0x0C — bit0/1 = 48V AN1/2,
-/// bit4/5 = PAD AN1/2), byte 2 = clock state (0x40 Internal / 0x80
-/// optical no-lock). Verified 2026-08-23 (cap_padpan.pcap + live
+/// bit4/5 = PAD AN1/2), byte 3 = clock source (0x40 Internal / 0x80
+/// Optical In, with or without a signal: #231). Verified 2026-08-23 (cap_padpan.pcap + live
 /// readback tracks the front-panel P48 LEDs: 0x0C/0x0D/0x1D).
 pub fn preamp_state_from_readback(st: [u8; 4]) -> (bool, bool, bool, bool) {
     (

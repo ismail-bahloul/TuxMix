@@ -37,7 +37,6 @@ use ratatui::{
     Frame, Terminal,
 };
 use std::io::{self, Stdout};
-use std::time::{Duration, Instant};
 #[cfg(feature = "alsa")]
 use tuxmix_core::cc_device::FirefaceCc;
 #[cfg(feature = "alsa")]
@@ -46,6 +45,7 @@ use tuxmix_core::cc_sysex::AlsaMidi;
 use tuxmix_core::BabyfacePro;
 use tuxmix_core::channel::{ChannelType, EqParam};
 use tuxmix_core::pw_meter::Tap;
+use tuxmix_core::scene::AutoSave;
 use tuxmix_core::{BabyfaceProUsb, ChannelId, FirefaceUcx, MockBabyfacePro, RmeDevice};
 
 enum DeviceHandle {
@@ -800,9 +800,7 @@ fn run(
     let mut eq_view: Option<EqView> = None;
     // Shared-state persistence (same `auto.json` as the GUI): debounced
     // auto-save in the loop + a final save on quit.
-    let mut last_auto_save = Instant::now();
-    // Starts as the file restored above, which is not the GUI's write.
-    let mut last_saved_json = loaded_json;
+    let mut auto_save = AutoSave::new(loaded_json);
     // Mock has its own generated playback levels; a real backend gets
     // them from PipeWire's sink monitor (the same tap as the GUI).
     let playback_tap = if dev.is_mock() {
@@ -811,33 +809,17 @@ fn run(
         Tap::start_playback()
     };
     loop {
+        // The mock has no hardware and its state would pollute the SHARED
+        // auto.json with a "(mock)" model (making the real device reject it
+        // on load) - never persist it. Nor a unit that is only shown: see
+        // the GUI's own auto-save.
+        let shared = !dev.is_mock() && !dev.read_only();
+        if shared {
+            let _ = auto_save.adopt(&mut **dev);
+        }
         let _ = dev.poll_events();
-        if last_auto_save.elapsed() >= Duration::from_secs(3) {
-            last_auto_save = Instant::now();
-            // The mock has no hardware and its state would pollute the
-            // SHARED auto.json with a "(mock)" model (making the real
-            // device reject it on load) — never persist it. Nor a unit
-            // that is only shown: see the GUI's own auto-save.
-            if dev.is_mock() || dev.read_only() {
-                last_saved_json = None;
-                continue;
-            }
-            // GUI/TUI sync: if the OTHER UI wrote auto.json since our
-            // last save, re-apply its state first so we don't clobber it
-            // with our own (possibly stale) copy — then save ours.
-            if let Some(their) =
-                tuxmix_core::scene::auto_scene_written_by_other(last_saved_json.as_deref())
-            {
-                let _ = dev.apply_scene(&their);
-            }
-            let scene = dev.capture_scene();
-            if let Ok(json) = scene.to_json() {
-                if last_saved_json.as_deref() != Some(json.as_str()) {
-                    if tuxmix_core::scene::save_auto_scene(&scene).is_ok() {
-                        last_saved_json = Some(json);
-                    }
-                }
-            }
+        if shared {
+            let _ = auto_save.save(&mut **dev);
         }
         // Meters are draining on the USB backend — fetch once per draw.
         let in_meters = dev.input_meters();
@@ -905,16 +887,9 @@ fn run(
                             // restores this from the shared auto.json.
                             // Sync first (see the 3 s auto-save above).
                             // Never the mock's, for the same reason.
-                            if dev.is_mock() || dev.read_only() {
-                                break;
+                            if shared {
+                                let _ = auto_save.flush(&mut **dev);
                             }
-                            if let Some(their) = tuxmix_core::scene::auto_scene_written_by_other(
-                                last_saved_json.as_deref(),
-                            ) {
-                                let _ = dev.apply_scene(&their);
-                            }
-                            let scene = dev.capture_scene();
-                            let _ = tuxmix_core::scene::save_auto_scene(&scene);
                             break;
                         }
                         KeyCode::Tab => screen.matrix = !screen.matrix,
