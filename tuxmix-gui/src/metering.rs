@@ -11,21 +11,9 @@ pub enum MeterMode {
     #[default]
     Peak,
     Rms,
+    /// RMS bars with the peak marker. Not picked as such: see
+    /// `MeterSettings::shown`.
     Combined,
-}
-
-impl MeterMode {
-    pub const ALL: [Self; 3] = [Self::Peak, Self::Rms, Self::Combined];
-}
-
-impl std::fmt::Display for MeterMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Peak => "Peak",
-            Self::Rms => "RMS",
-            Self::Combined => "RMS + peak",
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -96,7 +84,11 @@ impl std::fmt::Display for KScale {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeterSettings {
+    /// Peak or RMS, from the Options panel. The rest is in the Settings
+    /// window and is kept while the panel is on peak.
     pub mode: MeterMode,
+    /// The peak marker over the RMS bars.
+    pub peak_marker: bool,
     pub scale: KScale,
     pub rms_plus3: bool,
     pub peak_hold_s: f32,
@@ -106,6 +98,7 @@ impl Default for MeterSettings {
     fn default() -> Self {
         Self {
             mode: MeterMode::Peak,
+            peak_marker: false,
             scale: KScale::Off,
             rms_plus3: false,
             peak_hold_s: 2.0,
@@ -115,8 +108,9 @@ impl Default for MeterSettings {
 
 impl MeterSettings {
     pub fn sanitized(mut self) -> Self {
-        if self.scale != KScale::Off {
-            self.mode = MeterMode::Combined;
+        if self.mode == MeterMode::Combined {
+            self.mode = MeterMode::Rms;
+            self.peak_marker = true;
         }
         self.peak_hold_s = if self.peak_hold_s.is_finite() {
             self.peak_hold_s.clamp(0.1, 9.9)
@@ -126,16 +120,20 @@ impl MeterSettings {
         self
     }
 
-    /// What a unit can show: without RMS levels, the plain peak meters.
-    /// The saved choice stays for a unit that has them.
-    pub fn for_unit(self, has_rms: bool) -> Self {
-        if has_rms {
-            self
-        } else {
-            Self {
+    /// What the meters draw. On peak, or on a unit without RMS levels, the
+    /// plain peak meters; the saved choices stay. The K scales come with
+    /// the peak marker.
+    pub fn shown(self, has_rms: bool) -> Self {
+        if !has_rms || self.mode == MeterMode::Peak {
+            return Self {
                 peak_hold_s: self.peak_hold_s,
                 ..Self::default()
-            }
+            };
+        }
+        let marker = self.peak_marker || self.scale != KScale::Off;
+        Self {
+            mode: if marker { MeterMode::Combined } else { MeterMode::Rms },
+            ..self
         }
     }
 
@@ -292,7 +290,6 @@ impl MeterAnim {
     }
 
     fn advance(&mut self, peak: f32, rms: Option<f32>, settings: MeterSettings, dt_ms: f32) {
-        let settings = settings.sanitized();
         if settings.scale != self.settings.scale || settings.rms_plus3 != self.settings.rms_plus3 {
             // Maxima from two different RMS calibrations must not be mixed.
             self.rms = None;
@@ -411,6 +408,30 @@ mod tests {
         m.step(0.0);
         m.step(1.0); // new peak — release curve should restart from here
         assert_eq!(m.release_elapsed_ms, 0.0);
+    }
+
+    /// The Options panel only picks peak or RMS; what the Settings window
+    /// adds waits while the meters are on peak.
+    #[test]
+    fn the_settings_apply_to_rms_meters_only() {
+        let mut s = MeterSettings {
+            peak_marker: true,
+            rms_plus3: true,
+            peak_hold_s: 3.0,
+            ..Default::default()
+        };
+        let peak = MeterSettings {
+            peak_hold_s: 3.0,
+            ..Default::default()
+        };
+        assert_eq!(s.shown(true), peak);
+        s.mode = MeterMode::Rms;
+        assert_eq!(s.shown(true).mode, MeterMode::Combined);
+        assert_eq!(s.shown(false), peak);
+        s.peak_marker = false;
+        assert_eq!(s.shown(true).mode, MeterMode::Rms);
+        s.scale = KScale::K20;
+        assert_eq!(s.shown(true).mode, MeterMode::Combined);
     }
 
     #[test]

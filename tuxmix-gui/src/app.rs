@@ -143,7 +143,7 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
             }
             r
         });
-    let settings = state.meter_settings.for_unit(rms.is_some());
+    let settings = state.meter_settings.shown(rms.is_some());
     let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
         for (i, m) in meters.iter_mut().enumerate() {
             let peak = peaks.get(i).copied().unwrap_or(0.0);
@@ -1369,8 +1369,11 @@ pub enum Message {
     /// The Options panel's meters row: before (`false`) or after the
     /// inputs' EQ, TotalMix's "post FX".
     SetMeterPostFx(bool),
-    /// Display mode, scale, calibration and peak hold in the Options panel.
+    /// The Options panel's meters "level": peak or RMS.
     SetMeterMode(MeterMode),
+    /// The Settings window's "Meters" page. What only shows with RMS bars
+    /// turns them on, so the choice is seen at once.
+    SetMeterPeakMarker(bool),
     SetMeterScale(KScale),
     SetMeterRmsCalibration(bool),
     SetMeterPeakHold(f32),
@@ -2930,6 +2933,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
             | Message::SetMeterScale(_)
             | Message::SetMeterRmsCalibration(_)
             | Message::SetMeterPeakHold(_)
@@ -3936,6 +3940,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
             | Message::SetMeterScale(_)
             | Message::SetMeterRmsCalibration(_)
             | Message::SetMeterPeakHold(_)
@@ -4396,19 +4401,25 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::SetMeterMode(mode) => {
             state.meter_settings.mode = mode;
-            if mode != MeterMode::Combined {
-                state.meter_settings.scale = KScale::Off;
+        }
+        Message::SetMeterPeakMarker(on) => {
+            state.meter_settings.peak_marker = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
             }
         }
         Message::SetMeterScale(scale) => {
             state.meter_settings.scale = scale;
             if scale != KScale::Off {
-                state.meter_settings.mode = MeterMode::Combined;
+                state.meter_settings.mode = MeterMode::Rms;
             }
             reset_meter_readouts(state);
         }
         Message::SetMeterRmsCalibration(on) => {
             state.meter_settings.rms_plus3 = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
             reset_meter_readouts(state);
         }
         Message::SetMeterPeakHold(seconds) => {
@@ -12340,7 +12351,8 @@ mod tests {
         assert_eq!(state.meter_settings.mode, MeterMode::Rms);
         let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
         let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
-        assert_eq!(state.meter_settings.mode, MeterMode::Combined);
+        assert_eq!(state.meter_settings.mode, MeterMode::Rms);
+        assert_eq!(state.meter_settings.shown(true).mode, MeterMode::Combined);
         assert!(state.meter_settings.rms_calibrated());
         assert!(state.undo_stack.is_empty());
         let encoded = serde_json::to_string(&super::prefs_of(&state)).unwrap();
@@ -12349,7 +12361,10 @@ mod tests {
         super::apply_prefs(&mut fresh, saved);
         assert_eq!(fresh.meter_settings, state.meter_settings);
         let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Peak));
-        assert_eq!(fresh.meter_settings.scale, KScale::Off);
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::Off);
+        // Back on RMS, the K scale is still there.
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Rms));
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::K14);
         // Explicit new settings win over the legacy toggle; malformed hold
         // durations are clamped on load.
         super::apply_prefs(

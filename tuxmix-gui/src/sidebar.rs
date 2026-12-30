@@ -12,13 +12,13 @@
 //! Control Strip documentation, this app and the kernel driver, and either
 //! made real (`F`, "2 rows", `DIM`) or removed (see `GUI-NOTES.md`).
 
-use iced::widget::{button, column, container, mouse_area, pick_list, row, text};
+use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Color, Element, Length};
 
 use tuxmix_core::ChannelId;
 
 use crate::app::{Message, TuxMix};
-use crate::metering::{KScale, MeterMode};
+use crate::metering::MeterMode;
 use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = MIN_WIDTH;
@@ -838,8 +838,8 @@ fn store_row(
 /// The rest of TotalMix's panel was dropped rather than shown as dead
 /// switches: "routing: free" (editing several submixes at once) and
 /// "show: trim" have no counterpart here. "meters" (TotalMix's "post FX")
-/// shows when the driver can switch the unit's meters; "level" (its
-/// "RMS"), "scale" and "RMS +3 dB" when the unit reports RMS levels.
+/// shows when the driver can switch the unit's meters, "level" (its
+/// "RMS") when the unit reports RMS levels.
 fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(Panel::Options, state.sidebar_panels_open.options, scale);
     if !state.sidebar_panels_open.options {
@@ -912,66 +912,17 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         ));
     }
 
-    // Without RMS levels only the peak hold applies (see `for_unit`).
-    let has_rms = state.device.rms_levels().is_some();
-    if has_rms {
+    // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
+    // How they are drawn is set in the Settings window, "Meters".
+    if state.device.rms_levels().is_some() {
         body = body.push(options_row(
             "level",
-            pick_list(
-                MeterMode::ALL,
-                Some(state.meter_settings.mode),
-                Message::SetMeterMode,
-            )
-            .style(theme::band_pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            .text_size(theme::TEXT_XS * scale)
-            .into(),
-            scale,
-        ));
-        body = body.push(options_row(
-            "scale",
-            pick_list(
-                KScale::ALL,
-                Some(state.meter_settings.scale),
-                Message::SetMeterScale,
-            )
-            .style(theme::band_pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            .text_size(theme::TEXT_XS * scale)
-            .into(),
-            scale,
-        ));
-    }
-    body = body.push(options_row(
-        "hold (s)",
-        pick_list(
-            [0.5_f32, 1.0, 2.0, 3.0, 5.0, 9.9],
-            Some(state.meter_settings.peak_hold_s),
-            Message::SetMeterPeakHold,
-        )
-        .style(theme::band_pick_list)
-        .menu_style(theme::menu)
-        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-        .width(Length::Fill)
-        .text_size(theme::TEXT_XS * scale)
-        .into(),
-        scale,
-    ));
-    if has_rms {
-        body = body.push(options_row(
-            "RMS +3 dB",
             segmented_row(
-                "off",
-                "on",
-                !state.meter_settings.rms_calibrated(),
-                (state.meter_settings.scale == KScale::Off)
-                    .then_some(Message::SetMeterRmsCalibration(false)),
-                (state.meter_settings.scale == KScale::Off)
-                    .then_some(Message::SetMeterRmsCalibration(true)),
+                "peak",
+                "rms",
+                state.meter_settings.mode == MeterMode::Peak,
+                Some(Message::SetMeterMode(MeterMode::Peak)),
+                Some(Message::SetMeterMode(MeterMode::Rms)),
                 scale,
             ),
             scale,

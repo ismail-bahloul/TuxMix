@@ -32,28 +32,29 @@ a simulated device, no hardware needed.
 
 ## Meter display
 
-In **Options**, choose **Peak** or **RMS** for individual left and right
-readings. **RMS + peak** shows a smoothed RMS bar and a held peak marker
-together.
+The **Options** panel switches the meters between **peak** and **rms**. How
+they are drawn is in the Settings window, under **Meters**.
 
-The RMS modes, K scales and calibration need the unit's own RMS levels. On a
-Babyface Pro that takes proprietary mode, the kernel driver, and access to
-the unit's USB meters. The packages install the udev rule for that access;
-otherwise see [Building from source](#building-from-source). Without RMS
-levels TuxMix hides these options, shows peaks, and keeps your saved choice.
+- **Peak hold**: how long the highest level stays, 2 seconds by default.
+- **Peak marker over the RMS bar**: a smoothed RMS bar (300 ms) and a held
+  peak marker together. The marker falls at 12 dB per second after the hold.
+  **P** and **R** over the strip show the highest peak and the highest
+  smoothed RMS since the last reset, on a linked strip the larger of the two
+  channels. Click either to clear both, and OVR.
+- **Scale**: **K-20**, **K-14** or **K-12** puts zero at −20, −14 or
+  −12 dBFS, with the peak marker, +3 dB of RMS calibration and 600 ms of
+  smoothing.
+- **RMS +3 dB**: a sine reads the same in RMS as in peak.
 
-In combined mode, **P** and **R** show the highest peak and highest
-smoothed RMS since reset. A linked strip shows the larger value for each
-reading across both channels. Click either reading to clear both maxima
-and the latched OVR indication. OVR follows the raw peak at every scale.
+Turning on one of the last three also switches the meters to rms. OVR follows
+the raw peak at every scale. Changing the scale or the calibration resets the
+maxima. These settings are saved and leave audio levels alone.
 
-**Hold (s)** defaults to 2 seconds. In combined mode the peak marker falls
-at 12 dB per second after the hold. Choose **K-20**, **K-14** or **K-12**
-to open combined mode with zero at −20, −14 or −12 dBFS respectively.
-K scales use +3 dB RMS calibration and 600 ms smoothing. In **dBFS**,
-combined mode uses 300 ms smoothing and calibration is optional.
-Selecting Peak or RMS returns to dBFS. Changing scale or calibration
-resets maxima. Display settings are saved and leave audio levels alone.
+RMS needs the unit's own RMS levels. On a Babyface Pro that takes proprietary
+mode, the kernel driver, and access to the unit's USB meters. The packages
+install the udev rule for that access; otherwise see
+[Building from source](#building-from-source). Without RMS levels TuxMix shows
+peaks and keeps your saved choice.
 
 ## Running in the background
 
