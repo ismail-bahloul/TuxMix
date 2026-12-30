@@ -72,6 +72,11 @@ pub struct MockBabyfacePro {
     /// A driver's `Main Out` (see `RmeDevice::main_out`): `None` for the
     /// older drivers, which is what the mock is unless a test says so.
     main_out: Option<usize>,
+    /// See `RmeDevice::panel_select_wanted`. Seeded from
+    /// `TUXMIX_MOCK_SELECT` so the question can be looked at without a unit.
+    panel_select_wanted: Option<usize>,
+    /// The last answer to it.
+    pub panel_select: Option<(usize, crate::PanelSelect)>,
     meter_post_fx: bool,
     /// Crosspoints written with `write_crosspoint_raw`: the hardware side,
     /// keyed by (source channel, output pair). A model write (`set_volume`,
@@ -200,6 +205,8 @@ impl MockBabyfacePro {
             read_only: false,
             stereo_input_balance: false,
             main_out: None,
+            panel_select_wanted: std::env::var_os("TUXMIX_MOCK_SELECT").map(|_| 0),
+            panel_select: None,
             meter_post_fx: false,
         })
     }
@@ -250,6 +257,12 @@ impl MockBabyfacePro {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// As after a turn of the unit's gain knob (see
+    /// `RmeDevice::panel_select_wanted`).
+    pub fn ask_panel_select(&mut self, pair: usize) {
+        self.panel_select_wanted = Some(pair);
     }
 
     /// Point this mock at "only shown", or back. See the field's own
@@ -697,6 +710,24 @@ impl RmeDevice for MockBabyfacePro {
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.settings.dim = on;
         Ok(())
+    }
+
+    fn panel_select_wanted(&self) -> Option<usize> {
+        self.panel_select_wanted
+    }
+
+    fn set_panel_select(
+        &mut self,
+        pair: usize,
+        select: crate::PanelSelect,
+    ) -> Result<(), Error> {
+        self.panel_select = Some((pair, select));
+        self.panel_select_wanted = None;
+        Ok(())
+    }
+
+    fn dismiss_panel_select(&mut self) {
+        self.panel_select_wanted = None;
     }
 
     fn has_main_mono(&self) -> bool {

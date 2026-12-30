@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+- The gain knob of the unit works once TuxMix knows which input SELECT is on.
+  The unit does not say, and the kernel driver puts the gain back while it does
+  not know, so the knob did nothing, as after plugging the unit in. The GUI now
+  asks which input is flashing when the knob is turned (reported by noodohs in
+  babyface-pro-linux#126).
+
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
   TotalMix replacement, and the README says that it is not affiliated with RME.
