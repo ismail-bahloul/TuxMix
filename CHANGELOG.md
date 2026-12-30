@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+- Recalling a snapshot or a scene, and undo, set the gain, the pad and the
+  reference level of the inputs again with the kernel driver. They showed for a
+  moment and went back to what the unit had. 48 V is left as it is.
+
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
   TotalMix replacement, and the README says that it is not affiliated with RME.

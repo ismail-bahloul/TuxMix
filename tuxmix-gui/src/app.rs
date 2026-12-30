@@ -4387,7 +4387,9 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
             }
             let before = panel_fingerprint(state);
+            let gains = input_gains(state);
             let _ = state.device.poll_events();
+            keep_unit_gains(state, &gains);
             let told = state.device.replug_notice();
             if let Some(text) = told.or_else(|| state.device.write_notice()) {
                 state.notice = Some((text, Instant::now()));
@@ -6220,6 +6222,24 @@ fn show_window(state: &mut TuxMix) -> Task<Message> {
     let (id, open) = window::open(crate::window_settings(size, state.fullscreen));
     state.window_id = Some(id);
     Task::batch([open.discard(), window::gain_focus(id)])
+}
+
+fn input_gains(state: &TuxMix) -> Vec<Option<u32>> {
+    state.device.inputs().iter().map(|c| c.gain).collect()
+}
+
+/// A gain turned on the unit is not an edit made here, so undoing one must
+/// not take it back: it goes into the steps already recorded.
+fn keep_unit_gains(state: &mut TuxMix, before: &[Option<u32>]) {
+    for (i, gain) in input_gains(state).into_iter().enumerate() {
+        if before.get(i).is_some_and(|&b| b != gain) {
+            for scene in state.undo_stack.iter_mut().chain(&mut state.redo_stack) {
+                if let Some(ch) = scene.inputs.get_mut(i) {
+                    ch.gain = gain;
+                }
+            }
+        }
+    }
 }
 
 /// A cheap summary of what the front panel can change behind the app's back
@@ -12428,6 +12448,23 @@ mod tests {
         let mut fresh = new(true, None, None);
         super::apply_prefs(&mut fresh, prefs);
         assert!(fresh.meter_rms);
+    }
+
+    /// Undoing a fader move leaves a gain turned on the unit since.
+    #[test]
+    fn undo_keeps_a_gain_turned_on_the_unit() {
+        let mut state = new(true, None, None);
+        state.device.set_gain(0, 20).unwrap();
+        let fader = ChannelId::Input(4);
+        let _ = update(&mut state, Message::VolumeChanged(fader, 0, 0.2));
+        let before = super::input_gains(&state);
+        state.device.set_gain(0, 32).unwrap();
+        super::keep_unit_gains(&mut state, &before);
+        let _ = update(&mut state, Message::Undo);
+        assert_eq!(state.device.inputs()[0].gain, Some(32));
+        assert_ne!(state.device.inputs()[4].volumes[0], 0.2);
+        let _ = update(&mut state, Message::Redo);
+        assert_eq!(state.device.inputs()[0].gain, Some(32));
     }
 
     /// The meters "post FX" option goes to the driver, is kept in the
