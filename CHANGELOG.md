@@ -19,6 +19,9 @@
   tells the mix has changed since (#240).
 
 ### Fixed
+- Recalling a snapshot or a scene, and undo, set the gain, the pad and the
+  reference level of the inputs again with the kernel driver. They showed for a
+  moment and went back to what the unit had. 48 V is left as it is.
 - The gain knob of the unit works once TuxMix knows which input SELECT is on.
   The unit does not say, and the kernel driver puts the gain back while it does
   not know, so the knob did nothing, as after plugging the unit in. The GUI now

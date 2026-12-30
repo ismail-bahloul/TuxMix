@@ -473,6 +473,25 @@ fn stranded_crosspoints(levels: &[(String, i64)]) -> Vec<String> {
         .collect()
 }
 
+type PreampSettings = (Option<u32>, bool, Option<Sensitivity>);
+
+/// What a scene changes on an input that has `was`: the gain, the pad and
+/// the reference level, `None` for the ones to leave alone. A gain above what
+/// the input takes (an older scene) is brought down to it.
+fn preamp_changes(
+    (gain, pad, sensitivity): PreampSettings,
+    was: &InputChannel,
+) -> (Option<u32>, Option<bool>, Option<Sensitivity>) {
+    let gain = gain.map(|g| was.gain_max.map_or(g, |max| g.min(max)));
+    let mic = was.channel_type == ChannelType::Mic;
+    let instrument = was.channel_type == ChannelType::Instrument;
+    (
+        gain.filter(|_| mic || instrument).filter(|&g| was.gain.is_some_and(|w| w != g)),
+        (mic && pad != was.pad).then_some(pad),
+        sensitivity.filter(|_| instrument).filter(|&s| was.sensitivity != Some(s)),
+    )
+}
+
 /// The share `side` keeps, see [`balance_gains`].
 fn balance_gain(pan: i8, side: SelemChannelId) -> f32 {
     let (l, r) = balance_gains(pan);
@@ -1514,6 +1533,43 @@ impl BabyfacePro {
                 let _ = self.set_no_trim(i / 2, ch.no_trim);
             }
         }
+    }
+
+    /// Writes the preamp settings of a scene `apply_scene` just adopted,
+    /// where they differ from `before`, what the card had: gain, pad and
+    /// reference level. The scene only changed the model before, and the next
+    /// read of the card put the old gain back (seen on a Pro FS, 2026-12-30).
+    ///
+    /// 48 V stays as it is on the card. Turning it on under a microphone that
+    /// cannot take it is not for a recall to do.
+    fn write_scene_preamps(&mut self, before: &[InputChannel]) -> Result<(), Error> {
+        for (i, was) in before.iter().enumerate() {
+            let Some(ch) = self.inputs.get_mut(i) else {
+                break;
+            };
+            let saved = (ch.gain, ch.pad, ch.sensitivity);
+            ch.phantom = was.phantom;
+            ch.gain_max = was.gain_max;
+            ch.gain = was.gain;
+            ch.pad = was.pad;
+            ch.sensitivity = was.sensitivity;
+            let (gain, pad, sensitivity) = preamp_changes(saved, was);
+            // On before the gain and off after it, so that a gain set for
+            // the pad is not heard without it.
+            if pad == Some(true) {
+                self.set_pad(i, true)?;
+            }
+            if let Some(sensitivity) = sensitivity {
+                self.set_sensitivity(i, sensitivity)?;
+            }
+            if let Some(gain) = gain {
+                self.set_gain(i, gain)?;
+            }
+            if pad == Some(false) {
+                self.set_pad(i, false)?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes the EQs of a scene `apply_scene` just adopted, for the channels
@@ -3675,7 +3731,7 @@ impl RmeDevice for BabyfacePro {
         // A setting of the card, not of the mix: scenes saved before this
         // backend could write it all say "on".
         let eq_for_record = self.settings.eq_for_record;
-        self.inputs = scene.inputs.clone();
+        let preamps = std::mem::replace(&mut self.inputs, scene.inputs.clone());
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
@@ -3704,6 +3760,7 @@ impl RmeDevice for BabyfacePro {
                 let _ = self.set_loopback(pair, out.loopback);
             }
         }
+        self.write_scene_preamps(&preamps)?;
         let eq_result = self.write_scene_eq(&eq_before);
         // Best-effort: `ms_proc`/`an12`/`width`/`fx_send`/`clock_source`
         // are all real ALSA controls on this backend, but some (clock
@@ -3926,6 +3983,27 @@ impl BabyfacePro {
 mod tests {
     /// A stereo strip's balance, as TotalMix FX writes it (usbmon,
     /// 2026-11-26): R50 halves the left side and leaves the right one.
+    /// A recall writes the gain, the pad and the reference level that differ,
+    /// and only on the inputs that have them.
+    #[test]
+    fn a_scene_changes_the_preamps_that_differ() {
+        let mut mic = InputChannel::new(0, "AN1", ChannelType::Mic, 6);
+        (mic.gain, mic.gain_max) = (Some(35), Some(65));
+        assert_eq!(preamp_changes((Some(35), false, None), &mic), (None, None, None));
+        assert_eq!(preamp_changes((Some(25), true, None), &mic), (Some(25), Some(true), None));
+        assert_eq!(preamp_changes((None, false, None), &mic).0, None, "not in the scene");
+        assert_eq!(preamp_changes((Some(900), false, None), &mic).0, Some(65));
+
+        let mut line = InputChannel::new(2, "IN3", ChannelType::Instrument, 6);
+        (line.gain, line.gain_max) = (Some(0), Some(18));
+        line.sensitivity = Some(Sensitivity::Plus4dBu);
+        let minus = Some(Sensitivity::Minus10dBV);
+        assert_eq!(preamp_changes((Some(6), true, minus), &line), (Some(6), None, minus));
+
+        let digital = InputChannel::new(4, "AS1", ChannelType::SPDIF, 6);
+        assert_eq!(preamp_changes((Some(6), true, minus), &digital), (None, None, None));
+    }
+
     #[test]
     fn stereo_balance_drops_the_far_side_only() {
         assert_eq!(balance_gains(0), (1.0, 1.0));
