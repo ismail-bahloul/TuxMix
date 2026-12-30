@@ -51,10 +51,11 @@ the raw peak at every scale. Changing the scale or the calibration resets the
 maxima. These settings are saved and leave audio levels alone.
 
 RMS needs the unit's own RMS levels. On a Babyface Pro that takes proprietary
-mode, the kernel driver, and access to the unit's USB meters. The packages
-install the udev rule for that access; otherwise see
-[Building from source](#building-from-source). Without RMS levels TuxMix shows
-peaks and keeps your saved choice.
+mode and the kernel driver. TuxMix reads the driver's `Level Meter Peak` and
+`Level Meter RMS` controls where it has them. With an older driver it reads the
+meters over USB, which needs access to the unit: the packages install the udev
+rule for it; otherwise see [Building from source](#building-from-source).
+Without RMS levels TuxMix shows peaks and keeps your saved choice.
 
 ## Running in the background
 
@@ -142,7 +143,8 @@ sudo install -Dm644 tools/udev/70-tuxmix.rules /etc/udev/rules.d/70-tuxmix.rules
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-The kernel driver path (ALSA) needs it only for the unit's own meters.
+The kernel driver path (ALSA) needs it only for the unit's own meters, and only
+with a driver that has no `Level Meter Peak` and `Level Meter RMS` controls.
 
 ## Releasing
 

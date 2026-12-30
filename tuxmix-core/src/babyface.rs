@@ -983,17 +983,9 @@ pub struct BabyfacePro {
     /// nice-to-have, not something that should keep the rest of the
     /// device from working.
     capture_meter: Option<crate::capture_meter::CaptureMeter>,
-    /// The unit's own meter stream (bulk IN 0x85), preferred over the two
-    /// above when it opens; see `crate::babyface_meters`.
-    #[cfg(feature = "usb")]
-    hw_meters: Option<tuxmix_usb::HwMeters>,
-    /// The raw peaks of the last hardware drain, for the playback and
-    /// output levels that `meters` does not return.
-    #[cfg(feature = "usb")]
-    hw_last: std::sync::Mutex<[u32; crate::babyface_meters::SLOTS]>,
-    /// The raw RMS powers of the last hardware drain.
-    #[cfg(feature = "usb")]
-    hw_last_rms: std::sync::Mutex<[u64; crate::babyface_meters::SLOTS]>,
+    /// The levels the unit measures itself, preferred over the two above
+    /// when they can be read; see `crate::unit_meters`.
+    unit_meters: Option<crate::unit_meters::UnitMeters>,
     /// The driver's "DIM Button Press Count" as last seen, `None` when the
     /// control does not exist (an older driver that applied DIM itself,
     /// or the class-compliant mode).  Since `babyface-pro-linux` 1597d28
@@ -1118,39 +1110,28 @@ impl BabyfacePro {
         }
     }
 
-    /// Whether the capture stream behind [`RmeDevice::meters`] opened at
+    /// Whether the meter source behind [`RmeDevice::meters`] opened at
     /// all. Per-channel availability is still exposed separately (see
     /// `capture_meter`'s module doc comment); this only answers "could
     /// we meter anything", so a failed PCM open does not read as a bank
     /// of silent-but-live inputs.
     pub fn meters_available(&self) -> bool {
-        #[cfg(feature = "usb")]
-        if self.hw_meters.is_some() {
-            return true;
-        }
-        self.input_tap.is_some() || self.capture_meter.is_some()
+        self.unit_meters.is_some() || self.input_tap.is_some() || self.capture_meter.is_some()
     }
 
-    /// Stops or resumes the unit's own meter stream (see
-    /// `tuxmix_usb::HwMeters::set_paused`), for when no meter is shown.
+    /// Stops or resumes reading the unit's own meters, for when no meter is
+    /// shown.
     pub fn set_hw_meters_paused(&self, paused: bool) {
-        #[cfg(feature = "usb")]
-        if let Some(hw) = &self.hw_meters {
-            hw.set_paused(paused);
+        if let Some(unit) = &self.unit_meters {
+            unit.set_paused(paused);
         }
-        #[cfg(not(feature = "usb"))]
-        let _ = paused;
     }
 
-    /// Whether the unit's own meter stream is open and its packets are
-    /// arriving (or it was just resumed): it then gives the playback and
-    /// output levels too, and no other meter source is needed.
+    /// Whether the unit's own levels are arriving (or their reading was just
+    /// resumed): they then include the playback and output levels, and no
+    /// other meter source is needed.
     pub fn hw_meters_live(&self) -> bool {
-        #[cfg(feature = "usb")]
-        if let Some(hw) = &self.hw_meters {
-            return hw.is_live();
-        }
-        false
+        self.unit_meters.as_ref().is_some_and(|unit| unit.is_live())
     }
 
     /// How many times the input capture meter has reopened its PCM
@@ -2519,17 +2500,13 @@ impl RmeDevice for BabyfacePro {
         // which is what made a fresh session lose its capture device and
         // report 1024 frames. The direct capture stays as the fallback
         // for a system without PipeWire.
-        // The unit's own meter stream comes first when it can be opened:
-        // it needs no audio stream at all and reads the hardware inputs.
-        #[cfg(feature = "usb")]
-        let hw_meters = std::env::var_os("TUXMIX_NO_HW_METERS")
+        // The unit's own levels come first when they can be read: they need
+        // no audio stream at all and show the hardware inputs.
+        let unit_meters = std::env::var_os("TUXMIX_NO_HW_METERS")
             .is_none()
-            .then(tuxmix_usb::HwMeters::start)
+            .then(|| crate::unit_meters::UnitMeters::start(mixer.card_name()))
             .flatten();
-        #[cfg(feature = "usb")]
-        let have_hw = hw_meters.is_some();
-        #[cfg(not(feature = "usb"))]
-        let have_hw = false;
+        let have_hw = unit_meters.is_some();
         let pipewire = !have_hw
             && std::env::var_os("XDG_RUNTIME_DIR")
                 .map(|dir| std::path::Path::new(&dir).join("pipewire-0").exists())
@@ -2586,12 +2563,7 @@ impl RmeDevice for BabyfacePro {
             },
             input_tap,
             capture_meter,
-            #[cfg(feature = "usb")]
-            hw_meters,
-            #[cfg(feature = "usb")]
-            hw_last: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
-            #[cfg(feature = "usb")]
-            hw_last_rms: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
+            unit_meters,
             dim_press_count: None,
             panel: None,
             gain_knob: GainKnob::default(),
@@ -3875,26 +3847,8 @@ impl RmeDevice for BabyfacePro {
     /// trait's own contract. See `capture_meter`'s module doc comment for
     /// the live mapping behind `INPUT_FOR_CAPTURE`.
     fn meters(&self) -> Option<Vec<f32>> {
-        #[cfg(feature = "usb")]
-        if let Some(hw) = &self.hw_meters {
-            if !hw.is_live() {
-                return None;
-            }
-            let raw = hw.drain();
-            if let Ok(mut last) = self.hw_last.lock() {
-                *last = raw;
-            }
-            if let Ok(mut last) = self.hw_last_rms.lock() {
-                *last = hw.drain_rms();
-            }
-            let mut levels = vec![0.0; self.inputs.len()];
-            for (i, level) in levels.iter_mut().enumerate() {
-                if let Some(&v) = raw.get(crate::babyface_meters::INPUTS.start + i) {
-                    // Full scale is 2^27; the reader already dropped the flags.
-                    *level = v as f32 / (1u32 << 27) as f32;
-                }
-            }
-            return Some(levels);
+        if let Some(unit) = &self.unit_meters {
+            return unit.drain_inputs(self.inputs.len());
         }
         let peaks = if let Some(tap) = &self.input_tap {
             let (peaks, channels) = tap.drain();
@@ -3922,59 +3876,19 @@ impl RmeDevice for BabyfacePro {
         Some(levels)
     }
 
-    #[cfg(feature = "usb")]
     fn playback_levels(&self) -> Option<Vec<f32>> {
-        self.hw_slice(crate::babyface_meters::PLAYBACK, self.playbacks.len())
+        self.unit_meters.as_ref()?.playbacks(self.playbacks.len())
     }
 
-    #[cfg(feature = "usb")]
     fn output_levels(&self) -> Option<Vec<f32>> {
-        self.hw_slice(crate::babyface_meters::OUTPUTS, self.outputs.len())
+        self.unit_meters.as_ref()?.outputs(self.outputs.len())
     }
 
-    #[cfg(feature = "usb")]
     fn rms_levels(&self) -> Option<crate::device::RmsLevels> {
-        use crate::babyface_meters::{INPUTS, OUTPUTS, PLAYBACK};
-        if !self.hw_meters.as_ref()?.is_live() {
-            return None;
-        }
-        let last = self.hw_last_rms.lock().ok()?;
-        let bank = |slots: std::ops::Range<usize>, n: usize| -> Vec<f32> {
-            (0..n)
-                .map(|i| {
-                    slots
-                        .clone()
-                        .nth(i)
-                        .and_then(|s| last.get(s))
-                        .map_or(0.0, |&p| crate::babyface_meters::rms_amplitude(p))
-                })
-                .collect()
-        };
-        Some(crate::device::RmsLevels {
-            inputs: bank(INPUTS, self.inputs.len()),
-            playbacks: bank(PLAYBACK, self.playbacks.len()),
-            outputs: bank(OUTPUTS, self.outputs.len()),
-        })
-    }
-}
-
-#[cfg(feature = "usb")]
-impl BabyfacePro {
-    /// `n` levels from `slots` of the last hardware drain, as fractions of
-    /// full scale; `None` without a live hardware stream.
-    fn hw_slice(&self, slots: std::ops::Range<usize>, n: usize) -> Option<Vec<f32>> {
-        if !self.hw_meters.as_ref()?.is_live() {
-            return None;
-        }
-        let last = self.hw_last.lock().ok()?;
-        Some(
-            (0..n)
-                .map(|i| {
-                    last.get(slots.start + i)
-                        .filter(|_| slots.start + i < slots.end)
-                        .map_or(0.0, |&v| v as f32 / (1u32 << 27) as f32)
-                })
-                .collect(),
+        self.unit_meters.as_ref()?.rms(
+            self.inputs.len(),
+            self.playbacks.len(),
+            self.outputs.len(),
         )
     }
 }

@@ -801,13 +801,11 @@ fn run(
     // Shared-state persistence (same `auto.json` as the GUI): debounced
     // auto-save in the loop + a final save on quit.
     let mut auto_save = AutoSave::new(loaded_json);
-    // Mock has its own generated playback levels; a real backend gets
-    // them from PipeWire's sink monitor (the same tap as the GUI).
-    let playback_tap = if dev.is_mock() {
-        Tap::disabled()
-    } else {
-        Tap::start_playback()
-    };
+    // Mock has its own generated playback levels, and a unit may measure them
+    // itself; otherwise they come from PipeWire's sink monitor (the same tap
+    // as the GUI).
+    let mut playback_tap = Tap::disabled();
+    let mut playback_tap_on = false;
     loop {
         // The mock has no hardware and its state would pollute the SHARED
         // auto.json with a "(mock)" model (making the real device reject it
@@ -823,6 +821,16 @@ fn run(
         }
         // Meters are draining on the USB backend — fetch once per draw.
         let in_meters = dev.input_meters();
+        // The unit's levels may stop or come back at any time.
+        let need_tap = !dev.is_mock() && !dev.measures_itself();
+        if need_tap != playback_tap_on {
+            playback_tap = if need_tap {
+                Tap::start_playback()
+            } else {
+                Tap::disabled()
+            };
+            playback_tap_on = need_tap;
+        }
         let (tap_levels, tap_channels) = playback_tap.drain();
         let pb_meters = if let Some(levels) = dev.hw_playback_levels() {
             levels
