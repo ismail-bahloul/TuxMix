@@ -5,6 +5,11 @@
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
   TotalMix replacement, and the README says that it is not affiliated with RME.
+- GUI: "store" of the snapshots and of the mixer layouts asks for the slot: click
+  it, then the slot to write. A slot is no longer recalled over the mix before
+  it can be written (reported by noodohs in #240).
+- GUI: the snapshot in use is lit again at the next launch, with the dot that
+  tells the mix has changed since (#240).
 
 ## 0.5.3 (2026-12-29)
 

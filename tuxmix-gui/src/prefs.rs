@@ -111,6 +111,8 @@ pub struct Prefs {
     pub collapsed: Vec<ChannelId>,
     /// The Mixer Layout slot last picked (1-6), lit again at launch.
     pub active_layout: Option<usize>,
+    /// The snapshot in use (1-8) and whether the mix has changed since.
+    pub active_snapshot: Option<(usize, bool)>,
 }
 
 /// Where the preferences live. `None` only if neither `XDG_CONFIG_HOME`
@@ -202,6 +204,7 @@ mod tests {
             fx_open: Some(false),
             collapsed: vec![ChannelId::Input(2)],
             active_layout: Some(3),
+            active_snapshot: Some((2, true)),
         };
         save(&file, &prefs).unwrap();
         assert_eq!(load(&file), prefs);
