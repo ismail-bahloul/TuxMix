@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.5 (2026-12-31)
 
 ### Changed
 - The Babyface Pro's own levels come through the kernel driver where it has the
   new "Level Meter Peak" and "Level Meter RMS" controls, so they need no USB
   access, and several programs can read them at once. With an older driver they
-  are read over USB, as before.
+  are read over USB, as before (by davfre, #247).
 - No PipeWire stream is opened at startup for playback levels that the unit
   gives itself.
 
