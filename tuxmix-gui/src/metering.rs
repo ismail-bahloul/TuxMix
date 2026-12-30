@@ -319,9 +319,11 @@ impl MeterAnim {
             }
         }
         self.rms = rms.map(|r| {
-            let target = r.max(0.0) * settings.rms_gain();
-            let prev = self.rms.unwrap_or(0.0);
-            prev + (target - prev) * (1.0 - (-dt_ms / settings.rms_tau_ms()).exp())
+            // Average the power, not the amplitude: a pulsed signal
+            // would read low otherwise.
+            let target = (r.max(0.0) * settings.rms_gain()).powi(2);
+            let prev = self.rms.unwrap_or(0.0).powi(2);
+            (prev + (target - prev) * (1.0 - (-dt_ms / settings.rms_tau_ms()).exp())).sqrt()
         });
         self.max_peak = self.max_peak.max(peak);
         if let Some(rms) = self.rms {
@@ -438,7 +440,7 @@ mod tests {
         m.advance(0.8, Some(0.4), s, 300.0);
         let r = m.readout();
         assert_eq!(r.peak, 0.8);
-        assert!((r.rms.unwrap() - 0.4 * (1.0 - (-1f32).exp())).abs() < 1e-6);
+        assert!((r.rms.unwrap() - 0.4 * (1.0 - (-1f32).exp()).sqrt()).abs() < 1e-6);
         m.advance(0.0, Some(0.0), s, 10_000.0);
         assert_eq!(m.readout().peak, r.peak);
         assert_eq!(m.readout().rms, r.rms);
@@ -487,6 +489,31 @@ mod tests {
             let b = run(dt);
             assert!((a.0 - b.0).abs() < 1e-5);
             assert!((a.1 - b.1).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_pulsed_signal_reads_its_true_rms() {
+        for scale in [KScale::Off, KScale::K14] {
+            let mut m = MeterAnim::new();
+            let s = MeterSettings {
+                mode: MeterMode::Combined,
+                scale,
+                ..Default::default()
+            };
+            // One 50 ms reading in four carries signal, so the power is a
+            // quarter of a steady tone's: 6.02 dB less.
+            let mut power = 0.0;
+            for i in 0..400 {
+                let level = if i % 4 == 0 { 0.4 } else { 0.0 };
+                m.advance(level, Some(level), s, 50.0);
+                if i >= 200 {
+                    power += m.rms.unwrap().powi(2) / 200.0;
+                }
+            }
+            let steady = 0.4 * s.rms_gain();
+            let db = 10.0 * (power / (steady * steady)).log10();
+            assert!((db + 6.02).abs() < 0.05, "{scale}: {db} dB");
         }
     }
 
