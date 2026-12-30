@@ -34,7 +34,7 @@ options=('!lto')
 # GitHub names the archive after the repo's real casing (TuxMix-*),
 # not the lowercase pkgname — build()/package() cd into that below.
 source=("${url}/archive/v${pkgver}/TuxMix-${pkgver}.tar.gz")
-sha256sums=('1d5954c07799c5aab2dd8329339557c6081528cf267e8d70a7b7d04388864f2c')
+sha256sums=('3f3adae829049d19245feac7ec81d38c4a134a15d5344e8ee086c4b759fd9b1b')
 
 build() {
     cd "${srcdir}/TuxMix-${pkgver}"
