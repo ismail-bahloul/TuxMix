@@ -129,7 +129,8 @@ fn sync_meter_post_fx(state: &mut TuxMix) {
     }
 }
 
-/// Read RMS alongside raw peaks only in modes that use it.
+/// Read RMS alongside raw peaks only in modes that use it. A unit without
+/// RMS levels gets the plain peak meters, whatever mode is saved.
 /// Banks without RMS fall back to peaks; estimated outputs use the same mix
 /// calculation upstream uses for peak readings.
 fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &[f32]) {
@@ -142,11 +143,12 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
             }
             r
         });
+    let settings = state.meter_settings.for_unit(rms.is_some());
     let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
         for (i, m) in meters.iter_mut().enumerate() {
             let peak = peaks.get(i).copied().unwrap_or(0.0);
             let rms = rms.and_then(|r| r.get(i)).copied();
-            m.step_reading(peak, rms, state.meter_settings);
+            m.step_reading(peak, rms, settings);
         }
     };
     step(
@@ -3096,7 +3098,7 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
         ChannelId::Playback(i) => (&state.playback_meters, i),
         ChannelId::Output(i) => (&state.output_meters, i),
     };
-    if state.meter_settings.mode == MeterMode::Combined {
+    if meters.get(idx).is_some_and(MeterAnim::is_combined) {
         p.readout = meters.get(idx).filter(|_| p.meter_available).map(MeterAnim::readout);
         if p.meter2.is_some() && p.meter2_available {
             if let Some(right) = meters.get(idx + 1).map(MeterAnim::readout) {
@@ -12298,6 +12300,35 @@ mod tests {
         let mut fresh = new(true, None, None);
         super::apply_prefs(&mut fresh, prefs);
         assert_eq!(fresh.meter_settings.mode, super::MeterMode::Rms);
+    }
+
+    /// A unit without RMS levels (class-compliant, or no USB access) shows
+    /// the plain peak meters. The saved mode is back with a unit that has
+    /// them.
+    #[test]
+    fn a_unit_without_rms_shows_peaks_and_keeps_the_saved_mode() {
+        use crate::metering::KScale;
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
+        let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
+        let saved = state.meter_settings;
+        let peaks = vec![0.5; state.input_meters.len()];
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+
+        state.device.set_protocol_features(false);
+        assert!(state.device.rms_levels().is_none());
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(!state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::Off);
+        assert_eq!(state.input_meters[0].peak_label(), "-6.0");
+        assert_eq!(state.meter_settings, saved);
+        assert_eq!(super::prefs_of(&state).meters, Some(saved));
+
+        state.device.set_protocol_features(true);
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::K14);
     }
 
     #[test]

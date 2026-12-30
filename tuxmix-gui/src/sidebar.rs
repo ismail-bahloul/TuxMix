@@ -838,8 +838,8 @@ fn store_row(
 /// The rest of TotalMix's panel was dropped rather than shown as dead
 /// switches: "routing: free" (editing several submixes at once) and
 /// "show: trim" have no counterpart here. "meters" (TotalMix's "post FX")
-/// shows when the driver can switch the unit's meters, "level" (its
-/// "RMS") when the unit reports RMS levels.
+/// shows when the driver can switch the unit's meters; "level" (its
+/// "RMS"), "scale" and "RMS +3 dB" when the unit reports RMS levels.
 fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let header = panel_header(Panel::Options, state.sidebar_panels_open.options, scale);
     if !state.sidebar_panels_open.options {
@@ -912,30 +912,34 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         ));
     }
 
-    body = body.push(options_row(
-        "level",
-        pick_list(
-            MeterMode::ALL,
-            Some(state.meter_settings.mode),
-            Message::SetMeterMode,
-        )
-        .width(Length::Fill)
-        .text_size(theme::TEXT_SM * scale)
-        .into(),
-        scale,
-    ));
-    body = body.push(options_row(
-        "scale",
-        pick_list(
-            KScale::ALL,
-            Some(state.meter_settings.scale),
-            Message::SetMeterScale,
-        )
-        .width(Length::Fill)
-        .text_size(theme::TEXT_SM * scale)
-        .into(),
-        scale,
-    ));
+    // Without RMS levels only the peak hold applies (see `for_unit`).
+    let has_rms = state.device.rms_levels().is_some();
+    if has_rms {
+        body = body.push(options_row(
+            "level",
+            pick_list(
+                MeterMode::ALL,
+                Some(state.meter_settings.mode),
+                Message::SetMeterMode,
+            )
+            .width(Length::Fill)
+            .text_size(theme::TEXT_SM * scale)
+            .into(),
+            scale,
+        ));
+        body = body.push(options_row(
+            "scale",
+            pick_list(
+                KScale::ALL,
+                Some(state.meter_settings.scale),
+                Message::SetMeterScale,
+            )
+            .width(Length::Fill)
+            .text_size(theme::TEXT_SM * scale)
+            .into(),
+            scale,
+        ));
+    }
     body = body.push(options_row(
         "hold (s)",
         pick_list(
@@ -948,20 +952,22 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .into(),
         scale,
     ));
-    body = body.push(options_row(
-        "RMS +3 dB",
-        segmented_row(
-            "off",
-            "on",
-            !state.meter_settings.rms_calibrated(),
-            (state.meter_settings.scale == KScale::Off)
-                .then_some(Message::SetMeterRmsCalibration(false)),
-            (state.meter_settings.scale == KScale::Off)
-                .then_some(Message::SetMeterRmsCalibration(true)),
+    if has_rms {
+        body = body.push(options_row(
+            "RMS +3 dB",
+            segmented_row(
+                "off",
+                "on",
+                !state.meter_settings.rms_calibrated(),
+                (state.meter_settings.scale == KScale::Off)
+                    .then_some(Message::SetMeterRmsCalibration(false)),
+                (state.meter_settings.scale == KScale::Off)
+                    .then_some(Message::SetMeterRmsCalibration(true)),
+                scale,
+            ),
             scale,
-        ),
-        scale,
-    ));
+        ));
+    }
 
     panel(header, body, scale)
 }

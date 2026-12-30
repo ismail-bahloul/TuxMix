@@ -126,6 +126,19 @@ impl MeterSettings {
         self
     }
 
+    /// What a unit can show: without RMS levels, the plain peak meters.
+    /// The saved choice stays for a unit that has them.
+    pub fn for_unit(self, has_rms: bool) -> Self {
+        if has_rms {
+            self
+        } else {
+            Self {
+                peak_hold_s: self.peak_hold_s,
+                ..Self::default()
+            }
+        }
+    }
+
     pub fn rms_calibrated(self) -> bool {
         self.rms_plus3 || self.scale != KScale::Off
     }
@@ -239,6 +252,11 @@ impl MeterAnim {
     /// at.
     pub fn has_signal(&self) -> bool {
         self.value > crate::widgets::fader::SIGNAL_LEVEL
+    }
+
+    /// Whether the last step was in the combined RMS and peak mode.
+    pub fn is_combined(&self) -> bool {
+        self.settings.mode == MeterMode::Combined
     }
 
     pub fn readout(&self) -> MeterReadout {

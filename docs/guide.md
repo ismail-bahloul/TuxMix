@@ -34,7 +34,13 @@ a simulated device, no hardware needed.
 
 In **Options**, choose **Peak** or **RMS** for individual left and right
 readings. **RMS + peak** shows a smoothed RMS bar and a held peak marker
-together. A channel with no RMS data shows its peak only.
+together.
+
+The RMS modes, K scales and calibration need the unit's own RMS levels. On a
+Babyface Pro that takes proprietary mode, the kernel driver, and access to
+the unit's USB meters. The packages install the udev rule for that access;
+otherwise see [Building from source](#building-from-source). Without RMS
+levels TuxMix hides these options, shows peaks, and keeps your saved choice.
 
 In combined mode, **P** and **R** show the highest peak and highest
 smoothed RMS since reset. A linked strip shows the larger value for each
@@ -135,7 +141,7 @@ sudo install -Dm644 tools/udev/70-tuxmix.rules /etc/udev/rules.d/70-tuxmix.rules
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-The kernel driver path (ALSA) does not need it.
+The kernel driver path (ALSA) needs it only for the unit's own meters.
 
 ## Releasing
 
