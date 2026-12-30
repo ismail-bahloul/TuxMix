@@ -851,6 +851,13 @@ struct GainKnob {
     dismissed: bool,
 }
 
+/// Whether an output level (1.0 = 0 dB) is at the bottom or the top of the
+/// unit's masters, where a click of the knob may not move it. The top is
+/// +6 dB, 1.995, and the step below it 1.884.
+fn at_an_end(volume: f32) -> bool {
+    volume <= 0.0 || volume > 1.94
+}
+
 impl GainKnob {
     fn step(&mut self, now: std::time::Instant, read: KnobRead) {
         let Some((pair, false)) = read.pair else {
@@ -2298,7 +2305,7 @@ impl BabyfacePro {
         let output_stuck = self
             .outputs
             .get(out * 2)
-            .is_some_and(|o| o.mute || o.volume <= 0.0 || o.volume >= 1.0);
+            .is_some_and(|o| o.mute || at_an_end(o.volume));
         self.gain_knob.step(
             std::time::Instant::now(),
             KnobRead {
@@ -4099,6 +4106,17 @@ mod tests {
         }
         // No turn at all.
         assert_eq!(asked(&[r(7, 0.5, ask), r(7, 0.5, ask), r(7, 0.5, ask)]), None);
+    }
+
+    /// An output at 0 dB, where most are, is not at its top: the question
+    /// never came with one (seen on a Pro FS, 2026-12-30).
+    #[test]
+    fn an_output_at_unity_can_still_move() {
+        let db = |db: f32| 10f32.powf(db / 20.0);
+        for free in [db(-90.0), db(0.0), db(5.5)] {
+            assert!(!at_an_end(free), "{free}");
+        }
+        assert!(at_an_end(0.0) && at_an_end(db(6.0)));
     }
 
     #[test]
