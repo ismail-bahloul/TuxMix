@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.4 (2026-12-30)
 
 ### Added
 - Combined RMS bars and peak markers, K-20/K-14/K-12 scales, optional
