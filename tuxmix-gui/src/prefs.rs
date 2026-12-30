@@ -86,6 +86,7 @@ pub struct Prefs {
     pub meter_post_fx: Option<bool>,
     /// The meters on RMS rather than peak. Only an opt-in is written.
     pub meter_rms: Option<bool>,
+    pub meters: Option<crate::metering::MeterSettings>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,
     /// Run the OSC control surface (loopback only), as `--osc` does. Only
@@ -186,6 +187,7 @@ mod tests {
             keep_cpu_awake: Some(true),
             meter_post_fx: Some(true),
             meter_rms: Some(true),
+            meters: Some(crate::metering::MeterSettings::default()),
             remote_server: Some(true),
             osc: Some(true),
             osc_rme: Some(true),

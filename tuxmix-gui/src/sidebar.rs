@@ -12,7 +12,7 @@
 //! Control Strip documentation, this app and the kernel driver, and either
 //! made real (`F`, "2 rows", `DIM`) or removed (see `GUI-NOTES.md`).
 
-use iced::widget::{button, column, container, mouse_area, row, text};
+use iced::widget::{button, column, container, mouse_area, pick_list, row, text};
 use iced::{Color, Element, Length};
 
 use tuxmix_core::ChannelId;
@@ -926,6 +926,19 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             scale,
         ));
     }
+
+    body = body.push(options_row(
+        "hold (s)",
+        pick_list(
+            [0.5_f32, 1.0, 2.0, 3.0, 5.0, 9.9],
+            Some(state.meter_settings.peak_hold_s),
+            Message::SetMeterPeakHold,
+        )
+        .width(Length::Fill)
+        .text_size(theme::TEXT_SM * scale)
+        .into(),
+        scale,
+    ));
 
     panel(header, body, scale)
 }

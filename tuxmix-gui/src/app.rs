@@ -24,6 +24,7 @@ use tuxmix_core::{
     Sensitivity,
 };
 
+use crate::metering::MeterSettings;
 use crate::about;
 use crate::matrix;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
@@ -142,9 +143,11 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
             }
             r
         });
+    let hold = std::time::Duration::from_secs_f32(state.meter_settings.peak_hold_s);
     let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
         for (i, m) in meters.iter_mut().enumerate() {
             let peak = peaks.get(i).copied().unwrap_or(0.0);
+            m.peak_hold = hold;
             match rms.filter(|r| !r.is_empty()) {
                 Some(r) => m.step_elapsed_over(r.get(i).copied().unwrap_or(0.0), peak),
                 None => m.step_elapsed(peak),
@@ -1360,6 +1363,7 @@ pub enum Message {
     SetMeterPostFx(bool),
     /// The Options panel's meters "RMS" (see `TuxMix::meter_rms`).
     SetMeterRms(bool),
+    SetMeterPeakHold(f32),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
     /// Services the TotalMix Remote server, every `remote::TICK` while on.
@@ -1963,6 +1967,7 @@ pub struct TuxMix {
     /// the unit's RMS levels instead of the peaks; OVR still follows the
     /// peaks, as in TotalMix FX.
     pub meter_rms: bool,
+    pub meter_settings: MeterSettings,
     /// The request held right now, see `sync_cpu_awake`.
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
@@ -2285,10 +2290,11 @@ pub struct MeterAnim {
     /// was last cleared. Set from the raw reading, not the smoothed
     /// `value`, which would ride over a clip of a few milliseconds.
     pub clipped: bool,
-    /// The loudest raw reading in the last `PEAK_HOLD` (or the latest one
+    /// The loudest raw reading during the selected hold time (or the latest one
     /// once that has passed): the number TotalMix prints over each meter.
     peak: f32,
     peak_at: Instant,
+    peak_hold: std::time::Duration,
 }
 
 /// How long the numeric peak keeps its value (TotalMix FX's "Peak hold"
@@ -2309,6 +2315,7 @@ impl MeterAnim {
             clipped: false,
             peak: 0.0,
             peak_at: Instant::now(),
+            peak_hold: PEAK_HOLD,
         }
     }
 
@@ -2376,7 +2383,7 @@ impl MeterAnim {
             self.clipped = true;
         }
         let now = Instant::now();
-        if target >= self.peak || now.duration_since(self.peak_at) > PEAK_HOLD {
+        if target >= self.peak || now.duration_since(self.peak_at) > self.peak_hold {
             self.peak = target;
             self.peak_at = now;
         }
@@ -2512,6 +2519,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         keep_cpu_awake: false,
         meter_post_fx: false,
         meter_rms: false,
+        meter_settings: MeterSettings::default(),
         cpu_awake: None,
         cpu_awake_error: None,
         remote_enabled: false,
@@ -2738,6 +2746,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         meter_post_fx: state.meter_post_fx.then_some(true),
         meter_rms: state.meter_rms.then_some(true),
+        meters: Some(state.meter_settings),
         remote_server: state.remote_enabled.then_some(true),
         osc: state.osc_on.then_some(true),
         osc_rme: (state.osc_dialect == osc::Dialect::Rme).then_some(true),
@@ -2831,6 +2840,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.meter_post_fx = prefs.meter_post_fx.unwrap_or(false);
     state.meter_rms = prefs.meter_rms.unwrap_or(false);
+    state.meter_settings = prefs.meters.unwrap_or_default().sanitized();
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     // `--osc` on the command line wins over the saved switch.
@@ -3056,6 +3066,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterRms(_)
+            | Message::SetMeterPeakHold(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
@@ -4051,6 +4062,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterRms(_)
+            | Message::SetMeterPeakHold(_)
             | Message::ScrollRow(..)
             | Message::RowScrolled(..)
             | Message::ScrollPage(_)
@@ -4507,6 +4519,10 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             sync_meter_post_fx(state);
         }
         Message::SetMeterRms(on) => state.meter_rms = on,
+        Message::SetMeterPeakHold(seconds) => {
+            state.meter_settings.peak_hold_s = seconds;
+            state.meter_settings = state.meter_settings.sanitized();
+        }
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
@@ -13148,6 +13164,22 @@ mod tests {
             Some(Message::ToggleFlyout(b, strip::FlyoutKind::Route)),
         );
         assert!(!route_popover_open(&state));
+    }
+
+    #[test]
+    fn peak_hold_is_saved_and_applies_to_an_existing_peak() {
+        let mut state = new(true, None, None);
+        super::step_meters(&mut state, &[0.5], &[], &[]);
+        state.input_meters[0].peak_at -= std::time::Duration::from_secs(1);
+        super::step_meters(&mut state, &[0.1], &[], &[]);
+        assert_eq!(state.input_meters[0].peak_label(), "-6.0");
+        let _ = update(&mut state, Message::SetMeterPeakHold(0.5));
+        super::step_meters(&mut state, &[0.1], &[], &[]);
+        assert_eq!(state.input_meters[0].peak_label(), "-20.0");
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, super::prefs_of(&state));
+        assert_eq!(fresh.meter_settings.peak_hold_s, 0.5);
+        assert!(state.undo_stack.is_empty());
     }
 
     #[test]
