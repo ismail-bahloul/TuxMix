@@ -26,6 +26,8 @@ use tuxmix_core::{
 
 use crate::about;
 use crate::matrix;
+use crate::metering::{KScale, MeterMode, MeterSettings};
+pub(crate) use crate::metering::MeterAnim;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
 use tuxmix_remote::mixer::Command as RemoteCommand;
 use crate::scenes::{load_scene_file, save_scene_file};
@@ -127,13 +129,12 @@ fn sync_meter_post_fx(state: &mut TuxMix) {
     }
 }
 
-/// Moves every meter to the peaks just read, or with the meters on RMS
-/// to the unit's RMS levels (OVR still from the peaks). A bank the unit
-/// gives no RMS for shows its peaks; outputs without their own RMS get it
-/// from the mix, as their peaks do.
+/// Read RMS alongside raw peaks only in modes that use it. A unit without
+/// RMS levels gets the plain peak meters, whatever mode is saved.
+/// Banks without RMS fall back to peaks; estimated outputs use the same mix
+/// calculation upstream uses for peak readings.
 fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &[f32]) {
-    let rms = state
-        .meter_rms
+    let rms = (state.meter_settings.mode != MeterMode::Peak)
         .then(|| state.device.rms_levels())
         .flatten()
         .map(|mut r| {
@@ -142,13 +143,12 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
             }
             r
         });
+    let settings = state.meter_settings.shown(rms.is_some());
     let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
         for (i, m) in meters.iter_mut().enumerate() {
             let peak = peaks.get(i).copied().unwrap_or(0.0);
-            match rms.filter(|r| !r.is_empty()) {
-                Some(r) => m.step_elapsed_over(r.get(i).copied().unwrap_or(0.0), peak),
-                None => m.step_elapsed(peak),
-            }
+            let rms = rms.and_then(|r| r.get(i)).copied();
+            m.step_reading(peak, rms, settings);
         }
     };
     step(
@@ -166,6 +166,17 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
         outputs,
         rms.as_ref().map(|r| &r.outputs),
     );
+}
+
+fn reset_meter_readouts(state: &mut TuxMix) {
+    for meter in state
+        .input_meters
+        .iter_mut()
+        .chain(&mut state.playback_meters)
+        .chain(&mut state.output_meters)
+    {
+        meter.reset_readout();
+    }
 }
 
 /// Whether Dim is on, wherever the Main is.
@@ -1358,8 +1369,14 @@ pub enum Message {
     /// The Options panel's meters row: before (`false`) or after the
     /// inputs' EQ, TotalMix's "post FX".
     SetMeterPostFx(bool),
-    /// The Options panel's meters "RMS" (see `TuxMix::meter_rms`).
-    SetMeterRms(bool),
+    /// The Options panel's meters "level": peak or RMS.
+    SetMeterMode(MeterMode),
+    /// The Settings window's "Meters" page. What only shows with RMS bars
+    /// turns them on, so the choice is seen at once.
+    SetMeterPeakMarker(bool),
+    SetMeterScale(KScale),
+    SetMeterRmsCalibration(bool),
+    SetMeterPeakHold(f32),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
     /// Services the TotalMix Remote server, every `remote::TICK` while on.
@@ -1965,10 +1982,8 @@ pub struct TuxMix {
     /// The Options panel's meters "post FX": the unit's input meters after
     /// the EQ (see `sync_meter_post_fx`).
     pub meter_post_fx: bool,
-    /// The Options panel's meters "RMS": the meters' bars and numbers show
-    /// the unit's RMS levels instead of the peaks; OVR still follows the
-    /// peaks, as in TotalMix FX.
-    pub meter_rms: bool,
+    /// Meter display settings. OVR always follows uncalibrated peaks.
+    pub meter_settings: MeterSettings,
     /// The request held right now, see `sync_cpu_awake`.
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
@@ -2261,155 +2276,6 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
 /// forever.
 const OSC_LOG_MAX: usize = 500;
 
-/// Matches the `Tick` subscription interval below — the release curve is
-/// timed in real milliseconds rather than "per tick" so it stays correct if
-/// that interval ever changes.
-const METER_TICK_MS: f32 = 50.0;
-/// Fast rise — a meter should jump to a new peak almost instantly so
-/// transients don't feel muted.
-const METER_ATTACK: f32 = 0.7;
-/// Release rate right after a peak: falls quickly at first...
-const METER_RELEASE_START: f32 = 0.22;
-/// ...decelerating to a gentle final approach as it settles, instead of
-/// falling at one constant rate the whole way down. This ease-out shape
-/// (fast-then-gentle) is the same curve easyeffects animates its meters
-/// with (a 300ms cubic ease-out) — it's what reads as a real analog needle
-/// settling rather than a value sliding down at a fixed speed.
-const METER_RELEASE_END: f32 = 0.04;
-/// Time to go from `METER_RELEASE_START` to `METER_RELEASE_END` after a peak.
-const METER_RELEASE_MS: f32 = 300.0;
-
-/// Per-channel VU ballistics state.
-#[derive(Clone, Copy, Debug)]
-pub struct MeterAnim {
-    /// Value as of the *previous* `step` — the start of the current
-    /// keyframe transition `MeterFrame` interpolates from.
-    prev_value: f32,
-    value: f32,
-    /// When `value` was last computed — the display layer (`MeterFrame`)
-    /// uses this to interpolate a smooth in-between value at full display
-    /// refresh rate instead of jumping once per `Tick`.
-    last_step_at: Instant,
-    /// Time since the level last rose (i.e. since the last peak) — drives
-    /// the release ease-out curve. Clamped at `METER_RELEASE_MS`, meaning
-    /// "fully settled into the tail rate".
-    release_elapsed_ms: f32,
-    /// The channel touched full scale (`CLIP_LEVEL`) since its clip LED
-    /// was last cleared. Set from the raw reading, not the smoothed
-    /// `value`, which would ride over a clip of a few milliseconds.
-    pub clipped: bool,
-    /// The loudest raw reading in the last `PEAK_HOLD` (or the latest one
-    /// once that has passed): the number TotalMix prints over each meter.
-    peak: f32,
-    peak_at: Instant,
-}
-
-/// How long the numeric peak keeps its value (TotalMix FX's "Peak hold"
-/// preference, 2.0 s by default).
-const PEAK_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// A raw reading at or above this is a clip: 0 dBFS, give or take the
-/// float rounding of a full-scale sample.
-const CLIP_LEVEL: f32 = 0.999;
-
-impl MeterAnim {
-    fn new() -> Self {
-        Self {
-            prev_value: 0.0,
-            value: 0.0,
-            last_step_at: Instant::now(),
-            release_elapsed_ms: METER_RELEASE_MS,
-            clipped: false,
-            peak: 0.0,
-            peak_at: Instant::now(),
-        }
-    }
-
-    /// The held peak in dBFS, "OVR" when the channel clipped since its LED
-    /// was cleared, "UFL" for digital silence.
-    pub fn peak_label(&self) -> String {
-        if self.clipped {
-            return "OVR".to_string();
-        }
-        if self.peak < 1e-7 {
-            return "UFL".to_string();
-        }
-        let db = rounded_db(self.peak).max(-120.0);
-        // Three digits and a tenth would not fit half a strip.
-        if db <= -100.0 {
-            format!("{db:.0}")
-        } else {
-            format!("{db:.1}")
-        }
-    }
-
-    /// Whether the meter shows any signal: the level its signal LED lights
-    /// at.
-    pub fn has_signal(&self) -> bool {
-        self.value > fader::SIGNAL_LEVEL
-    }
-
-    pub fn frame(&self) -> fader::MeterFrame {
-        fader::MeterFrame {
-            prev: self.prev_value,
-            value: self.value,
-            peak: self.peak,
-            since: self.last_step_at,
-        }
-    }
-
-    /// One nominal tick (`METER_TICK_MS`): what the ballistics were tuned
-    /// with, and what the tests step by.
-    #[cfg(test)]
-    fn step(&mut self, target: f32) {
-        self.step_for(target, METER_TICK_MS);
-    }
-
-    /// Steps by the time really elapsed since the last step. The attack
-    /// and release factors are per nominal tick; a tick that is faster or
-    /// slower (the UI ticks at 30 Hz with a signal, 2 Hz at rest) must not
-    /// make a meter rise or fall faster or slower, so the factor is raised
-    /// to the elapsed/nominal ratio.
-    fn step_elapsed(&mut self, target: f32) {
-        self.step_elapsed_over(target, target);
-    }
-
-    /// Steps the bar and the number to `target` while the OVR LED follows
-    /// `peak`: the RMS meters, whose level never reaches full scale.
-    fn step_elapsed_over(&mut self, target: f32, peak: f32) {
-        let dt = self.last_step_at.elapsed().as_secs_f32() * 1000.0;
-        if peak >= CLIP_LEVEL {
-            self.clipped = true;
-        }
-        self.step_for(target, dt.clamp(1.0, 250.0));
-    }
-
-    fn step_for(&mut self, target: f32, dt_ms: f32) {
-        if target >= CLIP_LEVEL {
-            self.clipped = true;
-        }
-        let now = Instant::now();
-        if target >= self.peak || now.duration_since(self.peak_at) > PEAK_HOLD {
-            self.peak = target;
-            self.peak_at = now;
-        }
-        self.prev_value = self.value;
-        let ratio = dt_ms / METER_TICK_MS;
-        let eff = |alpha: f32| 1.0 - (1.0 - alpha).powf(ratio);
-        if target >= self.value {
-            self.value += (target - self.value) * eff(METER_ATTACK);
-            self.release_elapsed_ms = 0.0;
-        } else {
-            self.release_elapsed_ms = (self.release_elapsed_ms + dt_ms).min(METER_RELEASE_MS);
-            let t = self.release_elapsed_ms / METER_RELEASE_MS;
-            let alpha = METER_RELEASE_END
-                + (METER_RELEASE_START - METER_RELEASE_END) * (1.0 - t) * (1.0 - t);
-            self.value += (target - self.value) * eff(alpha);
-        }
-        self.last_step_at = Instant::now();
-    }
-}
-
 pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -> TuxMix {
     let mut device_hint = None;
     let mut device = if mock {
@@ -2524,7 +2390,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
         meter_post_fx: false,
-        meter_rms: false,
+        meter_settings: MeterSettings::default(),
         cpu_awake: None,
         cpu_awake_error: None,
         remote_enabled: false,
@@ -2763,7 +2629,8 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         cue_to_phones: state.cue_to_phones.then_some(true),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         meter_post_fx: state.meter_post_fx.then_some(true),
-        meter_rms: state.meter_rms.then_some(true),
+        meter_rms: None,
+        meters: Some(state.meter_settings),
         remote_server: state.remote_enabled.then_some(true),
         osc: state.osc_on.then_some(true),
         osc_rme: (state.osc_dialect == osc::Dialect::Rme).then_some(true),
@@ -2861,7 +2728,17 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.cue_to_phones = prefs.cue_to_phones.unwrap_or(false);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.meter_post_fx = prefs.meter_post_fx.unwrap_or(false);
-    state.meter_rms = prefs.meter_rms.unwrap_or(false);
+    state.meter_settings = prefs
+        .meters
+        .unwrap_or_else(|| MeterSettings {
+            mode: if prefs.meter_rms.unwrap_or(false) {
+                MeterMode::Rms
+            } else {
+                MeterMode::Peak
+            },
+            ..MeterSettings::default()
+        })
+        .sanitized();
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     // `--osc` on the command line wins over the saved switch.
@@ -3087,7 +2964,11 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetTalkbackInput(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
-            | Message::SetMeterRms(_)
+            | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
+            | Message::SetMeterPeakHold(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
@@ -3251,22 +3132,30 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
         p.name = label.to_string();
     }
     p.tag_color = strip_tag_color(state, p.cid);
-    // The peak readout over the meter(s): blank where there is no real
-    // reading, so every strip keeps the same height.
+    // Combined mode merges maxima for the pair. Keep separate L/R readings otherwise.
     let (meters, idx) = match p.cid {
         ChannelId::Input(i) => (&state.input_meters, i),
         ChannelId::Playback(i) => (&state.playback_meters, i),
         ChannelId::Output(i) => (&state.output_meters, i),
     };
-    let label = |i: usize, available: bool| {
-        meters
-            .get(i)
-            .filter(|_| available)
-            .map(MeterAnim::peak_label)
-            .unwrap_or_default()
-    };
-    p.peak = label(idx, p.meter_available);
-    p.peak2 = p.meter2.map(|_| label(idx + 1, p.meter2_available));
+    if meters.get(idx).is_some_and(MeterAnim::is_combined) {
+        p.readout = meters.get(idx).filter(|_| p.meter_available).map(MeterAnim::readout);
+        if p.meter2.is_some() && p.meter2_available {
+            if let Some(right) = meters.get(idx + 1).map(MeterAnim::readout) {
+                p.readout = Some(p.readout.map_or(right, |left| left.merge(right)));
+            }
+        }
+    } else {
+        let label = |i: usize, available: bool| {
+            meters
+                .get(i)
+                .filter(|_| available)
+                .map(MeterAnim::peak_label)
+                .unwrap_or_default()
+        };
+        p.peak = label(idx, p.meter_available);
+        p.peak2 = p.meter2.map(|_| label(idx + 1, p.meter2_available));
+    }
     if state.device.has_fx_levels() {
         match p.cid {
             ChannelId::Output(o) => {
@@ -4086,7 +3975,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetAutostart(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
-            | Message::SetMeterRms(_)
+            | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
+            | Message::SetMeterPeakHold(_)
             | Message::ScrollRow(..)
             | Message::RowScrolled(..)
             | Message::ScrollPage(_)
@@ -4552,7 +4445,33 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.meter_post_fx = on;
             sync_meter_post_fx(state);
         }
-        Message::SetMeterRms(on) => state.meter_rms = on,
+        Message::SetMeterMode(mode) => {
+            state.meter_settings.mode = mode;
+        }
+        Message::SetMeterPeakMarker(on) => {
+            state.meter_settings.peak_marker = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+        }
+        Message::SetMeterScale(scale) => {
+            state.meter_settings.scale = scale;
+            if scale != KScale::Off {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+            reset_meter_readouts(state);
+        }
+        Message::SetMeterRmsCalibration(on) => {
+            state.meter_settings.rms_plus3 = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+            reset_meter_readouts(state);
+        }
+        Message::SetMeterPeakHold(seconds) => {
+            state.meter_settings.peak_hold_s = seconds;
+            state.meter_settings = state.meter_settings.sanitized();
+        }
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
@@ -5623,7 +5542,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             };
             let n = if pair { 2 } else { 1 };
             for m in meters.iter_mut().skip(i).take(n) {
-                m.clipped = false;
+                m.reset_readout();
             }
         }
         Message::PointerReleased => {
@@ -8468,6 +8387,7 @@ fn strip_params<'a>(
         clip2: false,
         peak: String::new(),
         peak2: None,
+        readout: None,
         fx_db: None,
         fx_return_pair: 0,
         has_48v: false,
@@ -11529,45 +11449,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn release_decelerates_over_time() {
-        let mut m = MeterAnim::new();
-        m.step(1.0); // reach a peak first
-        let peak = m.frame().value;
-
-        m.step(0.0);
-        let drop_1 = peak - m.frame().value;
-
-        for _ in 0..10 {
-            m.step(0.0);
-        }
-        let before_late = m.frame().value;
-        m.step(0.0);
-        let drop_late = before_late - m.frame().value;
-
-        assert!(
-            drop_1 > drop_late,
-            "first release tick should fall faster than a tick late into the release: {drop_1} vs {drop_late}"
-        );
-    }
-
-    #[test]
-    fn rising_mid_release_cancels_it_and_resets_the_curve() {
-        let mut m = MeterAnim::new();
-        m.step(1.0);
-        m.step(0.0);
-        m.step(0.0);
-        m.step(1.0); // new peak — release curve should restart from here
-        assert_eq!(m.release_elapsed_ms, 0.0);
-    }
-
-    // ── Right sidebar: Undo/Redo, Groups, Layout ──────────────────────
-    // Interactive click-testing (`--mock` + synthetic clicks) turned out
-    // to be unreliable in this sandbox for this pass — see the
-    // `project_bus_redesign_2026_09` memory. These exercise the same
-    // `update()` codepath a real click would, directly, which needs no
-    // window/focus/click-coordinate cooperation from the environment.
-
     /// An output's pan knob is its balance: the far side drops linearly
     /// (TotalMix FX writes the far master only, 2026-12-05), the fader
     /// keeps it, and undo and reset take it back.
@@ -12472,22 +12353,93 @@ mod tests {
         peaks[0] = 0.5;
         peaks[1] = 1.0;
         super::step_meters(&mut state, &peaks, &[], &[]);
-        assert!(state.input_meters[0].peak_label() != "UFL");
-        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+        assert!(state.input_meters[0].readout().peak > 0.0);
+        assert!(state.input_meters[1].clipped);
 
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::SetMeterRms(true));
+        let _ = update(&mut state, Message::SetMeterMode(super::MeterMode::Rms));
         assert!(state.device.rms_levels().is_some());
         super::step_meters(&mut state, &peaks, &[], &[]);
-        // The bar and the number are the (silent) RMS, OVR the peak.
-        assert_eq!(state.input_meters[0].peak_label(), "UFL");
-        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+        // The RMS bar is silent; peak maxima and OVR still track the peaks.
+        assert_eq!(state.input_meters[0].frame().value, 0.0);
+        assert_eq!(state.input_meters[0].readout().peak, 0.5);
+        assert_eq!(state.input_meters[0].readout().rms, Some(0.0));
+        assert!(state.input_meters[1].clipped);
         let prefs = super::prefs_of(&state);
-        assert_eq!(prefs.meter_rms, Some(true));
-        assert!(!is_undoable(&Message::SetMeterRms(true)));
+        assert_eq!(prefs.meters.unwrap().mode, super::MeterMode::Rms);
+        assert!(!is_undoable(&Message::SetMeterMode(super::MeterMode::Rms)));
         let mut fresh = new(true, None, None);
         super::apply_prefs(&mut fresh, prefs);
-        assert!(fresh.meter_rms);
+        assert_eq!(fresh.meter_settings.mode, super::MeterMode::Rms);
+    }
+
+    /// A unit without RMS levels (class-compliant, or no USB access) shows
+    /// the plain peak meters. The saved mode is back with a unit that has
+    /// them.
+    #[test]
+    fn a_unit_without_rms_shows_peaks_and_keeps_the_saved_mode() {
+        use crate::metering::KScale;
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
+        let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
+        let saved = state.meter_settings;
+        let peaks = vec![0.5; state.input_meters.len()];
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+
+        state.device.set_protocol_features(false);
+        assert!(state.device.rms_levels().is_none());
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(!state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::Off);
+        assert_eq!(state.input_meters[0].peak_label(), "-6.0");
+        assert_eq!(state.meter_settings, saved);
+        assert_eq!(super::prefs_of(&state).meters, Some(saved));
+
+        state.device.set_protocol_features(true);
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::K14);
+    }
+
+    #[test]
+    fn meter_preferences_migrate_and_keep_the_new_display_settings() {
+        use crate::metering::{KScale, MeterMode, MeterSettings};
+        let mut state = new(true, None, None);
+        let old = serde_json::from_str::<crate::prefs::Prefs>(r#"{"meter_rms":true}"#).unwrap();
+        super::apply_prefs(&mut state, old);
+        assert_eq!(state.meter_settings.mode, MeterMode::Rms);
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
+        let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
+        assert_eq!(state.meter_settings.mode, MeterMode::Rms);
+        assert_eq!(state.meter_settings.shown(true).mode, MeterMode::Combined);
+        assert!(state.meter_settings.rms_calibrated());
+        assert!(state.undo_stack.is_empty());
+        let encoded = serde_json::to_string(&super::prefs_of(&state)).unwrap();
+        let saved = serde_json::from_str(&encoded).unwrap();
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, saved);
+        assert_eq!(fresh.meter_settings, state.meter_settings);
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Peak));
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::Off);
+        // Back on RMS, the K scale is still there.
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Rms));
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::K14);
+        // Explicit new settings win over the legacy toggle; malformed hold
+        // durations are clamped on load.
+        super::apply_prefs(
+            &mut fresh,
+            crate::prefs::Prefs {
+                meter_rms: Some(true),
+                meters: Some(MeterSettings {
+                    peak_hold_s: -5.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(fresh.meter_settings.mode, MeterMode::Peak);
+        assert_eq!(fresh.meter_settings.peak_hold_s, 0.1);
     }
 
     /// The meters "post FX" option goes to the driver, is kept in the
@@ -13220,8 +13172,7 @@ mod tests {
         m.step(0.01);
         assert_eq!(m.peak_label(), "-20.0");
         // Past the hold it follows the level again.
-        m.peak_at -= super::PEAK_HOLD + std::time::Duration::from_millis(10);
-        m.step(0.01);
+        m.step_for(0.01, 2100.0);
         assert_eq!(m.peak_label(), "-40.0");
         m.step(0.37);
         assert_eq!(m.peak_label(), "-8.6");
@@ -13250,9 +13201,13 @@ mod tests {
         }
         let _ = update(&mut state, Message::ClipReset(ChannelId::Input(0), false));
         assert!(!state.input_meters[0].clipped);
+        assert_eq!(state.input_meters[0].readout().peak, 0.0);
+        assert_eq!(state.input_meters[1].readout().peak, 1.0);
         assert!(state.input_meters[1].clipped);
         let _ = update(&mut state, Message::ClipReset(ChannelId::Input(2), true));
         assert!(!state.input_meters[2].clipped && !state.input_meters[3].clipped);
+        assert_eq!(state.input_meters[2].readout().peak, 0.0);
+        assert_eq!(state.input_meters[3].readout().peak, 0.0);
         assert!(state.undo_stack.is_empty(), "clearing a LED is not an edit");
     }
 

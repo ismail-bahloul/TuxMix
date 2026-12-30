@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- Combined RMS bars and peak markers, K-20/K-14/K-12 scales, optional
+  +3 dB RMS calibration, adjustable peak hold, and resettable peak/RMS
+  maxima in the GUI, in a new "Meters" page of the Settings window. The
+  Options panel keeps its peak/rms switch. See the guide's
+  [meter display section](docs/guide.md#meter-display).
+
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
   TotalMix replacement, and the README says that it is not affiliated with RME.

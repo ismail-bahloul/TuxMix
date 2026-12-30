@@ -5,6 +5,7 @@ TuxMix fits into the Linux audio stack, the workspace layout and the
 project status.
 
 - [Views](#views)
+- [Meter display](#meter-display)
 - [Running in the background](#running-in-the-background)
 - [The Linux audio stack](#the-linux-audio-stack)
 - [Workspace](#workspace)
@@ -28,6 +29,32 @@ playback, clear submixes, and so on). Each one can be undone.
 
 `tuxmix --view quick|mixer|matrix` opens a given view; `--mock` runs against
 a simulated device, no hardware needed.
+
+## Meter display
+
+The **Options** panel switches the meters between **peak** and **rms**. How
+they are drawn is in the Settings window, under **Meters**.
+
+- **Peak hold**: how long the highest level stays, 2 seconds by default.
+- **Peak marker over the RMS bar**: a smoothed RMS bar (300 ms) and a held
+  peak marker together. The marker falls at 12 dB per second after the hold.
+  **P** and **R** over the strip show the highest peak and the highest
+  smoothed RMS since the last reset, on a linked strip the larger of the two
+  channels. Click either to clear both, and OVR.
+- **Scale**: **K-20**, **K-14** or **K-12** puts zero at −20, −14 or
+  −12 dBFS, with the peak marker, +3 dB of RMS calibration and 600 ms of
+  smoothing.
+- **RMS +3 dB**: a sine reads the same in RMS as in peak.
+
+Turning on one of the last three also switches the meters to rms. OVR follows
+the raw peak at every scale. Changing the scale or the calibration resets the
+maxima. These settings are saved and leave audio levels alone.
+
+RMS needs the unit's own RMS levels. On a Babyface Pro that takes proprietary
+mode, the kernel driver, and access to the unit's USB meters. The packages
+install the udev rule for that access; otherwise see
+[Building from source](#building-from-source). Without RMS levels TuxMix shows
+peaks and keeps your saved choice.
 
 ## Running in the background
 
@@ -115,7 +142,7 @@ sudo install -Dm644 tools/udev/70-tuxmix.rules /etc/udev/rules.d/70-tuxmix.rules
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-The kernel driver path (ALSA) does not need it.
+The kernel driver path (ALSA) needs it only for the unit's own meters.
 
 ## Releasing
 
