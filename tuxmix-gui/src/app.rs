@@ -1572,6 +1572,9 @@ pub enum Message {
     Undo,
     /// The Undo button of a notice: undoes, and takes the notice away.
     NoticeUndo,
+    /// The answer to the question about the unit's gain knob
+    /// (`RmeDevice::panel_select_wanted`); `None` is "not now".
+    PanelSelect(usize, Option<tuxmix_core::PanelSelect>),
     /// Mirror of `Undo` against `redo_stack`.
     Redo,
     /// Expands/collapses one of the 4 sidebar panels (each has its own
@@ -4006,6 +4009,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ShowShortcuts
             | Message::ToggleResetMix
             | Message::NoticeUndo
+            | Message::PanelSelect(..)
             | Message::OpenUrl(_)
             | Message::OpenPath(_)
             | Message::SetOsc(_)
@@ -5402,6 +5406,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
 
         // ── Right sidebar ────────────────────────────────────────────
+        Message::PanelSelect(pair, select) => match select {
+            Some(select) => {
+                if let Err(e) = state.device.set_panel_select(pair, select) {
+                    fail(state, "set_panel_select", &e);
+                }
+            }
+            None => state.device.dismiss_panel_select(),
+        },
         Message::NoticeUndo => {
             state.notice = None;
             state.notice_undo = None;
@@ -6519,7 +6531,10 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
             Some((text, at)) => {
                 notice_toast(text, state.notice_undo == Some(*at), state.ui_scale)
             }
-            None => iced::widget::Space::new().into(),
+            None => match state.device.panel_select_wanted() {
+                Some(pair) => panel_select_toast(state, pair),
+                None => iced::widget::Space::new().into(),
+            },
         },
         layer(state.show_channel_layout, || channel_layout_panel(state)),
         // The Settings window and the Reset Mix dialog are modals, above
@@ -7204,6 +7219,46 @@ fn popover<'a>(
     )
 }
 
+/// Which channel SELECT is on, asked once the unit's gain knob was turned
+/// while the driver could not know (`RmeDevice::panel_select_wanted`). The
+/// answer also tells SET, the 48 V button of the unit, where to act, so it
+/// names the inputs.
+fn panel_select_toast(state: &TuxMix, pair: usize) -> Element<'_, Message> {
+    use tuxmix_core::PanelSelect;
+    let scale = state.ui_scale;
+    let (left, right) = (2 * pair + 1, 2 * pair + 2);
+    let answer = |label: String, select| {
+        button(text(label).size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::action_button)
+            .on_press(Message::PanelSelect(pair, select))
+    };
+    toast(
+        column![
+            text("Which input is flashing on the unit?")
+                .size(theme::TEXT_SM * scale)
+                .color(theme::TEXT_PRIMARY),
+            text(
+                "Its gain knob needs to know, and the unit does not say. \
+                 If nothing is flashing, press SELECT first."
+            )
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC),
+            row![
+                answer(format!("AN{left}"), Some(PanelSelect::Left)),
+                answer(format!("AN{right}"), Some(PanelSelect::Right)),
+                answer("Both".into(), Some(PanelSelect::Both)),
+                answer("Not now".into(), None),
+            ]
+            .spacing(theme::SPACE_SM * scale),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_x(iced::Alignment::Center)
+        .into(),
+        scale,
+    )
+}
+
 /// A refused device write, as a small card at the foot of the window. It
 /// takes no clicks (a `Space`-sized layer would levitate the cursor for the
 /// mixer below): the card alone is as big as its text.
@@ -7223,10 +7278,15 @@ fn notice_toast(message: &str, undo: bool, scale: f32) -> Element<'_, Message> {
                 .on_press(Message::NoticeUndo),
         );
     }
+    toast(line.into(), scale)
+}
+
+/// A small card at the foot of the window.
+fn toast(content: Element<'_, Message>, scale: f32) -> Element<'_, Message> {
     container(
-        container(line)
-        .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-        .style(theme::dialog),
+        container(content)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::dialog),
     )
     .padding(theme::SPACE_XL * scale)
     .center_x(Length::Fill)
@@ -14812,6 +14872,33 @@ mod tests {
         assert!(state.show_device_panel);
         let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_device_panel);
+    }
+
+    /// The question about the unit's gain knob (driver #126): the answer
+    /// goes to the device, and is neither an undo step nor a mix change.
+    #[test]
+    fn the_answer_about_select_goes_to_the_unit() {
+        use tuxmix_core::PanelSelect;
+        let mut state = new(true, None, None);
+        let ask = |state: &mut TuxMix| match &mut state.device {
+            super::DeviceHandle::Mock(d) => d.ask_panel_select(1),
+            _ => unreachable!(),
+        };
+        ask(&mut state);
+        assert_eq!(state.device.panel_select_wanted(), Some(1));
+        let _ = super::view(&state, window::Id::unique());
+        let _ = update(&mut state, Message::PanelSelect(1, Some(PanelSelect::Both)));
+        assert_eq!(state.device.panel_select_wanted(), None);
+        match &state.device {
+            super::DeviceHandle::Mock(d) => {
+                assert_eq!(d.panel_select, Some((1, PanelSelect::Both)))
+            }
+            _ => unreachable!(),
+        }
+        ask(&mut state);
+        let _ = update(&mut state, Message::PanelSelect(1, None));
+        assert_eq!(state.device.panel_select_wanted(), None);
+        assert!(state.undo_stack.is_empty() && !state.snapshot_dirty);
     }
 
     #[test]

@@ -10,7 +10,9 @@ use log::info;
 use crate::channel::OutputChannel;
 use crate::channel::*;
 use crate::curves::{fader_db_to_raw, fader_raw_to_db};
-use crate::device::{balance_gains, balance_join, DeviceSettings, RmeDevice, FX_LEVEL_OFF_DB};
+use crate::device::{
+    balance_gains, balance_join, DeviceSettings, PanelSelect, RmeDevice, FX_LEVEL_OFF_DB,
+};
 use crate::error::Error;
 use crate::mixer::AlsaMixer;
 use crate::profile::DeviceProfile;
@@ -806,6 +808,89 @@ fn dim_presses_toggle(prev: i64, now: i64) -> bool {
     delta % 2 == 1
 }
 
+/// The driver's record of what SELECT is on, one control per input pair:
+/// Left, Right, Both, None, Unknown.
+const PANEL_SELECT: &str = "Front Panel Selection";
+const PANEL_SELECT_UNKNOWN: u32 = 4;
+
+/// How long after the first click of a turn the output levels are looked at:
+/// the driver writes the OUT wheel's level in the same poll as the click, but
+/// the read that sees the click can come before it (see [`RESYNC_SETTLE`]).
+const WHEEL_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// What [`GainKnob`] looks at, from one read of the driver's controls.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct KnobRead {
+    /// "Front Panel Wheel": every click moves it, whatever the knob is on.
+    wheel: i64,
+    /// Every output level and mute. The knob on an output moves one.
+    outputs: Vec<(f32, bool)>,
+    /// The input pair the panel is on and, if the driver knows it, what
+    /// SELECT is on there. `None` on Opt, which has no gain, and in MIX.
+    pair: Option<(usize, bool)>,
+    /// The output the panel is on would not move with the knob: it is muted,
+    /// or at one end of its range.
+    output_stuck: bool,
+}
+
+/// Tells the unit's knob turned for an input gain while the driver does not
+/// know which channel SELECT is on. The unit never says: none of the six
+/// registers it answers with moves on a SELECT press apart from the press
+/// itself (ten presses on a Pro FS, 2026-12-30). The driver then puts the
+/// gain back at every click (0.2.15), which looks like a dead knob until
+/// someone tells it, through "Front Panel Selection".
+///
+/// The driver has no control for the panel being on an input or an output,
+/// so a turn that leaves every output level alone is taken for the gain's.
+#[derive(Debug, Default)]
+struct GainKnob {
+    last: Option<KnobRead>,
+    /// When the turn being looked at began, and the read before it.
+    turn: Option<(std::time::Instant, KnobRead)>,
+    wanted: Option<usize>,
+    dismissed: bool,
+}
+
+/// Whether an output level (1.0 = 0 dB) is at the bottom or the top of the
+/// unit's masters, where a click of the knob may not move it. The top is
+/// +6 dB, 1.995, and the step below it 1.884.
+fn at_an_end(volume: f32) -> bool {
+    volume <= 0.0 || volume > 1.94
+}
+
+impl GainKnob {
+    fn step(&mut self, now: std::time::Instant, read: KnobRead) {
+        let Some((pair, false)) = read.pair else {
+            // Known by now, or nothing to know.
+            self.turn = None;
+            self.wanted = None;
+            self.last = Some(read);
+            return;
+        };
+        // The LEDs show another pair now.
+        if self.wanted.is_some_and(|p| p != pair) {
+            self.wanted = None;
+        }
+        if let Some(last) = &self.last {
+            if last.wheel != read.wheel && self.turn.is_none() {
+                self.turn = Some((now, last.clone()));
+            }
+        }
+        if let Some((_, before)) = self
+            .turn
+            .take_if(|(at, _)| now.duration_since(*at) >= WHEEL_SETTLE)
+        {
+            let gain = before.outputs == read.outputs
+                && before.pair == read.pair
+                && !read.output_stuck;
+            if gain && !self.dismissed {
+                self.wanted = Some(pair);
+            }
+        }
+        self.last = Some(read);
+    }
+}
+
 /// What it takes to keep the mix across a replug (see [`crate::replug`]).
 struct Replug {
     /// Which unit this is (see `AlsaMixer::card_unit`), so a mix only goes
@@ -900,6 +985,8 @@ pub struct BabyfacePro {
     /// (MIX engaged, IN selection, OUT selection), see
     /// [`BabyfacePro::panel_selection`].
     panel: Option<(bool, usize, usize)>,
+    /// See [`RmeDevice::panel_select_wanted`].
+    gain_knob: GainKnob,
     /// When to re-read the card once more after a burst of ALSA events,
     /// see [`RESYNC_SETTLE`].
     resync_at: Option<std::time::Instant>,
@@ -2193,6 +2280,41 @@ impl BabyfacePro {
             }
         }
         self.dim_press_count = count;
+        self.read_gain_knob();
+    }
+
+    /// Feeds [`GainKnob`]. Nothing with a driver that has no "Front Panel
+    /// Selection".
+    fn read_gain_knob(&mut self) {
+        let mono = SelemChannelId::mono();
+        let Some((mix, pair, out)) = self.panel else {
+            return;
+        };
+        let wheel = self
+            .mixer
+            .find_selem("Front Panel Wheel", 0)
+            .and_then(|s| s.get_playback_volume(mono).ok());
+        let select = self
+            .mixer
+            .find_selem(PANEL_SELECT, pair as u32)
+            .and_then(|s| s.get_enum_item(mono).ok());
+        let (Some(wheel), Some(select)) = (wheel, select) else {
+            return;
+        };
+        // The driver's own order (`bf_panel_out_pair`): Opt is AS1/2.
+        let output_stuck = self
+            .outputs
+            .get(out * 2)
+            .is_some_and(|o| o.mute || at_an_end(o.volume));
+        self.gain_knob.step(
+            std::time::Instant::now(),
+            KnobRead {
+                wheel,
+                outputs: self.outputs.iter().map(|o| (o.volume, o.mute)).collect(),
+                pair: (pair < 2 && !mix).then_some((pair, select != PANEL_SELECT_UNKNOWN)),
+                output_stuck,
+            },
+        );
     }
 
     /// The front-panel state the driver reports, for the UI to follow:
@@ -2416,6 +2538,7 @@ impl RmeDevice for BabyfacePro {
             hw_last_rms: std::sync::Mutex::new([0; crate::babyface_meters::SLOTS]),
             dim_press_count: None,
             panel: None,
+            gain_knob: GainKnob::default(),
             resync_at: None,
             fx_levels: FxLevels::default(),
             resync_poll_at: Some(std::time::Instant::now() + FIRST_RESYNC),
@@ -3202,6 +3325,31 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
+    fn panel_select_wanted(&self) -> Option<usize> {
+        self.gain_knob.wanted
+    }
+
+    fn set_panel_select(&mut self, pair: usize, select: PanelSelect) -> Result<(), Error> {
+        self.require_proprietary("SELECT")?;
+        let selem = self
+            .mixer
+            .find_selem(PANEL_SELECT, pair as u32)
+            .ok_or_else(|| Error::InvalidChannel(format!("The driver has no {PANEL_SELECT}")))?;
+        let item = match select {
+            PanelSelect::Left => 0,
+            PanelSelect::Right => 1,
+            PanelSelect::Both => 2,
+        };
+        selem.put_enum(SelemChannelId::mono(), item)?;
+        self.gain_knob.wanted = None;
+        Ok(())
+    }
+
+    fn dismiss_panel_select(&mut self) {
+        self.gain_knob.wanted = None;
+        self.gain_knob.dismissed = true;
+    }
+
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("Dim")?;
         if let Some(selem) = self.mixer.find_selem("Dim", 0) {
@@ -3903,6 +4051,85 @@ mod tests {
 
     /// 0 dB on the kernel's class-compliant controls (see `cc_unity`).
     const TEST_UNITY: f32 = 32768.0;
+
+    fn knob_read(wheel: i64, out: f32, pair: Option<(usize, bool)>) -> KnobRead {
+        KnobRead {
+            wheel,
+            outputs: vec![(out, false); 4],
+            pair,
+            output_stuck: false,
+        }
+    }
+
+    /// Reads at 0, 100, 200... ms; what is asked after the last.
+    fn knob_after(knob: &mut GainKnob, reads: &[KnobRead]) -> Option<usize> {
+        let t0 = std::time::Instant::now();
+        for (i, read) in reads.iter().enumerate() {
+            let at = t0 + std::time::Duration::from_millis(100 * i as u64);
+            knob.step(at, read.clone());
+        }
+        knob.wanted
+    }
+
+    /// What noodohs saw (driver #126): the knob on an input gain, SELECT
+    /// not known.
+    #[test]
+    fn a_gain_turn_with_select_unknown_is_asked_about() {
+        let r = |wheel| knob_read(wheel, 0.5, Some((1, false)));
+        let mut knob = GainKnob::default();
+        assert_eq!(knob_after(&mut knob, &[r(0), r(1)]), None, "not yet");
+        let mut knob = GainKnob::default();
+        assert_eq!(knob_after(&mut knob, &[r(0), r(1), r(2), r(2)]), Some(1));
+        // Still there while the knob keeps turning, gone once known.
+        assert_eq!(knob_after(&mut knob, &[r(3), r(4)]), Some(1));
+        let known = knob_read(4, 0.5, Some((1, true)));
+        assert_eq!(knob_after(&mut knob, &[known]), None);
+    }
+
+    #[test]
+    fn other_turns_of_the_knob_ask_nothing() {
+        let asked = |reads: &[KnobRead]| knob_after(&mut GainKnob::default(), reads);
+        let ask = Some((0, false));
+        // An output: its level follows, in the same read or in the next.
+        let r = knob_read;
+        assert_eq!(asked(&[r(0, 0.5, ask), r(1, 0.6, ask), r(1, 0.6, ask)]), None);
+        assert_eq!(
+            asked(&[r(0, 0.5, ask), r(1, 0.5, ask), r(1, 0.6, ask), r(1, 0.6, ask)]),
+            None
+        );
+        // A muted output, which no click moves.
+        let stuck = |wheel| KnobRead { output_stuck: true, ..r(wheel, 0.5, ask) };
+        assert_eq!(asked(&[stuck(0), stuck(1), stuck(1), stuck(1)]), None);
+        // MIX or Opt, and a selection the driver knows.
+        for pair in [None, Some((0, true))] {
+            assert_eq!(asked(&[r(0, 0.5, pair), r(1, 0.5, pair), r(1, 0.5, pair), r(1, 0.5, pair)]), None);
+        }
+        // No turn at all.
+        assert_eq!(asked(&[r(7, 0.5, ask), r(7, 0.5, ask), r(7, 0.5, ask)]), None);
+    }
+
+    /// An output at 0 dB, where most are, is not at its top: the question
+    /// never came with one (seen on a Pro FS, 2026-12-30).
+    #[test]
+    fn an_output_at_unity_can_still_move() {
+        let db = |db: f32| 10f32.powf(db / 20.0);
+        for free in [db(-90.0), db(0.0), db(5.5)] {
+            assert!(!at_an_end(free), "{free}");
+        }
+        assert!(at_an_end(0.0) && at_an_end(db(6.0)));
+    }
+
+    #[test]
+    fn a_dismissed_question_is_not_asked_again() {
+        let r = |wheel, pair| knob_read(wheel, 0.5, Some((pair, false)));
+        let mut knob = GainKnob::default();
+        assert_eq!(knob_after(&mut knob, &[r(0, 0), r(1, 0), r(1, 0), r(1, 0)]), Some(0));
+        // The panel moved to the other pair: its LEDs show that one.
+        assert_eq!(knob_after(&mut knob, &[r(1, 1)]), None);
+        knob.wanted = None;
+        knob.dismissed = true;
+        assert_eq!(knob_after(&mut knob, &[r(2, 1), r(3, 1), r(3, 1), r(3, 1)]), None);
+    }
 
     #[test]
     fn dim_toggles_on_an_odd_number_of_presses_only() {

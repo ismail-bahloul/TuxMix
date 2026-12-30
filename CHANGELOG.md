@@ -7,7 +7,7 @@
   +3 dB RMS calibration, adjustable peak hold, and resettable peak/RMS
   maxima in the GUI, in a new "Meters" page of the Settings window. The
   Options panel keeps its peak/rms switch. See the guide's
-  [meter display section](docs/guide.md#meter-display).
+  [meter display section](docs/guide.md#meter-display) (by davfre, #241).
 
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
@@ -17,6 +17,13 @@
   it can be written (reported by noodohs in #240).
 - GUI: the snapshot in use is lit again at the next launch, with the dot that
   tells the mix has changed since (#240).
+
+### Fixed
+- The gain knob of the unit works once TuxMix knows which input SELECT is on.
+  The unit does not say, and the kernel driver puts the gain back while it does
+  not know, so the knob did nothing, as after plugging the unit in. The GUI now
+  asks which input is flashing when the knob is turned (reported by noodohs in
+  babyface-pro-linux#126).
 
 ## 0.5.3 (2026-12-29)
 
