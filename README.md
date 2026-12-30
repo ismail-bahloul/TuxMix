@@ -4,7 +4,7 @@
 
 # TuxMix
 
-**The TotalMix experience for RME interfaces, native on Linux.**
+**A native Linux mixer for RME audio interfaces.**
 
 [![AUR](https://img.shields.io/aur/version/tuxmix?style=flat-square&logo=archlinux&logoColor=white&label=AUR&color=1793d1)](https://aur.archlinux.org/packages/tuxmix) ![Rust](https://img.shields.io/badge/Rust-iced-b7410e?style=flat-square&logo=rust&logoColor=white) ![Platform](https://img.shields.io/badge/Linux-ALSA%20%C2%B7%20PipeWire-333?style=flat-square&logo=linux&logoColor=white) [![License](https://img.shields.io/badge/license-MIT%20%2F%20GPL--3.0-555?style=flat-square)](docs/guide.md#license)
 
@@ -18,7 +18,8 @@
 
 Routing, gains, monitoring, EQ, FX sends and scenes for RME interfaces,
 without the Windows software. Reverse-engineered from the vendor protocol and
-validated on real hardware.
+validated on real hardware. TuxMix is an independent project, not affiliated
+with RME and not endorsed by them.
 
 > **Supported today:** the Babyface Pro FS. More RME models are the goal,
 > see [Contributing](CONTRIBUTING.md) to help bring yours. Experimental: the
@@ -82,3 +83,5 @@ Until TuxMix drives them, these projects do:
 the USB backend and the ALSA plugin are GPL-3.0, see
 [the license section](docs/guide.md#license). Forks are welcome under either.
 They run under their own name: see [`TRADEMARK.md`](TRADEMARK.md).
+
+RME, Fireface, Babyface and TotalMix are RME's trademarks.

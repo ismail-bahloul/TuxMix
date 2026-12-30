@@ -79,7 +79,7 @@ fn parse_view(args: &[String]) -> Option<app::View> {
 }
 
 const USAGE: &str = "\
-TuxMix - TotalMix-style mixer for RME interfaces
+TuxMix - mixer for RME audio interfaces
 
 Usage: tuxmix [options]
 

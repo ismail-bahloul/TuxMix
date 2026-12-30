@@ -29,7 +29,7 @@ name = "tuxmix"
 maintainer = "Ismaïl Bahloul <ismail@ismailbahloul.com>"
 copyright = "2026, Ismaïl Bahloul"
 license-file = ["../COPYING", "0"]
-extended-description = "Open-source TotalMix replacement for RME audio interfaces on Linux."
+extended-description = "Open-source mixer for RME audio interfaces on Linux."
 section = "sound"
 depends = "$auto"
 assets = [
@@ -48,7 +48,7 @@ assets = [
 [package.metadata.generate-rpm]
 name = "tuxmix"
 license = "GPL-3.0-only"
-summary = "Open-source TotalMix replacement for RME audio interfaces"
+summary = "Open-source mixer for RME audio interfaces"
 assets = [
     { source = "target/release/tuxmix-gui", dest = "/usr/bin/tuxmix", mode = "755" },
     { source = "target/release/tuxmix-tui", dest = "/usr/bin/tuxmix-tui", mode = "755" },

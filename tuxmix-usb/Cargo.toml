@@ -2,7 +2,7 @@
 name = "tuxmix-usb"
 version = "0.5.3"
 edition = "2021"
-description = "Proprietary USB protocol backend for the RME Babyface Pro FS (TotalMix-class control)"
+description = "Proprietary USB protocol backend for the RME Babyface Pro FS"
 license = "GPL-3.0-or-later"
 
 # Deliberately dependency-free: the protocol layer must compile anywhere
