@@ -84,8 +84,10 @@ pub struct Prefs {
     /// The meters after the inputs' EQ ("post FX"). Only an opt-in is
     /// written.
     pub meter_post_fx: Option<bool>,
-    /// The meters on RMS rather than peak. Only an opt-in is written.
+    /// Legacy RMS toggle, read when the new meter settings are absent.
     pub meter_rms: Option<bool>,
+    /// Display-only settings; old meter_rms files are migrated by apply_prefs.
+    pub meters: Option<crate::metering::MeterSettings>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,
     /// Run the OSC control surface (loopback only), as `--osc` does. Only
@@ -111,6 +113,8 @@ pub struct Prefs {
     pub collapsed: Vec<ChannelId>,
     /// The Mixer Layout slot last picked (1-6), lit again at launch.
     pub active_layout: Option<usize>,
+    /// The snapshot in use (1-8) and whether the mix has changed since.
+    pub active_snapshot: Option<(usize, bool)>,
 }
 
 /// Where the preferences live. `None` only if neither `XDG_CONFIG_HOME`
@@ -186,6 +190,7 @@ mod tests {
             keep_cpu_awake: Some(true),
             meter_post_fx: Some(true),
             meter_rms: Some(true),
+            meters: Some(crate::metering::MeterSettings::default()),
             remote_server: Some(true),
             osc: Some(true),
             osc_rme: Some(true),
@@ -202,6 +207,7 @@ mod tests {
             fx_open: Some(false),
             collapsed: vec![ChannelId::Input(2)],
             active_layout: Some(3),
+            active_snapshot: Some((2, true)),
         };
         save(&file, &prefs).unwrap();
         assert_eq!(load(&file), prefs);

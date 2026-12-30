@@ -2,14 +2,31 @@
 
 ## Unreleased
 
-### Fixed
-- Recalling a snapshot or a scene, and undo, set the gain, the pad and the
-  reference level of the inputs again with the kernel driver. They showed for a
-  moment and went back to what the unit had. 48 V is left as it is.
+### Added
+- Combined RMS bars and peak markers, K-20/K-14/K-12 scales, optional
+  +3 dB RMS calibration, adjustable peak hold, and resettable peak/RMS
+  maxima in the GUI, in a new "Meters" page of the Settings window. The
+  Options panel keeps its peak/rms switch. See the guide's
+  [meter display section](docs/guide.md#meter-display) (by davfre, #241).
 
 ### Changed
 - TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
   TotalMix replacement, and the README says that it is not affiliated with RME.
+- GUI: "store" of the snapshots and of the mixer layouts asks for the slot: click
+  it, then the slot to write. A slot is no longer recalled over the mix before
+  it can be written (reported by noodohs in #240).
+- GUI: the snapshot in use is lit again at the next launch, with the dot that
+  tells the mix has changed since (#240).
+
+### Fixed
+- Recalling a snapshot or a scene, and undo, set the gain, the pad and the
+  reference level of the inputs again with the kernel driver. They showed for a
+  moment and went back to what the unit had. 48 V is left as it is.
+- The gain knob of the unit works once TuxMix knows which input SELECT is on.
+  The unit does not say, and the kernel driver puts the gain back while it does
+  not know, so the knob did nothing, as after plugging the unit in. The GUI now
+  asks which input is flashing when the knob is turned (reported by noodohs in
+  babyface-pro-linux#126).
 
 ## 0.5.3 (2026-12-29)
 

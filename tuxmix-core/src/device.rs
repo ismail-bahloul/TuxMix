@@ -169,6 +169,14 @@ pub type SideLevels = Vec<[f32; 2]>;
 ///
 /// The device exposes a matrix (submix) mixer: each input and playback
 /// channel has its own volume and pan towards every hardware output pair.
+/// What the front panel's SELECT is on, in an input pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelSelect {
+    Left,
+    Right,
+    Both,
+}
+
 pub trait RmeDevice {
     /// Human-readable model name (e.g. "Babyface Pro FS"), decorated per
     /// backend for display in the UI (e.g. "Babyface Pro FS (USB)",
@@ -527,6 +535,27 @@ pub trait RmeDevice {
             "The Dim level is not supported on this backend".into(),
         ))
     }
+
+    /// The input pair (0 = AN1/2, 1 = AN3/4) whose gain the unit's own knob
+    /// was turned for while the driver did not know which channel SELECT is
+    /// on: the unit never says, and the driver then puts the gain back.
+    /// Answer with `set_panel_select`, or `dismiss_panel_select`.
+    fn panel_select_wanted(&self) -> Option<usize> {
+        None
+    }
+
+    /// Tells the driver which channel of input pair `pair` the unit's LEDs
+    /// show for SELECT. It follows the presses from there.
+    fn set_panel_select(&mut self, pair: usize, select: PanelSelect) -> Result<(), Error> {
+        let _ = (pair, select);
+        Err(Error::InvalidChannel(
+            "The unit's SELECT is not followed on this backend".into(),
+        ))
+    }
+
+    /// No answer to `panel_select_wanted`: not asked again for this unit
+    /// until it is plugged in again.
+    fn dismiss_panel_select(&mut self) {}
 
     /// Control-room mono: sum the stereo sources into the Main pair
     /// (PH3/4) - TotalMix writes their Main crosspoints at half level on

@@ -265,6 +265,7 @@ impl<Message, const STYLE: u8> canvas::Program<Message> for Knob<Message, STYLE>
                         value: self.value,
                         peak: self.value,
                         since: *now,
+                        ..MeterFrame::still(self.value)
                     };
                 }
                 if display.is_settling(*now) {

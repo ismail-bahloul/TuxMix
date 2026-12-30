@@ -13,6 +13,7 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 use crate::theme;
+use crate::metering::KScale;
 
 fn hash_of(f: impl FnOnce(&mut std::collections::hash_map::DefaultHasher)) -> u64 {
     use std::hash::Hasher;
@@ -48,8 +49,10 @@ const METER_INTERP_MS: f32 = 50.0;
 #[derive(Clone, Copy, Debug)]
 pub struct MeterFrame {
     pub prev: f32,
-    /// Held level shared with the numeric readout.
+    /// Held marker, independent of the running maximum in combined mode.
     pub peak: f32,
+    pub rms: Option<f32>,
+    pub scale: KScale,
     pub value: f32,
     pub since: Instant,
 }
@@ -61,6 +64,8 @@ impl MeterFrame {
         Self {
             prev: value,
             peak: value,
+            rms: None,
+            scale: KScale::Off,
             value,
             since: Instant::now(),
         }
@@ -545,6 +550,8 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                         *display = MeterFrame {
                             prev: display.at(*now),
                             peak: self.value,
+                            rms: None,
+                            scale: KScale::Off,
                             value: self.value,
                             since: *now,
                         };
@@ -612,13 +619,14 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                 )
                     .hash(h);
                 meter_x.to_bits().hash(h);
+                self.meter.scale.hash(h);
             });
             if state.ruler_key.replace(key) != key {
                 state.ruler_cache.clear();
             }
             layers.push(state.ruler_cache.draw(renderer, bounds.size(), |frame| {
                 let ruler_rect = meter_column(meter_x, bounds.height, self.scale);
-                draw_ruler(frame, ruler_rect, self.scale, Some(track_x));
+                draw_ruler(frame, ruler_rect, self.scale, Some(track_x), self.meter.scale);
             }));
         }
 
@@ -742,7 +750,7 @@ fn draw_meter(
 ) {
     // A linked meter shares one background. Keep it through peak hold,
     // including when only the right channel carries signal.
-    let live = |m: MeterFrame, valid| valid && m.value.max(m.peak) > SIGNAL_LEVEL;
+    let live = |m: MeterFrame, valid| valid && m.rms.unwrap_or(m.value).max(m.peak) > SIGNAL_LEVEL;
     if live(level, available) || right.is_some_and(|(m, valid, _)| live(m, valid)) {
         let origin = Point::new(r.center_x() - track_width / 2.0, r.y);
         let size = Size::new(track_width, r.height);
@@ -780,7 +788,13 @@ fn draw_meter_bar(
     available: bool,
     clipping: bool,
 ) {
-    let l = level.shown(Instant::now()).clamp(0.0, 1.0);
+    let l = level.rms.unwrap_or_else(|| level.shown(Instant::now())).clamp(0.0, 1.0);
+    let meter = level.scale;
+    let pos = |level| match meter {
+        KScale::Off => vol_to_t(level),
+        _ => meter.level_position(level),
+    };
+    let db_pos = |db| if meter == KScale::Off { db_to_t(db) } else { meter.position(db) };
     let fill_w = r.width;
     // Never more than half the bar's width: a linked pair's bars are
     // half as wide, and a larger radius would bulge past their sides.
@@ -816,19 +830,24 @@ fn draw_meter_bar(
     }
 
     if l > 0.0 {
-        // Meter and fader share the same scale, with 1.0 at 0 dBFS.
+        // K labels are relative to the selected reference. The fader stays in dB.
         // Fixed color zones, console-style, instead of tinting the whole
         // bar by its peak: with an opaque fill, a hot signal used to turn
         // the entire column red, so "loud" and "clipping" looked alike.
         // Each zone is filled only as far as the level reaches into it.
-        let top = r.y + r.height - r.height * vol_to_t(l);
+        let top = r.y + r.height - r.height * pos(l);
         let mut lower_db = FLOOR_DB;
-        for (upper_db, color) in METER_ZONES {
+        let zones = if meter == KScale::Off {
+            METER_ZONES
+        } else {
+            [(meter.reference_db(), theme::MGREEN), (0.0, theme::YSIM)]
+        };
+        for (upper_db, color) in zones {
             // Stops at the signal LED's hairline, so the fill's square
             // corners never show around the LED's rounded ones.
-            let zone_bottom = (r.y + r.height - r.height * db_to_t(lower_db))
+            let zone_bottom = (r.y + r.height - r.height * db_pos(lower_db))
                 .min(r.y + r.height - (SIGNAL_H + 1.0) * scale);
-            let zone_top = (r.y + r.height - r.height * db_to_t(upper_db)).max(top);
+            let zone_top = (r.y + r.height - r.height * db_pos(upper_db)).max(top);
             if zone_top < zone_bottom {
                 frame.fill(
                     &Path::rectangle(
@@ -845,9 +864,9 @@ fn draw_meter_bar(
         }
     }
 
-    // Use the same held sample as the readout, even between meter ticks.
+    // In combined mode this marker holds the peak above the RMS bar.
     if level.peak > SIGNAL_LEVEL {
-        let y = r.y + r.height * (1.0 - vol_to_t(level.peak.min(1.0)));
+        let y = r.y + r.height * (1.0 - pos(level.peak.min(1.0)));
         let height = scale.max(1.0);
         if y + height < r.y + r.height - (SIGNAL_H + 1.0) * scale {
             frame.fill_rectangle(
@@ -1079,7 +1098,7 @@ fn draw_volume_cap(
 }
 
 /// Compact strips put the tick marks on both sides of the numbers.
-fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>) {
+fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>, meter: KScale) {
     let y_at = |db| r.y + r.height * (1.0 - db_to_t(db));
     let ink = theme::TEXT_SEC;
     let font_size = if track_x.is_none() { 8.5 } else { 7.5 } * scale;
@@ -1103,7 +1122,7 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
         for db in [-15.0, -25.0, -30.0, -50.0, -70.0] {
             tick(db, 1.5, ink);
         }
-    } else {
+    } else if meter == KScale::Off {
         let h = scale.max(1.0);
         let mut mark = |db, offset: f32, width: f32, color| {
             frame.fill_rectangle(
@@ -1125,6 +1144,27 @@ fn draw_ruler(frame: &mut Frame, r: Rectangle, scale: f32, track_x: Option<f32>)
         }
     }
 
+    if meter != KScale::Off {
+        let mut last_y = f32::INFINITY;
+        for db in [-40.0, -30.0, -20.0, -10.0, 0.0, 4.0, -meter.reference_db()] {
+            let y = r.y + r.height * (1.0 - meter.position(db + meter.reference_db()));
+            let y = safe_clamp(y, r.y + 4.0 * scale, r.y + r.height - 4.0 * scale);
+            if last_y - y < font_size * 1.1 {
+                continue;
+            }
+            last_y = y;
+            frame.fill_text(canvas::Text {
+                content: format!("{db:.0}"),
+                position: Point::new(r.center_x(), y),
+                color: if db == 0.0 { theme::STRIP_INK } else { ink },
+                size: font_size.into(),
+                align_x: advanced_text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+        return;
+    }
     for db in [0, -6, -10, -20, -40, -60] {
         if crowded && db == -6 {
             continue;
@@ -1181,7 +1221,7 @@ struct VuMeter<Message> {
 }
 
 impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
-    type State = (canvas::Cache, std::cell::Cell<f32>);
+    type State = (canvas::Cache, std::cell::Cell<(f32, KScale)>);
 
     fn update(
         &self,
@@ -1236,11 +1276,12 @@ impl<Message: Clone> canvas::Program<Message> for VuMeter<Message> {
             self.right,
         );
         let (cache, previous_scale) = state;
-        if previous_scale.replace(self.scale) != self.scale {
+        let key = (self.scale, self.level.scale);
+        if previous_scale.replace(key) != key {
             cache.clear();
         }
         let ruler = cache.draw(renderer, bounds.size(), |frame| {
-            draw_ruler(frame, meter_rect, self.scale, None);
+            draw_ruler(frame, meter_rect, self.scale, None, self.level.scale);
         });
         vec![frame.into_geometry(), ruler]
     }
@@ -1318,6 +1359,8 @@ mod tests {
             prev: 0.2,
             value: 0.8,
             peak: 0.8,
+            rms: None,
+            scale: KScale::Off,
             since: Instant::now(),
         };
         assert!(
@@ -1340,6 +1383,8 @@ mod tests {
             prev: 0.0,
             value: 1.0,
             peak: 1.0,
+            rms: None,
+            scale: KScale::Off,
             since: Instant::now(),
         };
         assert_eq!(f.at(f.since), 0.0);

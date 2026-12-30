@@ -18,6 +18,7 @@ use iced::{Color, Element, Length};
 use tuxmix_core::ChannelId;
 
 use crate::app::{Message, TuxMix};
+use crate::metering::MeterMode;
 use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = MIN_WIDTH;
@@ -713,6 +714,7 @@ fn slot_list<'a>(
     active: Option<usize>,
     dirty: bool,
     stored: &[bool],
+    storing: bool,
     on_press: fn(u8) -> Message,
     scale: f32,
 ) -> Element<'a, Message> {
@@ -721,8 +723,7 @@ fn slot_list<'a>(
     let mut grid = column![];
     for n in 1..=count {
         let is_active = active == Some(n as usize);
-        // An empty slot is still clickable (selecting it is how you
-        // pick where "store" writes), but it reads as empty. Dimmer
+        // An empty slot is still clickable, but it reads as empty. Dimmer
         // than a stored slot, yet clearly above the 0.4 of a disabled
         // control, which it used to be mistaken for.
         let is_stored = stored.get((n - 1) as usize).copied().unwrap_or(false);
@@ -754,10 +755,11 @@ fn slot_list<'a>(
                 .color_maybe(name_color)
                 .into()
         };
-        let tip = if is_stored {
-            format!("Recall {prefix} {n}")
-        } else {
-            "Empty: select it, then store".to_string()
+        let tip = match (storing, is_stored) {
+            (true, true) => format!("Replace {prefix} {n}"),
+            (true, false) => format!("Store to {prefix} {n}"),
+            (false, true) => format!("Recall {prefix} {n}"),
+            (false, false) => "Empty".to_string(),
         };
         // TotalMix's slot: a small LED before the name, lit for the
         // slot in use, half-lit for one that holds something, dark when
@@ -806,29 +808,27 @@ fn slot_list<'a>(
     grid.width(Length::Fill).into()
 }
 
-/// Name the destination before allowing a write.
-fn store_row(
-    prefix: &str,
-    active: Option<usize>,
-    on_press: Message,
-    scale: f32,
-) -> Element<'static, Message> {
-    let label = active.map_or_else(|| "store".to_owned(), |n| format!("store to {prefix} {n}"));
+/// "store": the slot is picked next, so that none is recalled on the way.
+fn store_row(panel: Panel, storing: bool, scale: f32) -> Element<'static, Message> {
     let store = button(
-        text(label)
+        text(if storing { "pick a slot" } else { "store" })
             .size(theme::TEXT_XS * scale)
             .width(Length::Fill)
             .center(),
     )
     .padding(2.0 * scale)
     .width(Length::Fill)
-    .style(theme::strip_switch(false, false, theme::ACCENT, 3.0.into()))
-    .on_press_maybe(active.map(|_| on_press));
-    if active.is_none() {
-        hint(store, "Select a slot to store", scale)
-    } else {
-        store.into()
-    }
+    .style(theme::strip_switch(storing, false, theme::ACCENT, 3.0.into()))
+    .on_press(Message::PickStoreSlot(panel));
+    hint(
+        store,
+        if storing {
+            "Click the slot to store to, or here to cancel"
+        } else {
+            "Store, then click the slot"
+        },
+        scale,
+    )
 }
 
 /// TotalMix's Options panel, cut to what this app can actually do. The
@@ -912,15 +912,16 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     }
 
     // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
+    // How they are drawn is set in the Settings window, "Meters".
     if state.device.rms_levels().is_some() {
         body = body.push(options_row(
             "level",
             segmented_row(
                 "peak",
                 "rms",
-                !state.meter_rms,
-                Some(Message::SetMeterRms(false)),
-                Some(Message::SetMeterRms(true)),
+                state.meter_settings.mode == MeterMode::Peak,
+                Some(Message::SetMeterMode(MeterMode::Peak)),
+                Some(Message::SetMeterMode(MeterMode::Rms)),
                 scale,
             ),
             scale,
@@ -948,21 +949,22 @@ fn snapshots_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_TIGHT * scale)
         .width(Length::Fill);
 
+    let storing = state.storing == Some(Panel::Snapshots);
     body = body.push(slot_list(
         SNAPSHOT_COUNT,
         "Mix",
         state.active_snapshot,
         state.snapshot_dirty,
         &state.stored_snapshots,
-        Message::SnapshotClicked,
+        storing,
+        if storing {
+            Message::SnapshotStoreTo
+        } else {
+            Message::SnapshotClicked
+        },
         scale,
     ));
-    body = body.push(store_row(
-        "Mix",
-        state.active_snapshot,
-        Message::SnapshotStore,
-        scale,
-    ));
+    body = body.push(store_row(Panel::Snapshots, storing, scale));
     body = body.push(
         button(
             text("reset mix")
@@ -1113,6 +1115,7 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_TIGHT * scale)
         .width(Length::Fill);
 
+    let storing = state.storing == Some(Panel::Layout);
     let layouts_stored: Vec<bool> = state.layouts.iter().map(Option::is_some).collect();
     body = body.push(slot_list(
         LAYOUT_COUNT,
@@ -1120,15 +1123,15 @@ fn layout_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         state.active_layout,
         false,
         &layouts_stored,
-        Message::LayoutClicked,
+        storing,
+        if storing {
+            Message::LayoutStoreTo
+        } else {
+            Message::LayoutClicked
+        },
         scale,
     ));
-    body = body.push(store_row(
-        "Layout",
-        state.active_layout,
-        Message::LayoutStore,
-        scale,
-    ));
+    body = body.push(store_row(Panel::Layout, storing, scale));
     let channels = match state.hidden.len() {
         0 => "channel layout".to_string(),
         n => format!("channel layout \u{00b7} {n} hidden"),

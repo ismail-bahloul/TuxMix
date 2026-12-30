@@ -23,6 +23,7 @@ use iced::{Alignment, Background, Color, Element, Length};
 
 
 use crate::app::{Message, ResetMix, TuxMix};
+use crate::metering::KScale;
 use crate::theme;
 
 /// The Settings window's categories, in the order of its sidebar.
@@ -30,12 +31,14 @@ use crate::theme;
 pub enum SettingsPage {
     #[default]
     General,
+    Meters,
     Remote,
     Shortcuts,
 }
 
-const PAGES: [SettingsPage; 3] = [
+const PAGES: [SettingsPage; 4] = [
     SettingsPage::General,
+    SettingsPage::Meters,
     SettingsPage::Remote,
     SettingsPage::Shortcuts,
 ];
@@ -44,6 +47,7 @@ impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
             SettingsPage::General => "General",
+            SettingsPage::Meters => "Meters",
             SettingsPage::Remote => "Remote control",
             SettingsPage::Shortcuts => "Shortcuts",
         }
@@ -302,6 +306,109 @@ fn general_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     )
 }
 
+/// One setting with a few values: its name, a sentence about it, and the
+/// values on the right. Without `on_pick` they are drawn disabled.
+fn choice<T: Copy + PartialEq>(
+    title: &'static str,
+    about: &'static str,
+    values: impl IntoIterator<Item = (T, String)>,
+    now: T,
+    on_pick: Option<fn(T) -> Message>,
+    scale: f32,
+) -> Element<'static, Message> {
+    let mut cells = row![];
+    for (value, label) in values {
+        cells = cells.push(
+            button(text(label).size(theme::TEXT_XS * scale).center())
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::segment_cell(value == now))
+                .on_press_maybe(on_pick.map(|pick| pick(value))),
+        );
+    }
+    row![
+        column![
+            text(title)
+                .color(theme::TEXT_PRIMARY)
+                .size(theme::TEXT_SM * scale),
+            text(about)
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_XS * scale),
+        ]
+        .spacing(theme::SPACE_TIGHT * scale)
+        .width(Length::Fill),
+        container(cells.padding(theme::SPACE_HAIRLINE)).style(theme::segment_track),
+    ]
+    .spacing(theme::SPACE_XL * scale)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// How the meters are drawn. Peak or RMS is picked in the Options panel;
+/// these are set once, so they stay out of it, as TotalMix keeps its peak
+/// hold in the preferences.
+fn meters_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    let m = state.meter_settings;
+    let has_rms = state.device.rms_levels().is_some();
+    let k_scale = m.scale != KScale::Off;
+    let mut rms = Vec::new();
+    if !has_rms {
+        rms.push(
+            text("Not available: these need the unit's own RMS levels, which it gives in proprietary mode, with access to its USB meters.")
+                .color(theme::TEXT_SEC)
+                .size(theme::TEXT_XS * scale)
+                .into(),
+        );
+    }
+    rms.push(setting(
+        "Peak marker over the RMS bar",
+        if k_scale {
+            "Always on with a K scale.".to_string()
+        } else {
+            "Shows the highest peak (P) and RMS (R) too; click them to reset.".to_string()
+        },
+        m.peak_marker || k_scale,
+        (has_rms && !k_scale).then_some(Message::SetMeterPeakMarker),
+        scale,
+    ));
+    rms.push(choice(
+        "Scale",
+        "A K scale puts 0 at -20, -14 or -12 dBFS, and the numbers beside the meter follow it.",
+        KScale::ALL.map(|k| (k, k.to_string())),
+        m.scale,
+        has_rms.then_some(Message::SetMeterScale),
+        scale,
+    ));
+    rms.push(setting(
+        "RMS +3 dB",
+        if k_scale {
+            "Always on with a K scale.".to_string()
+        } else {
+            "A sine reads the same in RMS as in peak.".to_string()
+        },
+        m.rms_calibrated(),
+        (has_rms && !k_scale).then_some(Message::SetMeterRmsCalibration),
+        scale,
+    ));
+    page(
+        vec![
+            group(
+                "PEAK",
+                vec![choice(
+                    "Peak hold",
+                    "How long the highest level stays on the meter, in seconds.",
+                    [0.5_f32, 1.0, 2.0, 3.0, 5.0, 9.9].map(|s| (s, s.to_string())),
+                    m.peak_hold_s,
+                    Some(Message::SetMeterPeakHold),
+                    scale,
+                )],
+                scale,
+            ),
+            group("RMS", rms, scale),
+        ],
+        scale,
+    )
+}
+
 fn cpu_setting(state: &TuxMix, scale: f32) -> Element<'static, Message> {
     // Only the kernel driver path knows when the card plays.
     if state.device.rate_follows_sound_server() {
@@ -537,6 +644,7 @@ pub fn settings_modal(state: &TuxMix) -> Element<'_, Message> {
 
     let body = match state.settings_page {
         SettingsPage::General => general_page(state, scale),
+        SettingsPage::Meters => meters_page(state, scale),
         SettingsPage::Remote => remote_page(state, scale),
         SettingsPage::Shortcuts => shortcuts_page(scale),
     };

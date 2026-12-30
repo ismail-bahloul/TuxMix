@@ -26,6 +26,8 @@ use tuxmix_core::{
 
 use crate::about;
 use crate::matrix;
+use crate::metering::{KScale, MeterMode, MeterSettings};
+pub(crate) use crate::metering::MeterAnim;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
 use tuxmix_remote::mixer::Command as RemoteCommand;
 use crate::scenes::{load_scene_file, save_scene_file};
@@ -127,13 +129,12 @@ fn sync_meter_post_fx(state: &mut TuxMix) {
     }
 }
 
-/// Moves every meter to the peaks just read, or with the meters on RMS
-/// to the unit's RMS levels (OVR still from the peaks). A bank the unit
-/// gives no RMS for shows its peaks; outputs without their own RMS get it
-/// from the mix, as their peaks do.
+/// Read RMS alongside raw peaks only in modes that use it. A unit without
+/// RMS levels gets the plain peak meters, whatever mode is saved.
+/// Banks without RMS fall back to peaks; estimated outputs use the same mix
+/// calculation upstream uses for peak readings.
 fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &[f32]) {
-    let rms = state
-        .meter_rms
+    let rms = (state.meter_settings.mode != MeterMode::Peak)
         .then(|| state.device.rms_levels())
         .flatten()
         .map(|mut r| {
@@ -142,13 +143,12 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
             }
             r
         });
+    let settings = state.meter_settings.shown(rms.is_some());
     let step = |meters: &mut [MeterAnim], peaks: &[f32], rms: Option<&Vec<f32>>| {
         for (i, m) in meters.iter_mut().enumerate() {
             let peak = peaks.get(i).copied().unwrap_or(0.0);
-            match rms.filter(|r| !r.is_empty()) {
-                Some(r) => m.step_elapsed_over(r.get(i).copied().unwrap_or(0.0), peak),
-                None => m.step_elapsed(peak),
-            }
+            let rms = rms.and_then(|r| r.get(i)).copied();
+            m.step_reading(peak, rms, settings);
         }
     };
     step(
@@ -166,6 +166,17 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
         outputs,
         rms.as_ref().map(|r| &r.outputs),
     );
+}
+
+fn reset_meter_readouts(state: &mut TuxMix) {
+    for meter in state
+        .input_meters
+        .iter_mut()
+        .chain(&mut state.playback_meters)
+        .chain(&mut state.output_meters)
+    {
+        meter.reset_readout();
+    }
 }
 
 /// Whether Dim is on, wherever the Main is.
@@ -1358,8 +1369,14 @@ pub enum Message {
     /// The Options panel's meters row: before (`false`) or after the
     /// inputs' EQ, TotalMix's "post FX".
     SetMeterPostFx(bool),
-    /// The Options panel's meters "RMS" (see `TuxMix::meter_rms`).
-    SetMeterRms(bool),
+    /// The Options panel's meters "level": peak or RMS.
+    SetMeterMode(MeterMode),
+    /// The Settings window's "Meters" page. What only shows with RMS bars
+    /// turns them on, so the choice is seen at once.
+    SetMeterPeakMarker(bool),
+    SetMeterScale(KScale),
+    SetMeterRmsCalibration(bool),
+    SetMeterPeakHold(f32),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
     /// Services the TotalMix Remote server, every `remote::TICK` while on.
@@ -1555,6 +1572,9 @@ pub enum Message {
     Undo,
     /// The Undo button of a notice: undoes, and takes the notice away.
     NoticeUndo,
+    /// The answer to the question about the unit's gain knob
+    /// (`RmeDevice::panel_select_wanted`); `None` is "not now".
+    PanelSelect(usize, Option<tuxmix_core::PanelSelect>),
     /// Mirror of `Undo` against `redo_stack`.
     Redo,
     /// Expands/collapses one of the 4 sidebar panels (each has its own
@@ -1622,10 +1642,16 @@ pub enum Message {
     StoreRecall,
     /// Control Room: puts the Main volume back to the stored one.
     RecallMain,
-    /// Recalls "Mix `u8`" (1-8) and marks it as the slot `SnapshotStore`
-    /// will save into.
+    /// Recalls "Mix `u8`" (1-8) and marks it as the slot in use.
     SnapshotClicked(u8),
+    /// Stores into the slot in use (OSC's `/snapshot/save`).
     SnapshotStore,
+    /// Stores into "Mix `u8`" without recalling it, and marks it as the
+    /// slot in use.
+    SnapshotStoreTo(u8),
+    /// A panel's "store": the next click on one of its slots stores there
+    /// instead of recalling it (`TuxMix::storing`). Again: gives up.
+    PickStoreSlot(sidebar::Panel),
     /// Enters/exits group-assignment mode — while active, clicking a
     /// group's mute/solo/fader cell assigns the current multi-selection
     /// (`state.selected`) as that group's membership.
@@ -1634,10 +1660,10 @@ pub enum Message {
     /// Clears the group currently being edited (or all four, if none
     /// is — see the handler).
     GroupClear,
-    /// Recalls "Layout `u8`" (1-6) and marks it as the slot
-    /// `LayoutStore` will save into.
+    /// Recalls "Layout `u8`" (1-6) and marks it as the slot in use.
     LayoutClicked(u8),
-    LayoutStore,
+    /// Stores into "Layout `u8`", see `SnapshotStoreTo`.
+    LayoutStoreTo(u8),
     /// Opens or closes the Channel Layout dialog (hiding strips).
     ToggleChannelLayout,
     /// Opens the Channel Layout with that strip picked out (its
@@ -1959,10 +1985,8 @@ pub struct TuxMix {
     /// The Options panel's meters "post FX": the unit's input meters after
     /// the EQ (see `sync_meter_post_fx`).
     pub meter_post_fx: bool,
-    /// The Options panel's meters "RMS": the meters' bars and numbers show
-    /// the unit's RMS levels instead of the peaks; OVR still follows the
-    /// peaks, as in TotalMix FX.
-    pub meter_rms: bool,
+    /// Meter display settings. OVR always follows uncalibrated peaks.
+    pub meter_settings: MeterSettings,
     /// The request held right now, see `sync_cpu_awake`.
     pub cpu_awake: Option<tuxmix_core::cpu_awake::CpuAwake>,
     /// Why the last request could not be held, shown under the option.
@@ -2072,9 +2096,16 @@ pub struct TuxMix {
     pub layouts: [Option<crate::layouts::Layout>; 6],
     pub active_layout: Option<usize>,
     pub active_snapshot: Option<usize>,
+    /// The panel (Snapshots or Layout) whose "store" waits for a slot, see
+    /// `Message::PickStoreSlot`.
+    pub storing: Option<sidebar::Panel>,
+    /// The unit's snapshot in use and whether the mix has changed since, as
+    /// saved in the preferences: what a simulated session, which has its own
+    /// snapshots, leaves alone.
+    pub saved_snapshot: Option<(usize, bool)>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
-    /// step by `SnapshotStore`.
+    /// step by `SnapshotStoreTo`.
     pub stored_snapshots: [bool; 8],
     /// The simulated device's snapshots. A mock session never touches the
     /// real `Mix n` files (as its auto-save never does): storing there
@@ -2248,155 +2279,6 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
 /// forever.
 const OSC_LOG_MAX: usize = 500;
 
-/// Matches the `Tick` subscription interval below — the release curve is
-/// timed in real milliseconds rather than "per tick" so it stays correct if
-/// that interval ever changes.
-const METER_TICK_MS: f32 = 50.0;
-/// Fast rise — a meter should jump to a new peak almost instantly so
-/// transients don't feel muted.
-const METER_ATTACK: f32 = 0.7;
-/// Release rate right after a peak: falls quickly at first...
-const METER_RELEASE_START: f32 = 0.22;
-/// ...decelerating to a gentle final approach as it settles, instead of
-/// falling at one constant rate the whole way down. This ease-out shape
-/// (fast-then-gentle) is the same curve easyeffects animates its meters
-/// with (a 300ms cubic ease-out) — it's what reads as a real analog needle
-/// settling rather than a value sliding down at a fixed speed.
-const METER_RELEASE_END: f32 = 0.04;
-/// Time to go from `METER_RELEASE_START` to `METER_RELEASE_END` after a peak.
-const METER_RELEASE_MS: f32 = 300.0;
-
-/// Per-channel VU ballistics state.
-#[derive(Clone, Copy, Debug)]
-pub struct MeterAnim {
-    /// Value as of the *previous* `step` — the start of the current
-    /// keyframe transition `MeterFrame` interpolates from.
-    prev_value: f32,
-    value: f32,
-    /// When `value` was last computed — the display layer (`MeterFrame`)
-    /// uses this to interpolate a smooth in-between value at full display
-    /// refresh rate instead of jumping once per `Tick`.
-    last_step_at: Instant,
-    /// Time since the level last rose (i.e. since the last peak) — drives
-    /// the release ease-out curve. Clamped at `METER_RELEASE_MS`, meaning
-    /// "fully settled into the tail rate".
-    release_elapsed_ms: f32,
-    /// The channel touched full scale (`CLIP_LEVEL`) since its clip LED
-    /// was last cleared. Set from the raw reading, not the smoothed
-    /// `value`, which would ride over a clip of a few milliseconds.
-    pub clipped: bool,
-    /// The loudest raw reading in the last `PEAK_HOLD` (or the latest one
-    /// once that has passed): the number TotalMix prints over each meter.
-    peak: f32,
-    peak_at: Instant,
-}
-
-/// How long the numeric peak keeps its value (TotalMix FX's "Peak hold"
-/// preference, 2.0 s by default).
-const PEAK_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// A raw reading at or above this is a clip: 0 dBFS, give or take the
-/// float rounding of a full-scale sample.
-const CLIP_LEVEL: f32 = 0.999;
-
-impl MeterAnim {
-    fn new() -> Self {
-        Self {
-            prev_value: 0.0,
-            value: 0.0,
-            last_step_at: Instant::now(),
-            release_elapsed_ms: METER_RELEASE_MS,
-            clipped: false,
-            peak: 0.0,
-            peak_at: Instant::now(),
-        }
-    }
-
-    /// The held peak in dBFS, "OVR" when the channel clipped since its LED
-    /// was cleared, "UFL" for digital silence.
-    pub fn peak_label(&self) -> String {
-        if self.clipped {
-            return "OVR".to_string();
-        }
-        if self.peak < 1e-7 {
-            return "UFL".to_string();
-        }
-        let db = rounded_db(self.peak).max(-120.0);
-        // Three digits and a tenth would not fit half a strip.
-        if db <= -100.0 {
-            format!("{db:.0}")
-        } else {
-            format!("{db:.1}")
-        }
-    }
-
-    /// Whether the meter shows any signal: the level its signal LED lights
-    /// at.
-    pub fn has_signal(&self) -> bool {
-        self.value > fader::SIGNAL_LEVEL
-    }
-
-    pub fn frame(&self) -> fader::MeterFrame {
-        fader::MeterFrame {
-            prev: self.prev_value,
-            value: self.value,
-            peak: self.peak,
-            since: self.last_step_at,
-        }
-    }
-
-    /// One nominal tick (`METER_TICK_MS`): what the ballistics were tuned
-    /// with, and what the tests step by.
-    #[cfg(test)]
-    fn step(&mut self, target: f32) {
-        self.step_for(target, METER_TICK_MS);
-    }
-
-    /// Steps by the time really elapsed since the last step. The attack
-    /// and release factors are per nominal tick; a tick that is faster or
-    /// slower (the UI ticks at 30 Hz with a signal, 2 Hz at rest) must not
-    /// make a meter rise or fall faster or slower, so the factor is raised
-    /// to the elapsed/nominal ratio.
-    fn step_elapsed(&mut self, target: f32) {
-        self.step_elapsed_over(target, target);
-    }
-
-    /// Steps the bar and the number to `target` while the OVR LED follows
-    /// `peak`: the RMS meters, whose level never reaches full scale.
-    fn step_elapsed_over(&mut self, target: f32, peak: f32) {
-        let dt = self.last_step_at.elapsed().as_secs_f32() * 1000.0;
-        if peak >= CLIP_LEVEL {
-            self.clipped = true;
-        }
-        self.step_for(target, dt.clamp(1.0, 250.0));
-    }
-
-    fn step_for(&mut self, target: f32, dt_ms: f32) {
-        if target >= CLIP_LEVEL {
-            self.clipped = true;
-        }
-        let now = Instant::now();
-        if target >= self.peak || now.duration_since(self.peak_at) > PEAK_HOLD {
-            self.peak = target;
-            self.peak_at = now;
-        }
-        self.prev_value = self.value;
-        let ratio = dt_ms / METER_TICK_MS;
-        let eff = |alpha: f32| 1.0 - (1.0 - alpha).powf(ratio);
-        if target >= self.value {
-            self.value += (target - self.value) * eff(METER_ATTACK);
-            self.release_elapsed_ms = 0.0;
-        } else {
-            self.release_elapsed_ms = (self.release_elapsed_ms + dt_ms).min(METER_RELEASE_MS);
-            let t = self.release_elapsed_ms / METER_RELEASE_MS;
-            let alpha = METER_RELEASE_END
-                + (METER_RELEASE_START - METER_RELEASE_END) * (1.0 - t) * (1.0 - t);
-            self.value += (target - self.value) * eff(alpha);
-        }
-        self.last_step_at = Instant::now();
-    }
-}
-
 pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -> TuxMix {
     let mut device_hint = None;
     let mut device = if mock {
@@ -2511,7 +2393,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         autostart: crate::tray::autostart_enabled(),
         keep_cpu_awake: false,
         meter_post_fx: false,
-        meter_rms: false,
+        meter_settings: MeterSettings::default(),
         cpu_awake: None,
         cpu_awake_error: None,
         remote_enabled: false,
@@ -2551,6 +2433,8 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         layouts: std::array::from_fn(|i| crate::layouts::load_layout_file((i + 1) as u8)),
         active_layout: None,
         active_snapshot: None,
+        storing: None,
+        saved_snapshot: None,
         stored_snapshots: stored_snapshot_slots(simulated),
         mock_snapshots: Default::default(),
         last_cleared_solos: Vec::new(),
@@ -2636,6 +2520,11 @@ fn drop_missing_channels(state: &mut TuxMix) {
 /// the audio engine. What was done in the demo goes with the mock.
 fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     log::info!("Device found");
+    // Out of the demo, the unit's snapshot of the last session is the one in
+    // use. Another model has none.
+    if !state.device.is_mock() {
+        state.saved_snapshot = None;
+    }
     state.device = device;
     state.no_device = None;
     state.device_hint = None;
@@ -2662,8 +2551,8 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.playback_tap_channels = 0;
     state.stored_snapshots = stored_snapshot_slots(false);
     state.mock_snapshots = Default::default();
-    state.active_snapshot = None;
-    state.snapshot_dirty = false;
+    state.storing = None;
+    show_saved_snapshot(state);
     state.undo_stack.clear();
     state.redo_stack.clear();
     // The effect needs the card: start it now that there is one.
@@ -2675,6 +2564,12 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.card_stream = None;
     state.driver_floor = None;
     restore_engine(state);
+}
+
+/// Lights the unit's snapshot of the last session, with its dot.
+fn show_saved_snapshot(state: &mut TuxMix) {
+    state.active_snapshot = state.saved_snapshot.map(|(n, _)| n);
+    state.snapshot_dirty = state.saved_snapshot.is_some_and(|(_, dirty)| dirty);
 }
 
 /// The card is back: the same one carries on from where it was. Another
@@ -2737,7 +2632,8 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         cue_to_phones: state.cue_to_phones.then_some(true),
         keep_cpu_awake: state.keep_cpu_awake.then_some(true),
         meter_post_fx: state.meter_post_fx.then_some(true),
-        meter_rms: state.meter_rms.then_some(true),
+        meter_rms: None,
+        meters: Some(state.meter_settings),
         remote_server: state.remote_enabled.then_some(true),
         osc: state.osc_on.then_some(true),
         osc_rme: (state.osc_dialect == osc::Dialect::Rme).then_some(true),
@@ -2749,6 +2645,11 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
             v
         },
         active_layout: state.active_layout,
+        active_snapshot: if state.device.is_mock() {
+            state.saved_snapshot
+        } else {
+            state.active_snapshot.map(|n| (n, state.snapshot_dirty))
+        },
         strip_colors: state.strip_colors.iter().map(|(&c, &i)| (c, i)).collect(),
         mirrors: state.mirrors.iter().map(|(&t, &s)| (t, s)).collect(),
         engine_force_rate: Some(state.engine_force_rate),
@@ -2830,7 +2731,17 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.cue_to_phones = prefs.cue_to_phones.unwrap_or(false);
     state.keep_cpu_awake = prefs.keep_cpu_awake.unwrap_or(false);
     state.meter_post_fx = prefs.meter_post_fx.unwrap_or(false);
-    state.meter_rms = prefs.meter_rms.unwrap_or(false);
+    state.meter_settings = prefs
+        .meters
+        .unwrap_or_else(|| MeterSettings {
+            mode: if prefs.meter_rms.unwrap_or(false) {
+                MeterMode::Rms
+            } else {
+                MeterMode::Peak
+            },
+            ..MeterSettings::default()
+        })
+        .sanitized();
     sync_meter_post_fx(state);
     state.remote_enabled = prefs.remote_server.unwrap_or(false);
     // `--osc` on the command line wins over the saved switch.
@@ -2846,6 +2757,12 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.hidden = prefs.hidden.iter().copied().collect();
     state.collapsed = prefs.collapsed.iter().copied().collect();
     state.active_layout = prefs.active_layout.filter(|n| (1..=state.layouts.len()).contains(n));
+    state.saved_snapshot = prefs
+        .active_snapshot
+        .filter(|(n, _)| (1..=state.stored_snapshots.len()).contains(n));
+    if !state.device.is_mock() {
+        show_saved_snapshot(state);
+    }
     state.mirrors = prefs
         .mirrors
         .iter()
@@ -2994,12 +2911,7 @@ fn remote_message(state: &mut TuxMix, cmd: RemoteCommand) -> Option<Message> {
     match cmd {
         // Dim may be TuxMix's own (`dim_engaged`), not the unit's.
         Command::Dim(on) => (dim_engaged(state) != on).then_some(Message::DimToggle),
-        // TotalMix stores into the slot the client names; TuxMix's Store
-        // button stores into the active one.
-        Command::SnapshotStore(n) => {
-            state.active_snapshot = Some(n);
-            Some(Message::SnapshotStore)
-        }
+        Command::SnapshotStore(n) => Some(Message::SnapshotStoreTo(n as u8)),
         cmd => crate::remote::message(cmd, &*state.device),
     }
 }
@@ -3055,12 +2967,20 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetTalkbackInput(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
-            | Message::SetMeterRms(_)
+            | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
+            | Message::SetMeterPeakHold(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
             | Message::ShowAllStrips
             | Message::SetStripColor(..)
             | Message::LayoutClicked(_)
+            | Message::LayoutStoreTo(_)
+            | Message::SnapshotClicked(_)
+            | Message::SnapshotStore
+            | Message::SnapshotStoreTo(_)
             | Message::ToggleCollapse(_)
             | Message::MonitorSize(_)
             | Message::RenameCommit
@@ -3215,22 +3135,30 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
         p.name = label.to_string();
     }
     p.tag_color = strip_tag_color(state, p.cid);
-    // The peak readout over the meter(s): blank where there is no real
-    // reading, so every strip keeps the same height.
+    // Combined mode merges maxima for the pair. Keep separate L/R readings otherwise.
     let (meters, idx) = match p.cid {
         ChannelId::Input(i) => (&state.input_meters, i),
         ChannelId::Playback(i) => (&state.playback_meters, i),
         ChannelId::Output(i) => (&state.output_meters, i),
     };
-    let label = |i: usize, available: bool| {
-        meters
-            .get(i)
-            .filter(|_| available)
-            .map(MeterAnim::peak_label)
-            .unwrap_or_default()
-    };
-    p.peak = label(idx, p.meter_available);
-    p.peak2 = p.meter2.map(|_| label(idx + 1, p.meter2_available));
+    if meters.get(idx).is_some_and(MeterAnim::is_combined) {
+        p.readout = meters.get(idx).filter(|_| p.meter_available).map(MeterAnim::readout);
+        if p.meter2.is_some() && p.meter2_available {
+            if let Some(right) = meters.get(idx + 1).map(MeterAnim::readout) {
+                p.readout = Some(p.readout.map_or(right, |left| left.merge(right)));
+            }
+        }
+    } else {
+        let label = |i: usize, available: bool| {
+            meters
+                .get(i)
+                .filter(|_| available)
+                .map(MeterAnim::peak_label)
+                .unwrap_or_default()
+        };
+        p.peak = label(idx, p.meter_available);
+        p.peak2 = p.meter2.map(|_| label(idx + 1, p.meter2_available));
+    }
     if state.device.has_fx_levels() {
         match p.cid {
             ChannelId::Output(o) => {
@@ -4050,7 +3978,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetAutostart(_)
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
-            | Message::SetMeterRms(_)
+            | Message::SetMeterMode(_)
+            | Message::SetMeterPeakMarker(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
+            | Message::SetMeterPeakHold(_)
             | Message::ScrollRow(..)
             | Message::RowScrolled(..)
             | Message::ScrollPage(_)
@@ -4077,6 +4009,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ShowShortcuts
             | Message::ToggleResetMix
             | Message::NoticeUndo
+            | Message::PanelSelect(..)
             | Message::OpenUrl(_)
             | Message::OpenPath(_)
             | Message::SetOsc(_)
@@ -4130,11 +4063,13 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SnapshotStore
+            | Message::SnapshotStoreTo(_)
+            | Message::PickStoreSlot(_)
             | Message::GroupEditToggle
             | Message::GroupLinkToggle(..)
             | Message::GroupClear
             | Message::LayoutClicked(_)
-            | Message::LayoutStore
+            | Message::LayoutStoreTo(_)
             | Message::ToggleChannelLayout
             | Message::OpenChannelLayout(_)
             | Message::SetStripHidden(..)
@@ -4169,7 +4104,10 @@ fn writes_to_unit(message: &Message) -> bool {
     match message {
         // Undoable by omission (see `is_undoable`), the window's own.
         Message::ToggleFullscreen(_) | Message::SetDemo(_) => false,
-        Message::SnapshotClicked(_) | Message::SnapshotStore => true,
+        Message::SnapshotClicked(_)
+        | Message::SnapshotStore
+        | Message::SnapshotStoreTo(_)
+        | Message::PickStoreSlot(sidebar::Panel::Snapshots) => true,
         other => changes_mix(other),
     }
 }
@@ -4272,6 +4210,11 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         return Task::none();
     }
     if changes_mix(&message) {
+        // The slot in use and its dot are saved: once per change of state,
+        // not at every step of a fader.
+        if state.active_snapshot.is_some() && !state.snapshot_dirty {
+            state.prefs_dirty = true;
+        }
         state.snapshot_dirty = true;
     }
     if changes_prefs(&message) {
@@ -4508,7 +4451,33 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.meter_post_fx = on;
             sync_meter_post_fx(state);
         }
-        Message::SetMeterRms(on) => state.meter_rms = on,
+        Message::SetMeterMode(mode) => {
+            state.meter_settings.mode = mode;
+        }
+        Message::SetMeterPeakMarker(on) => {
+            state.meter_settings.peak_marker = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+        }
+        Message::SetMeterScale(scale) => {
+            state.meter_settings.scale = scale;
+            if scale != KScale::Off {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+            reset_meter_readouts(state);
+        }
+        Message::SetMeterRmsCalibration(on) => {
+            state.meter_settings.rms_plus3 = on;
+            if on {
+                state.meter_settings.mode = MeterMode::Rms;
+            }
+            reset_meter_readouts(state);
+        }
+        Message::SetMeterPeakHold(seconds) => {
+            state.meter_settings.peak_hold_s = seconds;
+            state.meter_settings = state.meter_settings.sanitized();
+        }
         Message::SetRemoteServer(on) => {
             state.remote_enabled = on;
             restore_remote(state);
@@ -4704,6 +4673,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.show_device_panel = false;
             } else if state.show_channel_layout {
                 state.show_channel_layout = false;
+            } else if state.storing.is_some() {
+                state.storing = None;
             } else if route_popover_open(state) {
                 // The bus popover is an overlay like the panels above;
                 // Settings/Eq/Trim are inline and keep their own toggle.
@@ -5437,6 +5408,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
 
         // ── Right sidebar ────────────────────────────────────────────
+        Message::PanelSelect(pair, select) => match select {
+            Some(select) => {
+                if let Err(e) = state.device.set_panel_select(pair, select) {
+                    fail(state, "set_panel_select", &e);
+                }
+            }
+            None => state.device.dismiss_panel_select(),
+        },
         Message::NoticeUndo => {
             state.notice = None;
             state.notice_undo = None;
@@ -5577,7 +5556,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             };
             let n = if pair { 2 } else { 1 };
             for m in meters.iter_mut().skip(i).take(n) {
-                m.clipped = false;
+                m.reset_readout();
             }
         }
         Message::PointerReleased => {
@@ -5759,6 +5738,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::SnapshotClicked(n) => {
+            state.storing = None;
             state.active_snapshot = Some(n as usize);
             state.snapshot_dirty = false;
             let scene = if state.device.is_mock() {
@@ -5776,6 +5756,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 }
                 osc_snapshot(state);
             }
+        }
+        Message::PickStoreSlot(panel) => {
+            state.storing = (state.storing != Some(panel)).then_some(panel);
+        }
+        Message::SnapshotStoreTo(n) => {
+            state.storing = None;
+            state.active_snapshot = Some(n as usize);
+            return update(state, Message::SnapshotStore);
         }
         Message::SnapshotStore => {
             if let Some(n) = state.active_snapshot {
@@ -5967,6 +5955,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         },
         Message::LayoutClicked(n) => {
+            state.storing = None;
             state.active_layout = Some(n as usize);
             if let Some(layout) = state.layouts.get((n - 1) as usize).cloned().flatten() {
                 state.collapsed = layout.collapsed;
@@ -5978,16 +5967,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 state.collapse_anim.clear();
             }
         }
-        Message::LayoutStore => {
-            if let Some(n) = state.active_layout {
-                let layout = crate::layouts::Layout {
-                    collapsed: state.collapsed.clone(),
-                    hidden: state.hidden.clone(),
-                };
-                state.layouts[(n - 1) as usize] = Some(layout.clone());
-                if let Err(e) = crate::layouts::save_layout_file(n as u8, &layout) {
-                    log::warn!("Failed to store layout {n}: {e}");
-                }
+        Message::LayoutStoreTo(n) => {
+            state.storing = None;
+            state.active_layout = Some(n as usize);
+            let layout = crate::layouts::Layout {
+                collapsed: state.collapsed.clone(),
+                hidden: state.hidden.clone(),
+            };
+            state.layouts[(n - 1) as usize] = Some(layout.clone());
+            if let Err(e) = crate::layouts::save_layout_file(n, &layout) {
+                log::warn!("Failed to store layout {n}: {e}");
             }
         }
     }
@@ -6562,7 +6551,10 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
             Some((text, at)) => {
                 notice_toast(text, state.notice_undo == Some(*at), state.ui_scale)
             }
-            None => iced::widget::Space::new().into(),
+            None => match state.device.panel_select_wanted() {
+                Some(pair) => panel_select_toast(state, pair),
+                None => iced::widget::Space::new().into(),
+            },
         },
         layer(state.show_channel_layout, || channel_layout_panel(state)),
         // The Settings window and the Reset Mix dialog are modals, above
@@ -7247,6 +7239,46 @@ fn popover<'a>(
     )
 }
 
+/// Which channel SELECT is on, asked once the unit's gain knob was turned
+/// while the driver could not know (`RmeDevice::panel_select_wanted`). The
+/// answer also tells SET, the 48 V button of the unit, where to act, so it
+/// names the inputs.
+fn panel_select_toast(state: &TuxMix, pair: usize) -> Element<'_, Message> {
+    use tuxmix_core::PanelSelect;
+    let scale = state.ui_scale;
+    let (left, right) = (2 * pair + 1, 2 * pair + 2);
+    let answer = |label: String, select| {
+        button(text(label).size(theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::action_button)
+            .on_press(Message::PanelSelect(pair, select))
+    };
+    toast(
+        column![
+            text("Which input is flashing on the unit?")
+                .size(theme::TEXT_SM * scale)
+                .color(theme::TEXT_PRIMARY),
+            text(
+                "Its gain knob needs to know, and the unit does not say. \
+                 If nothing is flashing, press SELECT first."
+            )
+            .size(theme::TEXT_XS * scale)
+            .color(theme::TEXT_SEC),
+            row![
+                answer(format!("AN{left}"), Some(PanelSelect::Left)),
+                answer(format!("AN{right}"), Some(PanelSelect::Right)),
+                answer("Both".into(), Some(PanelSelect::Both)),
+                answer("Not now".into(), None),
+            ]
+            .spacing(theme::SPACE_SM * scale),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_x(iced::Alignment::Center)
+        .into(),
+        scale,
+    )
+}
+
 /// A refused device write, as a small card at the foot of the window. It
 /// takes no clicks (a `Space`-sized layer would levitate the cursor for the
 /// mixer below): the card alone is as big as its text.
@@ -7266,10 +7298,15 @@ fn notice_toast(message: &str, undo: bool, scale: f32) -> Element<'_, Message> {
                 .on_press(Message::NoticeUndo),
         );
     }
+    toast(line.into(), scale)
+}
+
+/// A small card at the foot of the window.
+fn toast(content: Element<'_, Message>, scale: f32) -> Element<'_, Message> {
     container(
-        container(line)
-        .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-        .style(theme::dialog),
+        container(content)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::dialog),
     )
     .padding(theme::SPACE_XL * scale)
     .center_x(Length::Fill)
@@ -8430,6 +8467,7 @@ fn strip_params<'a>(
         clip2: false,
         peak: String::new(),
         peak2: None,
+        readout: None,
         fx_db: None,
         fx_return_pair: 0,
         has_48v: false,
@@ -11491,45 +11529,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn release_decelerates_over_time() {
-        let mut m = MeterAnim::new();
-        m.step(1.0); // reach a peak first
-        let peak = m.frame().value;
-
-        m.step(0.0);
-        let drop_1 = peak - m.frame().value;
-
-        for _ in 0..10 {
-            m.step(0.0);
-        }
-        let before_late = m.frame().value;
-        m.step(0.0);
-        let drop_late = before_late - m.frame().value;
-
-        assert!(
-            drop_1 > drop_late,
-            "first release tick should fall faster than a tick late into the release: {drop_1} vs {drop_late}"
-        );
-    }
-
-    #[test]
-    fn rising_mid_release_cancels_it_and_resets_the_curve() {
-        let mut m = MeterAnim::new();
-        m.step(1.0);
-        m.step(0.0);
-        m.step(0.0);
-        m.step(1.0); // new peak — release curve should restart from here
-        assert_eq!(m.release_elapsed_ms, 0.0);
-    }
-
-    // ── Right sidebar: Undo/Redo, Groups, Layout ──────────────────────
-    // Interactive click-testing (`--mock` + synthetic clicks) turned out
-    // to be unreliable in this sandbox for this pass — see the
-    // `project_bus_redesign_2026_09` memory. These exercise the same
-    // `update()` codepath a real click would, directly, which needs no
-    // window/focus/click-coordinate cooperation from the environment.
-
     /// An output's pan knob is its balance: the far side drops linearly
     /// (TotalMix FX writes the far master only, 2026-12-05), the fader
     /// keeps it, and undo and reset take it back.
@@ -12167,6 +12166,8 @@ mod tests {
             Message::Phantom(0, true),
             Message::StereoLinkChanged(input, false),
             Message::SnapshotStore,
+            Message::SnapshotStoreTo(1),
+            Message::PickStoreSlot(sidebar::Panel::Snapshots),
             Message::SnapshotClicked(1),
         ] {
             state.notice = None;
@@ -12432,22 +12433,93 @@ mod tests {
         peaks[0] = 0.5;
         peaks[1] = 1.0;
         super::step_meters(&mut state, &peaks, &[], &[]);
-        assert!(state.input_meters[0].peak_label() != "UFL");
-        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+        assert!(state.input_meters[0].readout().peak > 0.0);
+        assert!(state.input_meters[1].clipped);
 
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::SetMeterRms(true));
+        let _ = update(&mut state, Message::SetMeterMode(super::MeterMode::Rms));
         assert!(state.device.rms_levels().is_some());
         super::step_meters(&mut state, &peaks, &[], &[]);
-        // The bar and the number are the (silent) RMS, OVR the peak.
-        assert_eq!(state.input_meters[0].peak_label(), "UFL");
-        assert_eq!(state.input_meters[1].peak_label(), "OVR");
+        // The RMS bar is silent; peak maxima and OVR still track the peaks.
+        assert_eq!(state.input_meters[0].frame().value, 0.0);
+        assert_eq!(state.input_meters[0].readout().peak, 0.5);
+        assert_eq!(state.input_meters[0].readout().rms, Some(0.0));
+        assert!(state.input_meters[1].clipped);
         let prefs = super::prefs_of(&state);
-        assert_eq!(prefs.meter_rms, Some(true));
-        assert!(!is_undoable(&Message::SetMeterRms(true)));
+        assert_eq!(prefs.meters.unwrap().mode, super::MeterMode::Rms);
+        assert!(!is_undoable(&Message::SetMeterMode(super::MeterMode::Rms)));
         let mut fresh = new(true, None, None);
         super::apply_prefs(&mut fresh, prefs);
-        assert!(fresh.meter_rms);
+        assert_eq!(fresh.meter_settings.mode, super::MeterMode::Rms);
+    }
+
+    /// A unit without RMS levels (class-compliant, or no USB access) shows
+    /// the plain peak meters. The saved mode is back with a unit that has
+    /// them.
+    #[test]
+    fn a_unit_without_rms_shows_peaks_and_keeps_the_saved_mode() {
+        use crate::metering::KScale;
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
+        let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
+        let saved = state.meter_settings;
+        let peaks = vec![0.5; state.input_meters.len()];
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+
+        state.device.set_protocol_features(false);
+        assert!(state.device.rms_levels().is_none());
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(!state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::Off);
+        assert_eq!(state.input_meters[0].peak_label(), "-6.0");
+        assert_eq!(state.meter_settings, saved);
+        assert_eq!(super::prefs_of(&state).meters, Some(saved));
+
+        state.device.set_protocol_features(true);
+        super::step_meters(&mut state, &peaks, &[], &[]);
+        assert!(state.input_meters[0].is_combined());
+        assert_eq!(state.input_meters[0].frame().scale, KScale::K14);
+    }
+
+    #[test]
+    fn meter_preferences_migrate_and_keep_the_new_display_settings() {
+        use crate::metering::{KScale, MeterMode, MeterSettings};
+        let mut state = new(true, None, None);
+        let old = serde_json::from_str::<crate::prefs::Prefs>(r#"{"meter_rms":true}"#).unwrap();
+        super::apply_prefs(&mut state, old);
+        assert_eq!(state.meter_settings.mode, MeterMode::Rms);
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
+        let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
+        assert_eq!(state.meter_settings.mode, MeterMode::Rms);
+        assert_eq!(state.meter_settings.shown(true).mode, MeterMode::Combined);
+        assert!(state.meter_settings.rms_calibrated());
+        assert!(state.undo_stack.is_empty());
+        let encoded = serde_json::to_string(&super::prefs_of(&state)).unwrap();
+        let saved = serde_json::from_str(&encoded).unwrap();
+        let mut fresh = new(true, None, None);
+        super::apply_prefs(&mut fresh, saved);
+        assert_eq!(fresh.meter_settings, state.meter_settings);
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Peak));
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::Off);
+        // Back on RMS, the K scale is still there.
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Rms));
+        assert_eq!(fresh.meter_settings.shown(true).scale, KScale::K14);
+        // Explicit new settings win over the legacy toggle; malformed hold
+        // durations are clamped on load.
+        super::apply_prefs(
+            &mut fresh,
+            crate::prefs::Prefs {
+                meter_rms: Some(true),
+                meters: Some(MeterSettings {
+                    peak_hold_s: -5.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(fresh.meter_settings.mode, MeterMode::Peak);
+        assert_eq!(fresh.meter_settings.peak_hold_s, 0.1);
     }
 
     /// Undoing a fader move leaves a gain turned on the unit since.
@@ -13197,8 +13269,7 @@ mod tests {
         m.step(0.01);
         assert_eq!(m.peak_label(), "-20.0");
         // Past the hold it follows the level again.
-        m.peak_at -= super::PEAK_HOLD + std::time::Duration::from_millis(10);
-        m.step(0.01);
+        m.step_for(0.01, 2100.0);
         assert_eq!(m.peak_label(), "-40.0");
         m.step(0.37);
         assert_eq!(m.peak_label(), "-8.6");
@@ -13227,9 +13298,13 @@ mod tests {
         }
         let _ = update(&mut state, Message::ClipReset(ChannelId::Input(0), false));
         assert!(!state.input_meters[0].clipped);
+        assert_eq!(state.input_meters[0].readout().peak, 0.0);
+        assert_eq!(state.input_meters[1].readout().peak, 1.0);
         assert!(state.input_meters[1].clipped);
         let _ = update(&mut state, Message::ClipReset(ChannelId::Input(2), true));
         assert!(!state.input_meters[2].clipped && !state.input_meters[3].clipped);
+        assert_eq!(state.input_meters[2].readout().peak, 0.0);
+        assert_eq!(state.input_meters[3].readout().peak, 0.0);
         assert!(state.undo_stack.is_empty(), "clearing a LED is not an edit");
     }
 
@@ -14070,6 +14145,81 @@ mod tests {
         assert!((state.device.inputs()[4].volumes[0] - 0.5).abs() < 1e-6);
     }
 
+    /// "store", then a slot: the slot is written with the mix as it is, not
+    /// recalled over it first (#240).
+    #[test]
+    fn storing_asks_for_the_slot_and_never_recalls_it() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(4);
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
+        let _ = update(&mut state, Message::SnapshotStoreTo(3));
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.1));
+        state.active_snapshot = None;
+
+        let pick = Message::PickStoreSlot(sidebar::Panel::Snapshots);
+        let _ = update(&mut state, pick.clone());
+        assert_eq!(state.storing, Some(sidebar::Panel::Snapshots));
+        assert!(state.undo_stack.len() <= 2, "picking is not an edit");
+        let _ = update(&mut state, Message::SnapshotStoreTo(3));
+        assert_eq!(state.storing, None);
+        assert_eq!(state.active_snapshot, Some(3));
+        assert!(!state.snapshot_dirty);
+        assert!((state.device.volume(cid, 0).unwrap() - 0.1).abs() < 1e-6);
+        let kept = state.mock_snapshots[2].as_ref().expect("stored");
+        assert!((kept.inputs[4].volumes[0] - 0.1).abs() < 1e-6);
+
+        // Giving up: the button again, Esc, or a recall from elsewhere.
+        for give_up in [
+            pick.clone(),
+            Message::EscapePressed,
+            Message::SnapshotClicked(3),
+        ] {
+            let _ = update(&mut state, pick.clone());
+            assert!(state.storing.is_some());
+            let _ = update(&mut state, give_up);
+            assert_eq!(state.storing, None);
+        }
+    }
+
+    /// The snapshot in use is lit again at the next launch, with its dot if
+    /// the mix had changed since (#240). A simulated session has its own
+    /// snapshots: it neither shows the unit's nor overwrites it.
+    #[test]
+    fn the_snapshot_in_use_is_kept_for_the_next_launch() {
+        let mut state = new(true, None, None);
+        let mut prefs = prefs_of(&state);
+        prefs.active_snapshot = Some((2, true));
+        apply_prefs(&mut state, prefs.clone());
+        assert_eq!(state.active_snapshot, None);
+        let _ = update(&mut state, Message::SnapshotClicked(5));
+        assert_eq!(prefs_of(&state).active_snapshot, Some((2, true)));
+
+        // The unit shows up: out of the demo, into its own snapshot.
+        super::show_saved_snapshot(&mut state);
+        assert_eq!((state.active_snapshot, state.snapshot_dirty), (Some(2), true));
+
+        // A slot number no build has is dropped, not lit.
+        prefs.active_snapshot = Some((99, false));
+        apply_prefs(&mut state, prefs);
+        assert_eq!(state.saved_snapshot, None);
+    }
+
+    /// Only the first change after a recall is worth a write of the
+    /// preferences, not every step of a fader.
+    #[test]
+    fn the_first_change_after_a_recall_saves_the_dot() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::SnapshotClicked(1));
+        assert!(state.prefs_dirty);
+        state.prefs_dirty = false;
+        let cid = ChannelId::Input(4);
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
+        assert!(state.prefs_dirty);
+        state.prefs_dirty = false;
+        let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.6));
+        assert!(!state.prefs_dirty);
+    }
+
     #[test]
     fn sample_rates_read_as_people_say_them() {
         assert_eq!(super::rate_label(48_000), "48 kHz");
@@ -14761,6 +14911,33 @@ mod tests {
         assert!(!state.show_device_panel);
     }
 
+    /// The question about the unit's gain knob (driver #126): the answer
+    /// goes to the device, and is neither an undo step nor a mix change.
+    #[test]
+    fn the_answer_about_select_goes_to_the_unit() {
+        use tuxmix_core::PanelSelect;
+        let mut state = new(true, None, None);
+        let ask = |state: &mut TuxMix| match &mut state.device {
+            super::DeviceHandle::Mock(d) => d.ask_panel_select(1),
+            _ => unreachable!(),
+        };
+        ask(&mut state);
+        assert_eq!(state.device.panel_select_wanted(), Some(1));
+        let _ = super::view(&state, window::Id::unique());
+        let _ = update(&mut state, Message::PanelSelect(1, Some(PanelSelect::Both)));
+        assert_eq!(state.device.panel_select_wanted(), None);
+        match &state.device {
+            super::DeviceHandle::Mock(d) => {
+                assert_eq!(d.panel_select, Some((1, PanelSelect::Both)))
+            }
+            _ => unreachable!(),
+        }
+        ask(&mut state);
+        let _ = update(&mut state, Message::PanelSelect(1, None));
+        assert_eq!(state.device.panel_select_wanted(), None);
+        assert!(state.undo_stack.is_empty() && !state.snapshot_dirty);
+    }
+
     #[test]
     fn layout_clicked_recalls_the_stored_collapsed_set() {
         let mut state = new(true, None, None);
@@ -15047,8 +15224,8 @@ mod tests {
             &mut state,
             Message::SetStripHidden(ChannelId::Input(4), true),
         );
-        state.active_layout = Some(6);
-        let _ = update(&mut state, Message::LayoutStore);
+        let _ = update(&mut state, Message::LayoutStoreTo(6));
+        assert_eq!(state.active_layout, Some(6));
         let stored = state.layouts[5].clone().expect("stored");
         assert!(stored.hidden.contains(&ChannelId::Input(4)));
     }
