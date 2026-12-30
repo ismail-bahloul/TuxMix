@@ -922,8 +922,11 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 Some(state.meter_settings.mode),
                 Message::SetMeterMode,
             )
+            .style(theme::band_pick_list)
+            .menu_style(theme::menu)
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
-            .text_size(theme::TEXT_SM * scale)
+            .text_size(theme::TEXT_XS * scale)
             .into(),
             scale,
         ));
@@ -934,8 +937,11 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 Some(state.meter_settings.scale),
                 Message::SetMeterScale,
             )
+            .style(theme::band_pick_list)
+            .menu_style(theme::menu)
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
-            .text_size(theme::TEXT_SM * scale)
+            .text_size(theme::TEXT_XS * scale)
             .into(),
             scale,
         ));
@@ -947,8 +953,11 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             Some(state.meter_settings.peak_hold_s),
             Message::SetMeterPeakHold,
         )
+        .style(theme::band_pick_list)
+        .menu_style(theme::menu)
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
-        .text_size(theme::TEXT_SM * scale)
+        .text_size(theme::TEXT_XS * scale)
         .into(),
         scale,
     ));
