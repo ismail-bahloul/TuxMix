@@ -26,7 +26,7 @@ use tuxmix_core::{
 
 use crate::about;
 use crate::matrix;
-use crate::metering::{MeterMode, MeterSettings};
+use crate::metering::{KScale, MeterMode, MeterSettings};
 pub(crate) use crate::metering::MeterAnim;
 use crate::osc::{self, OscCommand, OscConfig, OscOutbound};
 use tuxmix_remote::mixer::Command as RemoteCommand;
@@ -164,6 +164,17 @@ fn step_meters(state: &mut TuxMix, inputs: &[f32], playbacks: &[f32], outputs: &
         outputs,
         rms.as_ref().map(|r| &r.outputs),
     );
+}
+
+fn reset_meter_readouts(state: &mut TuxMix) {
+    for meter in state
+        .input_meters
+        .iter_mut()
+        .chain(&mut state.playback_meters)
+        .chain(&mut state.output_meters)
+    {
+        meter.reset_readout();
+    }
 }
 
 /// Whether Dim is on, wherever the Main is.
@@ -1356,8 +1367,10 @@ pub enum Message {
     /// The Options panel's meters row: before (`false`) or after the
     /// inputs' EQ, TotalMix's "post FX".
     SetMeterPostFx(bool),
-    /// Display mode and peak hold in the Options panel.
+    /// Display mode, scale, calibration and peak hold in the Options panel.
     SetMeterMode(MeterMode),
+    SetMeterScale(KScale),
+    SetMeterRmsCalibration(bool),
     SetMeterPeakHold(f32),
     /// Turns the TotalMix Remote server on or off (`remote`).
     SetRemoteServer(bool),
@@ -2915,6 +2928,8 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterMode(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
             | Message::SetMeterPeakHold(_)
             | Message::SetRemoteServer(_)
             | Message::SetStripHidden(..)
@@ -3919,6 +3934,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepCpuAwake(_)
             | Message::SetMeterPostFx(_)
             | Message::SetMeterMode(_)
+            | Message::SetMeterScale(_)
+            | Message::SetMeterRmsCalibration(_)
             | Message::SetMeterPeakHold(_)
             | Message::ScrollRow(..)
             | Message::RowScrolled(..)
@@ -4375,7 +4392,23 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.meter_post_fx = on;
             sync_meter_post_fx(state);
         }
-        Message::SetMeterMode(mode) => state.meter_settings.mode = mode,
+        Message::SetMeterMode(mode) => {
+            state.meter_settings.mode = mode;
+            if mode != MeterMode::Combined {
+                state.meter_settings.scale = KScale::Off;
+            }
+        }
+        Message::SetMeterScale(scale) => {
+            state.meter_settings.scale = scale;
+            if scale != KScale::Off {
+                state.meter_settings.mode = MeterMode::Combined;
+            }
+            reset_meter_readouts(state);
+        }
+        Message::SetMeterRmsCalibration(on) => {
+            state.meter_settings.rms_plus3 = on;
+            reset_meter_readouts(state);
+        }
         Message::SetMeterPeakHold(seconds) => {
             state.meter_settings.peak_hold_s = seconds;
             state.meter_settings = state.meter_settings.sanitized();
@@ -12269,20 +12302,23 @@ mod tests {
 
     #[test]
     fn meter_preferences_migrate_and_keep_the_new_display_settings() {
-        use crate::metering::{MeterMode, MeterSettings};
+        use crate::metering::{KScale, MeterMode, MeterSettings};
         let mut state = new(true, None, None);
         let old = serde_json::from_str::<crate::prefs::Prefs>(r#"{"meter_rms":true}"#).unwrap();
         super::apply_prefs(&mut state, old);
         assert_eq!(state.meter_settings.mode, MeterMode::Rms);
-        let _ = update(&mut state, Message::SetMeterMode(MeterMode::Combined));
+        let _ = update(&mut state, Message::SetMeterScale(KScale::K14));
         let _ = update(&mut state, Message::SetMeterPeakHold(3.0));
         assert_eq!(state.meter_settings.mode, MeterMode::Combined);
+        assert!(state.meter_settings.rms_calibrated());
         assert!(state.undo_stack.is_empty());
         let encoded = serde_json::to_string(&super::prefs_of(&state)).unwrap();
         let saved = serde_json::from_str(&encoded).unwrap();
         let mut fresh = new(true, None, None);
         super::apply_prefs(&mut fresh, saved);
         assert_eq!(fresh.meter_settings, state.meter_settings);
+        let _ = update(&mut fresh, Message::SetMeterMode(MeterMode::Peak));
+        assert_eq!(fresh.meter_settings.scale, KScale::Off);
         // Explicit new settings win over the legacy toggle; malformed hold
         // durations are clamped on load.
         super::apply_prefs(

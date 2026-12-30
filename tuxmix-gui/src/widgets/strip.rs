@@ -939,7 +939,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         let peak = if readout.clipped {
             "OVR".to_string()
         } else {
-            crate::metering::MeterReadout::label(readout.peak)
+            p.meter.scale.label(readout.peak)
         };
         let reset = Message::ClipReset(cid, p.meter2.is_some());
         let readout_button = |label: String, tip: &'static str, clipping: bool| {
@@ -966,7 +966,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         )].spacing(2.0 * scale);
         if let Some(rms) = readout.rms {
             maxima = maxima.push(readout_button(
-                format!("R {}", crate::metering::MeterReadout::label(rms)),
+                format!("R {}", p.meter.scale.label(rms)),
                 "Maximum smoothed RMS. Click to clear both readings and OVR.",
                 false,
             ));

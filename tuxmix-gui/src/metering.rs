@@ -28,10 +28,77 @@ impl std::fmt::Display for MeterMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KScale {
+    #[default]
+    Off,
+    K20,
+    K14,
+    K12,
+}
+
+impl KScale {
+    pub const ALL: [Self; 4] = [Self::Off, Self::K20, Self::K14, Self::K12];
+
+    pub fn reference_db(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::K20 => -20.0,
+            Self::K14 => -14.0,
+            Self::K12 => -12.0,
+        }
+    }
+
+    pub fn floor_db(self) -> f32 {
+        if self == Self::Off {
+            -60.0
+        } else {
+            self.reference_db() - 40.0
+        }
+    }
+
+    /// Meter travel is independent of the gain fader's +6 dB scale.
+    pub fn position(self, dbfs: f32) -> f32 {
+        ((dbfs - self.floor_db()) / -self.floor_db()).clamp(0.0, 1.0)
+    }
+
+    pub fn level_position(self, level: f32) -> f32 {
+        if level > 0.0 {
+            self.position(20.0 * level.log10())
+        } else {
+            0.0
+        }
+    }
+
+    pub fn label(self, level: f32) -> String {
+        if level < 1e-7 {
+            return "−∞".into();
+        }
+        let db = 20.0 * level.log10() - self.reference_db();
+        if db <= -100.0 {
+            return format!("{db:.0}");
+        }
+        format!("{:.1}", if db.abs() < 0.05 { 0.0 } else { db })
+    }
+}
+
+impl std::fmt::Display for KScale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "dBFS",
+            Self::K20 => "K-20",
+            Self::K14 => "K-14",
+            Self::K12 => "K-12",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeterSettings {
     pub mode: MeterMode,
+    pub scale: KScale,
+    pub rms_plus3: bool,
     pub peak_hold_s: f32,
 }
 
@@ -39,6 +106,8 @@ impl Default for MeterSettings {
     fn default() -> Self {
         Self {
             mode: MeterMode::Peak,
+            scale: KScale::Off,
+            rms_plus3: false,
             peak_hold_s: 2.0,
         }
     }
@@ -46,12 +115,35 @@ impl Default for MeterSettings {
 
 impl MeterSettings {
     pub fn sanitized(mut self) -> Self {
+        if self.scale != KScale::Off {
+            self.mode = MeterMode::Combined;
+        }
         self.peak_hold_s = if self.peak_hold_s.is_finite() {
             self.peak_hold_s.clamp(0.1, 9.9)
         } else {
             Self::default().peak_hold_s
         };
         self
+    }
+
+    pub fn rms_calibrated(self) -> bool {
+        self.rms_plus3 || self.scale != KScale::Off
+    }
+
+    fn rms_gain(self) -> f32 {
+        if self.rms_calibrated() {
+            10f32.powf(3.0 / 20.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn rms_tau_ms(self) -> f32 {
+        if self.scale == KScale::Off {
+            300.0
+        } else {
+            600.0
+        }
     }
 }
 
@@ -63,17 +155,6 @@ pub struct MeterReadout {
 }
 
 impl MeterReadout {
-    pub fn label(level: f32) -> String {
-        if level < 1e-7 {
-            return "−∞".into();
-        }
-        let db = 20.0 * level.log10();
-        if db <= -100.0 {
-            return format!("{db:.0}");
-        }
-        format!("{:.1}", if db.abs() < 0.05 { 0.0 } else { db })
-    }
-
     pub fn merge(self, other: Self) -> Self {
         Self {
             peak: self.peak.max(other.peak),
@@ -183,6 +264,7 @@ impl MeterAnim {
             rms: (self.settings.mode == MeterMode::Combined)
                 .then_some(self.rms)
                 .flatten(),
+            scale: self.settings.scale,
         }
     }
 
@@ -193,7 +275,14 @@ impl MeterAnim {
 
     fn advance(&mut self, peak: f32, rms: Option<f32>, settings: MeterSettings, dt_ms: f32) {
         let settings = settings.sanitized();
-        if settings.mode != self.settings.mode {
+        if settings.scale != self.settings.scale || settings.rms_plus3 != self.settings.rms_plus3 {
+            // Maxima from two different RMS calibrations must not be mixed.
+            self.rms = None;
+            self.reset_readout();
+        }
+        if settings.mode != self.settings.mode
+            || settings.rms_calibrated() != self.settings.rms_calibrated()
+        {
             self.held_peak = 0.0;
             self.hold_left_ms = 0.0;
             self.rms = None;
@@ -203,7 +292,7 @@ impl MeterAnim {
         self.prev_value = self.value;
         let peak = peak.max(0.0);
         let target = if settings.mode == MeterMode::Rms {
-            rms.map_or(peak, |r| r.max(0.0))
+            rms.map_or(peak, |r| r.max(0.0) * settings.rms_gain())
         } else {
             peak
         };
@@ -230,14 +319,15 @@ impl MeterAnim {
             }
         }
         self.rms = rms.map(|r| {
-            let target = r.max(0.0);
+            let target = r.max(0.0) * settings.rms_gain();
             let prev = self.rms.unwrap_or(0.0);
-            prev + (target - prev) * (1.0 - (-dt_ms / 300.0).exp())
+            prev + (target - prev) * (1.0 - (-dt_ms / settings.rms_tau_ms()).exp())
         });
         self.max_peak = self.max_peak.max(peak);
         if let Some(rms) = self.rms {
             self.max_rms = Some(self.max_rms.unwrap_or(0.0).max(rms));
         }
+        // Calibration and K-scale offsets never affect clipping detection.
         self.clipped |= peak >= 0.999;
         // Keep the current peak/RMS bar response outside combined mode.
         let dt_ms = dt_ms.clamp(1.0, 250.0);
@@ -358,6 +448,24 @@ mod tests {
     }
 
     #[test]
+    fn k_scale_calibrates_rms_without_making_it_clip() {
+        let mut m = MeterAnim::new();
+        let s = MeterSettings {
+            mode: MeterMode::Combined,
+            scale: KScale::K20,
+            ..Default::default()
+        };
+        m.advance(0.8, Some(0.8), s, 6000.0);
+        assert!(m.frame().rms.unwrap() > 1.0);
+        assert!(!m.clipped);
+        assert_eq!(KScale::K20.label(0.1), "0.0");
+        m.advance(1.0, Some(0.2), s, 50.0);
+        assert!(m.clipped);
+        m.reset_readout();
+        assert!(!m.clipped);
+    }
+
+    #[test]
     fn rms_smoothing_and_peak_release_follow_elapsed_time() {
         let run = |dt: f32| {
             let mut m = MeterAnim::new();
@@ -426,5 +534,28 @@ mod tests {
         assert_eq!(pair.peak, 0.9);
         assert_eq!(pair.rms, Some(0.4));
         assert!(pair.clipped);
+    }
+
+    #[test]
+    fn changing_calibration_discards_incompatible_maxima() {
+        let mut m = MeterAnim::new();
+        m.advance(1.0, Some(0.8), MeterSettings::default(), 6000.0);
+        let calibrated = MeterSettings {
+            rms_plus3: true,
+            ..Default::default()
+        };
+        m.advance(0.2, Some(0.1), calibrated, 6000.0);
+        assert_eq!(m.readout().peak, 0.2);
+        assert!(m.readout().rms.unwrap() < 0.15);
+        assert!(!m.clipped);
+    }
+
+    #[test]
+    fn meter_scales_reach_full_scale_at_the_top() {
+        for scale in KScale::ALL {
+            assert_eq!(scale.position(0.0), 1.0);
+            assert_eq!(scale.position(scale.floor_db()), 0.0);
+            assert_eq!(scale.label(10f32.powf(scale.reference_db() / 20.0)), "0.0");
+        }
     }
 }

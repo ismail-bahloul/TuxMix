@@ -3,8 +3,9 @@
 ## Unreleased
 
 ### Added
-- Combined RMS bars and peak markers, adjustable peak hold, and resettable
-  peak/RMS maxima in the GUI. Display preferences are saved,
+- Combined RMS bars and peak markers, K-20/K-14/K-12 scales, optional
+  +3 dB RMS calibration, adjustable peak hold, and resettable peak/RMS
+  maxima in the GUI. Display preferences are saved,
   with migration from the earlier Peak/RMS toggle. See the guide's
   [meter display section](docs/guide.md#meter-display).
 

@@ -18,7 +18,7 @@ use iced::{Color, Element, Length};
 use tuxmix_core::ChannelId;
 
 use crate::app::{Message, TuxMix};
-use crate::metering::MeterMode;
+use crate::metering::{KScale, MeterMode};
 use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = MIN_WIDTH;
@@ -925,6 +925,18 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         scale,
     ));
     body = body.push(options_row(
+        "scale",
+        pick_list(
+            KScale::ALL,
+            Some(state.meter_settings.scale),
+            Message::SetMeterScale,
+        )
+        .width(Length::Fill)
+        .text_size(theme::TEXT_SM * scale)
+        .into(),
+        scale,
+    ));
+    body = body.push(options_row(
         "hold (s)",
         pick_list(
             [0.5_f32, 1.0, 2.0, 3.0, 5.0, 9.9],
@@ -934,6 +946,20 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .width(Length::Fill)
         .text_size(theme::TEXT_SM * scale)
         .into(),
+        scale,
+    ));
+    body = body.push(options_row(
+        "RMS +3 dB",
+        segmented_row(
+            "off",
+            "on",
+            !state.meter_settings.rms_calibrated(),
+            (state.meter_settings.scale == KScale::Off)
+                .then_some(Message::SetMeterRmsCalibration(false)),
+            (state.meter_settings.scale == KScale::Off)
+                .then_some(Message::SetMeterRmsCalibration(true)),
+            scale,
+        ),
         scale,
     ));
 

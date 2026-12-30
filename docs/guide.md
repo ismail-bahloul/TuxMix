@@ -42,7 +42,12 @@ reading across both channels. Click either reading to clear both maxima
 and the latched OVR indication. OVR follows the raw peak at every scale.
 
 **Hold (s)** defaults to 2 seconds. In combined mode the peak marker falls
-at 12 dB per second after the hold. The RMS bar uses 300 ms smoothing.
+at 12 dB per second after the hold. Choose **K-20**, **K-14** or **K-12**
+to open combined mode with zero at −20, −14 or −12 dBFS respectively.
+K scales use +3 dB RMS calibration and 600 ms smoothing. In **dBFS**,
+combined mode uses 300 ms smoothing and calibration is optional.
+Selecting Peak or RMS returns to dBFS. Changing scale or calibration
+resets maxima. Display settings are saved and leave audio levels alone.
 
 ## Running in the background
 
