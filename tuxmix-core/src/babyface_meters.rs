@@ -22,12 +22,18 @@
 //! | slots | what |
 //! |---|---|
 //! | 0-11  | hardware inputs: AN1-4, AS1/2, ADAT3-8 (the capture order) |
-//! | 12-25 | playback words: PB1-12, then two that carry nothing |
+//! | 12-23 | playback: PB1-12 |
+//! | 24-25 | the FX return, the last pair of the USB frame: PB13/14 up to 48 kHz |
 //! | 26-37 | hardware outputs: AN1/2, PH3/4, AS1/2, ADAT3-8 |
 //! | 38-39 | the FX bus, left and right |
 //!
+//! The FX return was found on a Babyface Pro (2015) on 2026-12-30, with a
+//! tone on every playback channel at each rate: the last pair of the frame
+//! shows there, PB9/10 at 96 kHz and PB7/8 at 192 kHz. Up to 48 kHz the slots
+//! stay at zero while the driver's `Host FX Switch` is off.
+//!
 //! Not checked: that inputs 4-11 read what is plugged in (nothing was on
-//! the digital inputs), and the meaning of the two silent playback words.
+//! the digital inputs).
 //! The slot of an output is its position after the playback words, so a
 //! tone on PB1 shows on the left channel of every output pair it is routed
 //! to, which is how the output slots were told apart.
@@ -151,7 +157,7 @@ mod tests {
         // A sine's peak is 3.0 dB above its RMS.
         assert!(((pb1 - rms) - 3.0).abs() < 0.1);
         // The other playback words are silent, as are the FX bus and the
-        // two spare playback words.
+        // FX return.
         assert_eq!(p.playback_peak(1), None);
         assert_eq!(p.peak_db[FX.start], None);
         assert_eq!(p.playback_peak(12), None);
