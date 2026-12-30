@@ -79,7 +79,7 @@ pub fn about_modal(state: &TuxMix) -> Element<'_, Message> {
         ]
         .spacing(theme::SPACE_LG)
         .align_y(Alignment::Center),
-        text("Open-source TotalMix replacement for RME audio interfaces")
+        text("Open-source mixer for RME audio interfaces")
             .color(theme::TEXT_SEC)
             .size(theme::TEXT_XS * scale),
         text(device)

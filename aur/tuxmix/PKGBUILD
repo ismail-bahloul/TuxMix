@@ -1,6 +1,6 @@
 # Maintainer: Ismaïl Bahloul <ismail@ismailbahloul.com>
 
-# TuxMix — Open-source TotalMix replacement for RME audio interfaces on Linux
+# TuxMix — Open-source mixer for RME audio interfaces on Linux
 #
 # Building from source requires Rust (cargo) and ALSA development headers.
 #
@@ -10,7 +10,7 @@
 pkgname=tuxmix
 pkgver=0.5.3
 pkgrel=1
-pkgdesc="Open-source TotalMix replacement for RME audio interfaces on Linux"
+pkgdesc="Open-source mixer for RME audio interfaces on Linux"
 arch=('x86_64')
 url="https://github.com/ismail-bahloul/TuxMix"
 # tuxmix-gui and tuxmix-tui are GPL-3.0-only (they link tuxmix-usb and

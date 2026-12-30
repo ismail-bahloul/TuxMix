@@ -2,7 +2,7 @@
 Type=Application
 Name=TuxMix
 GenericName=Audio Mixer
-Comment=Open-source TotalMix replacement for RME audio interfaces on Linux
+Comment=Open-source mixer for RME audio interfaces on Linux
 Exec=tuxmix
 Icon=tuxmix
 Terminal=false

@@ -1,5 +1,5 @@
 pkgbase = tuxmix-bin
-	pkgdesc = Open-source TotalMix replacement for RME audio interfaces on Linux (prebuilt)
+	pkgdesc = Open-source mixer for RME audio interfaces on Linux (prebuilt)
 	pkgver = 0.5.3
 	pkgrel = 1
 	url = https://github.com/ismail-bahloul/TuxMix

@@ -19,7 +19,7 @@ project status.
 | <img src="screenshots/quick.png" alt="Quick view"> | <img src="screenshots/matrix.png" alt="Matrix view"> |
 
 - **Quick**: one source into one destination, the fastest way to a mix.
-- **Mixer**: every strip, TotalMix-style, on three rows (hardware inputs,
+- **Mixer**: every strip, on three rows (hardware inputs,
   software playback, hardware outputs) or two on a wide window.
 - **Matrix**: the full routing grid.
 

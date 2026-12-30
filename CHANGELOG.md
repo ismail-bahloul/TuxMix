@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- TuxMix describes itself as a mixer for RME audio interfaces, no longer as a
+  TotalMix replacement, and the README says that it is not affiliated with RME.
+
 ## 0.5.3 (2026-12-29)
 
 ### Fixed
