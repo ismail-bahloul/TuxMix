@@ -1069,8 +1069,8 @@ impl DeviceHandle {
             DeviceHandle::Cc(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
         }
     }
-    /// Pauses (`false`) or resumes the unit's own meter stream, where the
-    /// backend reads one (the kernel driver's backend, `HwMeters`).
+    /// Pauses (`false`) or resumes the reading of the unit's own meters, where
+    /// the backend reads them.
     pub fn set_metering(&self, on: bool) {
         match self {
             #[cfg(feature = "alsa")]
@@ -1079,8 +1079,8 @@ impl DeviceHandle {
             _ => {}
         }
     }
-    /// Whether the unit's own meter stream is open and live, so its
-    /// playback levels need no PipeWire tap.
+    /// Whether the unit's own levels are arriving, so its playback levels
+    /// need no PipeWire tap.
     pub fn hw_meters_live(&self) -> bool {
         match self {
             #[cfg(feature = "alsa")]
@@ -12453,7 +12453,7 @@ mod tests {
         assert_eq!(fresh.meter_settings.mode, super::MeterMode::Rms);
     }
 
-    /// A unit without RMS levels (class-compliant, or no USB access) shows
+    /// A unit without RMS levels (class-compliant, or no way to its own meters) shows
     /// the plain peak meters. The saved mode is back with a unit that has
     /// them.
     #[test]

@@ -353,7 +353,7 @@ fn meters_page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     let mut rms = Vec::new();
     if !has_rms {
         rms.push(
-            text("Not available: these need the unit's own RMS levels, which it gives in proprietary mode, with access to its USB meters.")
+            text("Not available: these need the unit's own RMS levels, which it gives in proprietary mode, through a recent kernel driver or with access to its USB meters.")
                 .color(theme::TEXT_SEC)
                 .size(theme::TEXT_XS * scale)
                 .into(),

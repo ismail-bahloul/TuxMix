@@ -27,6 +27,8 @@ pub mod channel;
 pub(crate) mod curves;
 pub mod cpu_awake;
 pub mod device;
+#[cfg(feature = "alsa")]
+mod driver_meters;
 pub mod eq_presets;
 pub mod host_fx;
 pub mod error;
@@ -44,6 +46,8 @@ pub mod replug;
 pub mod scene;
 pub mod ucx_device;
 pub mod ucx_hwdep;
+#[cfg(feature = "alsa")]
+mod unit_meters;
 #[cfg(feature = "usb")]
 pub mod usb;
 pub mod usb_ids;

@@ -7,12 +7,11 @@
 //! tap, which leaves the PCM to the graph; holding it here removes the
 //! input node from the graph and pins the card to this file's period.
 //!
-//! The rest of this doc applies to both paths. The driver exposes no
-//! meter register at all (see `RmeDevice::meters`'s own doc comment /
-//! `PROTOCOL.md`'s "VU meters: conclusion"), so this is the only way
-//! to get a real reading, same idea as the USB backend's
-//! `input_peaks()` (`tuxmix-usb`), just a different audio source (ALSA
-//! capture instead of the raw isochronous stream it already owns).
+//! Both are for when the unit's own meters cannot be read (see
+//! `unit_meters`). The rest of this doc applies to both: same idea as the
+//! USB backend's `input_peaks()` (`tuxmix-usb`), just a different audio
+//! source (ALSA capture instead of the raw isochronous stream it already
+//! owns).
 //!
 //! **Mapping**: the driver exposes the device's own order, one capture
 //! channel per input word. It was confirmed live on 2026-10-17 by

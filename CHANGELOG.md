@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The Babyface Pro's own levels come through the kernel driver where it has the
+  new "Level Meter Peak" and "Level Meter RMS" controls, so they need no USB
+  access, and several programs can read them at once. With an older driver they
+  are read over USB, as before.
+
 ## 0.5.4 (2026-12-30)
 
 ### Added

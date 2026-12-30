@@ -1419,7 +1419,7 @@ pub trait RmeDevice {
     ///
     /// Draining: each call returns the levels accumulated since the
     /// previous call, so the UI should poll it **once per tick** (not
-    /// once per channel) — a second call in the same tick returns
+    /// once per channel) — a second call in the same tick may return
     /// zeros.
     fn meters(&self) -> Option<Vec<f32>> {
         None
