@@ -2320,13 +2320,6 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
     // cannot be asked afterwards.
     let connected = device.is_connected();
     let simulated = device.is_mock();
-    // Mock generates its own playback levels; a real backend gets them
-    // from PipeWire's sink monitor (see `pw_meter`).
-    let playback_tap = if device.is_mock() {
-        pw_meter::Tap::disabled()
-    } else {
-        pw_meter::Tap::start_playback()
-    };
 
     TuxMix {
         device,
@@ -2341,8 +2334,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         modifiers: keyboard::Modifiers::default(),
         input_meters: vec![MeterAnim::new(); n_inputs],
         playback_meters: vec![MeterAnim::new(); n_playbacks],
-        playback_tap,
-        playback_tap_on: !simulated,
+        // The first tick starts it if it is needed (`sync_playback_tap`).
+        playback_tap: pw_meter::Tap::disabled(),
+        playback_tap_on: false,
         metering_on: true,
         playback_tap_channels: 0,
         playback_from_unit: false,
@@ -2543,8 +2537,8 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     state.input_meters = vec![MeterAnim::new(); state.device.inputs().len()];
     state.playback_meters = vec![MeterAnim::new(); state.device.playbacks().len()];
     state.output_meters = vec![MeterAnim::new(); state.device.outputs().len()];
-    state.playback_tap = pw_meter::Tap::start_playback();
-    state.playback_tap_on = true;
+    state.playback_tap = pw_meter::Tap::disabled();
+    state.playback_tap_on = false;
     // A fresh device reads its meters; `sync_playback_tap` pauses them
     // again if nothing shows them.
     state.metering_on = true;

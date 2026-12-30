@@ -7,6 +7,8 @@
   new "Level Meter Peak" and "Level Meter RMS" controls, so they need no USB
   access, and several programs can read them at once. With an older driver they
   are read over USB, as before.
+- No PipeWire stream is opened at startup for playback levels that the unit
+  gives itself.
 
 ## 0.5.4 (2026-12-30)
 
