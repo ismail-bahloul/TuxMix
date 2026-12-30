@@ -18,6 +18,7 @@ use iced::{Color, Element, Length};
 use tuxmix_core::ChannelId;
 
 use crate::app::{Message, TuxMix};
+use crate::metering::MeterMode;
 use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = MIN_WIDTH;
@@ -911,22 +912,18 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         ));
     }
 
-    // TotalMix's meters "RMS": bars and numbers on the unit's RMS levels.
-    if state.device.rms_levels().is_some() {
-        body = body.push(options_row(
-            "level",
-            segmented_row(
-                "peak",
-                "rms",
-                !state.meter_rms,
-                Some(Message::SetMeterRms(false)),
-                Some(Message::SetMeterRms(true)),
-                scale,
-            ),
-            scale,
-        ));
-    }
-
+    body = body.push(options_row(
+        "level",
+        pick_list(
+            MeterMode::ALL,
+            Some(state.meter_settings.mode),
+            Message::SetMeterMode,
+        )
+        .width(Length::Fill)
+        .text_size(theme::TEXT_SM * scale)
+        .into(),
+        scale,
+    ));
     body = body.push(options_row(
         "hold (s)",
         pick_list(

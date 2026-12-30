@@ -48,8 +48,9 @@ const METER_INTERP_MS: f32 = 50.0;
 #[derive(Clone, Copy, Debug)]
 pub struct MeterFrame {
     pub prev: f32,
-    /// Held level shared with the numeric readout.
+    /// Held marker, independent of the running maximum in combined mode.
     pub peak: f32,
+    pub rms: Option<f32>,
     pub value: f32,
     pub since: Instant,
 }
@@ -61,6 +62,7 @@ impl MeterFrame {
         Self {
             prev: value,
             peak: value,
+            rms: None,
             value,
             since: Instant::now(),
         }
@@ -545,6 +547,7 @@ impl<Message: Clone> canvas::Program<Message> for Fader<Message> {
                         *display = MeterFrame {
                             prev: display.at(*now),
                             peak: self.value,
+                            rms: None,
                             value: self.value,
                             since: *now,
                         };
@@ -742,7 +745,7 @@ fn draw_meter(
 ) {
     // A linked meter shares one background. Keep it through peak hold,
     // including when only the right channel carries signal.
-    let live = |m: MeterFrame, valid| valid && m.value.max(m.peak) > SIGNAL_LEVEL;
+    let live = |m: MeterFrame, valid| valid && m.rms.unwrap_or(m.value).max(m.peak) > SIGNAL_LEVEL;
     if live(level, available) || right.is_some_and(|(m, valid, _)| live(m, valid)) {
         let origin = Point::new(r.center_x() - track_width / 2.0, r.y);
         let size = Size::new(track_width, r.height);
@@ -780,7 +783,7 @@ fn draw_meter_bar(
     available: bool,
     clipping: bool,
 ) {
-    let l = level.shown(Instant::now()).clamp(0.0, 1.0);
+    let l = level.rms.unwrap_or_else(|| level.shown(Instant::now())).clamp(0.0, 1.0);
     let fill_w = r.width;
     // Never more than half the bar's width: a linked pair's bars are
     // half as wide, and a larger radius would bulge past their sides.
@@ -845,7 +848,7 @@ fn draw_meter_bar(
         }
     }
 
-    // Use the same held sample as the readout, even between meter ticks.
+    // In combined mode this marker holds the peak above the RMS bar.
     if level.peak > SIGNAL_LEVEL {
         let y = r.y + r.height * (1.0 - vol_to_t(level.peak.min(1.0)));
         let height = scale.max(1.0);
@@ -1318,6 +1321,7 @@ mod tests {
             prev: 0.2,
             value: 0.8,
             peak: 0.8,
+            rms: None,
             since: Instant::now(),
         };
         assert!(
@@ -1340,6 +1344,7 @@ mod tests {
             prev: 0.0,
             value: 1.0,
             peak: 1.0,
+            rms: None,
             since: Instant::now(),
         };
         assert_eq!(f.at(f.since), 0.0);

@@ -169,11 +169,11 @@ pub struct StripParams<'a> {
     /// The clip LED of `meter` / `meter2` is held lit (see `Fader::clip`).
     pub clip: bool,
     pub clip2: bool,
-    /// The numeric peak over `meter` / `meter2` ("-18", "OVR", "UFL"),
-    /// blank where the meter is not a real reading. Filled by
-    /// `app::finish_params`.
+    /// Left and right held levels in Peak or RMS mode.
     pub peak: String,
     pub peak2: Option<String>,
+    /// Combined mode shows both maxima for the louder side since reset.
+    pub readout: Option<crate::metering::MeterReadout>,
     /// The strip's FX level in dB (send for inputs and playback, return for
     /// outputs), `None` when the device has no such control. Drives the thin
     /// FX fader at the top of the right column.
@@ -935,22 +935,62 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     rows = rows.push(ms_row);
 
-    // Two equal cells align with M and S even when the readings differ
-    // in length. A mono strip keeps the right cell empty.
-    let peak_text = |label: &str| {
-        text(label.to_owned())
-            .size(theme::TEXT_SM * scale)
-            .color(if label == "OVR" { theme::MRED } else { theme::STRIP_INK })
-            .wrapping(advanced_text::Wrapping::None)
-            .width(Length::Fill)
-            .align_x(alignment::Horizontal::Center)
-    };
-    rows = rows.push(
-        row![peak_text(&p.peak), peak_text(p.peak2.as_deref().unwrap_or_default())]
-            .width(Length::Fill)
-            .height(PEAK_ROW_H * scale)
-            .align_y(iced::Alignment::Center),
-    );
+    if let Some(readout) = p.readout {
+        let peak = if readout.clipped {
+            "OVR".to_string()
+        } else {
+            crate::metering::MeterReadout::label(readout.peak)
+        };
+        let reset = Message::ClipReset(cid, p.meter2.is_some());
+        let readout_button = |label: String, tip: &'static str, clipping: bool| {
+            let label = text(label)
+                .size(9.0 * scale)
+                .color(if clipping { theme::MRED } else { theme::STRIP_INK })
+                .wrapping(advanced_text::Wrapping::None)
+                .width(Length::Fill)
+                .center();
+            hint(
+                button(label)
+                    .padding(0)
+                    .width(Length::Fill)
+                    .style(theme::ghost_button)
+                    .on_press(reset.clone()),
+                tip,
+                scale,
+            )
+        };
+        let mut maxima = row![readout_button(
+            format!("P {peak}"),
+            "Maximum peak. Click to clear both readings and OVR.",
+            readout.clipped,
+        )].spacing(2.0 * scale);
+        if let Some(rms) = readout.rms {
+            maxima = maxima.push(readout_button(
+                format!("R {}", crate::metering::MeterReadout::label(rms)),
+                "Maximum smoothed RMS. Click to clear both readings and OVR.",
+                false,
+            ));
+        }
+        rows = rows.push(maxima.width(Length::Fill).height(PEAK_ROW_H * scale)
+            .align_y(iced::Alignment::Center));
+    } else {
+        // Two equal cells align with M and S even when the readings differ
+        // in length. A mono strip keeps the right cell empty.
+        let peak_text = |label: &str| {
+            text(label.to_owned())
+                .size(theme::TEXT_SM * scale)
+                .color(if label == "OVR" { theme::MRED } else { theme::STRIP_INK })
+                .wrapping(advanced_text::Wrapping::None)
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+        };
+        rows = rows.push(
+            row![peak_text(&p.peak), peak_text(p.peak2.as_deref().unwrap_or_default())]
+                .width(Length::Fill)
+                .height(PEAK_ROW_H * scale)
+                .align_y(iced::Alignment::Center),
+        );
+    }
     // 48V/PAD/Sensitivity/Gain all live in the gear flyout now (see
     // `app.rs::settings_popover`), not inline here — keeps every strip's
     // own height fixed regardless of channel type, and matches the route

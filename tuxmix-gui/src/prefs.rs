@@ -84,8 +84,9 @@ pub struct Prefs {
     /// The meters after the inputs' EQ ("post FX"). Only an opt-in is
     /// written.
     pub meter_post_fx: Option<bool>,
-    /// The meters on RMS rather than peak. Only an opt-in is written.
+    /// Legacy RMS toggle, read when the new meter settings are absent.
     pub meter_rms: Option<bool>,
+    /// Display-only settings; old meter_rms files are migrated by apply_prefs.
     pub meters: Option<crate::metering::MeterSettings>,
     /// Serve TotalMix Remote clients. Only an opt-in is written.
     pub remote_server: Option<bool>,

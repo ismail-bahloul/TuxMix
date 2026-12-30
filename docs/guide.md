@@ -5,6 +5,7 @@ TuxMix fits into the Linux audio stack, the workspace layout and the
 project status.
 
 - [Views](#views)
+- [Meter display](#meter-display)
 - [Running in the background](#running-in-the-background)
 - [The Linux audio stack](#the-linux-audio-stack)
 - [Workspace](#workspace)
@@ -28,6 +29,20 @@ playback, clear submixes, and so on). Each one can be undone.
 
 `tuxmix --view quick|mixer|matrix` opens a given view; `--mock` runs against
 a simulated device, no hardware needed.
+
+## Meter display
+
+In **Options**, choose **Peak** or **RMS** for individual left and right
+readings. **RMS + peak** shows a smoothed RMS bar and a held peak marker
+together. A channel with no RMS data shows its peak only.
+
+In combined mode, **P** and **R** show the highest peak and highest
+smoothed RMS since reset. A linked strip shows the larger value for each
+reading across both channels. Click either reading to clear both maxima
+and the latched OVR indication. OVR follows the raw peak at every scale.
+
+**Hold (s)** defaults to 2 seconds. In combined mode the peak marker falls
+at 12 dB per second after the hold. The RMS bar uses 300 ms smoothing.
 
 ## Running in the background
 
