@@ -768,8 +768,12 @@ impl RmeDevice for MockBabyfacePro {
     }
 
     /// A sine's RMS under the simulated peaks; the outputs are left to
-    /// the caller, as their peaks are.
+    /// the caller, as their peaks are. None in class-compliant mode, as on
+    /// the unit.
     fn rms_levels(&self) -> Option<crate::device::RmsLevels> {
+        if !self.protocol_features {
+            return None;
+        }
         let rms = |v: &[f32]| {
             v.iter()
                 .map(|p| p * std::f32::consts::FRAC_1_SQRT_2)

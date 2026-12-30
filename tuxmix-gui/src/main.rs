@@ -18,6 +18,7 @@ mod fx_panel;
 mod icon;
 mod layouts;
 mod matrix;
+mod metering;
 mod osc;
 mod prefs;
 mod remote;
