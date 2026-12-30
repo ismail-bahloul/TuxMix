@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.5 (2026-12-31)
+## 0.5.5 (2026-12-30)
 
 ### Changed
 - The Babyface Pro's own levels come through the kernel driver where it has the
