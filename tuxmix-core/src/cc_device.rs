@@ -1293,10 +1293,8 @@ impl<I: MidiIo> RmeDevice for FirefaceCc<I> {
             if let Some(on) = s.hi_z.filter(|_| self.profile.input_caps(i).hi_z) {
                 self.set_hi_z(i, on)?;
             }
-            // After Hi-Z, which rules 48V out.
-            if self.profile.input_caps(i).phantom {
-                self.set_phantom(i, s.phantom && self.inputs[i].hi_z != Some(true))?;
-            }
+            // 48 V stays as it is on the unit, but Hi-Z above turns it off:
+            // switching it on is not for a recall to do.
             if let Some(g) = s.gain.filter(|_| self.profile.input_caps(i).gain.is_some()) {
                 self.set_gain(i, g)?;
             }
@@ -2064,14 +2062,40 @@ mod tests {
 
         // The scene knew nothing of Hi-Z: it stays, and 48V stays off.
         dev.apply_scene(&with_48v).unwrap();
-        assert_eq!(reg_of(&port.sent(), 0x0808), Some(0));
+        assert_eq!(reg_of(&port.sent(), 0x0808), None);
         dev.set_hi_z(8, false).unwrap();
         dev.set_phantom(8, true).unwrap();
         let with_48v = dev.capture_scene();
         dev.set_hi_z(8, true).unwrap();
+        let with_hi_z = dev.capture_scene();
+        port.sent();
+        // Hi-Z goes off with the recall, 48V does not come on for it.
         dev.apply_scene(&with_48v).unwrap();
-        assert!(dev.inputs[8].phantom);
+        assert_eq!(reg_of(&port.sent(), 0x0808), None);
+        assert!(!dev.inputs[8].phantom);
         assert_eq!(dev.inputs[8].hi_z, Some(false));
+        // The other way round, a recalled Hi-Z still turns 48V off.
+        dev.set_phantom(8, true).unwrap();
+        port.sent();
+        dev.apply_scene(&with_hi_z).unwrap();
+        assert_eq!(reg_of(&port.sent(), 0x0808), Some(0));
+        assert!(!dev.inputs[8].phantom);
+    }
+
+    #[test]
+    fn a_recall_leaves_48v_as_it_is() {
+        let (mut dev, port) = ucx2();
+        let off = dev.capture_scene();
+        dev.set_phantom(1, true).unwrap();
+        let on = dev.capture_scene();
+        port.sent();
+        dev.apply_scene(&off).unwrap();
+        assert!(dev.inputs[1].phantom);
+        dev.set_phantom(1, false).unwrap();
+        port.sent();
+        dev.apply_scene(&on).unwrap();
+        assert!(!dev.inputs[1].phantom);
+        assert_eq!(reg_of(&port.sent(), (1 << 6) | IN_48V), None);
     }
 
     #[test]

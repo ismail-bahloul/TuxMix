@@ -1593,9 +1593,7 @@ impl RmeDevice for FirefaceUcx {
             if let Some(on) = s.hi_z.filter(|_| caps.hi_z) {
                 self.set_hi_z(i, on)?;
             }
-            if caps.phantom {
-                self.set_phantom(i, s.phantom)?;
-            }
+            // Not 48 V: switching it on is not for a recall to do.
             if let Some(gain) = s.gain.filter(|_| caps.gain.is_some()) {
                 self.set_gain(i, gain)?;
             }
@@ -2411,6 +2409,23 @@ mod tests {
         let before = model(&dev);
         settle(&mut dev, &mut reader);
         assert_eq!(model(&dev), before);
+    }
+
+    #[test]
+    fn a_recall_leaves_48v_as_it_is() {
+        let (mut dev, mut reader, unit) = rig(&[]);
+        let off = dev.capture_scene();
+        dev.set_phantom(1, true).unwrap();
+        let on = dev.capture_scene();
+        sent(&mut reader, &unit);
+        dev.apply_scene(&off).unwrap();
+        assert!(dev.inputs()[1].phantom);
+        dev.set_phantom(1, false).unwrap();
+        sent(&mut reader, &unit);
+        dev.apply_scene(&on).unwrap();
+        assert!(!dev.inputs()[1].phantom);
+        let words = sent(&mut reader, &unit);
+        assert!([0, 1].iter().all(|&i| words.iter().all(|w| w.0 != channel_reg(i, IN_48V))));
     }
 
     #[test]

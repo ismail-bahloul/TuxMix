@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Over USB, without the kernel driver, 48 V is left as it is when a snapshot or
+  a scene is recalled, on undo, and when TuxMix starts or finds the unit again.
+  It came back on if it was on when the mix was saved. With the kernel driver
+  it was already left alone.
+- The same for a recall and undo on the UCX, the UCX II and the 802 (not
+  checked on a unit).
+
 ## 0.5.5 (2026-12-30)
 
 ### Changed

@@ -375,6 +375,19 @@ pub fn preamp_state_from_readback(st: [u8; 4]) -> (bool, bool, bool, bool) {
     )
 }
 
+/// The inputs of a recalled scene, with 48 V as it is on the card (`live`).
+///
+/// A recall also runs when TuxMix starts and after a replug. Turning 48 V on
+/// under a microphone that cannot take it is not for a recall to do; the ALSA
+/// backend leaves it alone too.
+fn recalled_inputs(saved: &[InputChannel], live: &[InputChannel]) -> Vec<InputChannel> {
+    let mut inputs = saved.to_vec();
+    for (i, ch) in inputs.iter_mut().enumerate() {
+        ch.phantom = live.get(i).is_some_and(|l| l.phantom);
+    }
+    inputs
+}
+
 impl BabyfaceProUsb {
     /// An error, not a panic, for a channel (and submix) this unit hasn't
     /// got: the setters below index their tables directly, and a remote
@@ -1548,8 +1561,8 @@ impl RmeDevice for BabyfaceProUsb {
                     .set_output_master_mute_channel(out_p, side, true, 0, 0)?;
             }
         }
-        // Adopt the new state.
-        self.inputs = scene.inputs.clone();
+        // Adopt the new state, except 48 V.
+        self.inputs = recalled_inputs(&scene.inputs, &self.inputs);
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
@@ -1899,6 +1912,25 @@ impl BabyfaceProUsb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Neither on nor off: a recall leaves 48 V to its switch. The rest of
+    /// the preamp comes back.
+    #[test]
+    fn a_recall_leaves_48v_as_it_is() {
+        let input = |phantom, pad, gain| {
+            let mut ch = InputChannel::new(0, "AN", ChannelType::Mic, 6);
+            (ch.phantom, ch.pad, ch.gain) = (phantom, pad, Some(gain));
+            ch
+        };
+        let saved = [input(true, true, 30), input(false, false, 12)];
+        let live = [input(false, false, 0), input(true, true, 0)];
+        let got: Vec<_> = recalled_inputs(&saved, &live)
+            .iter()
+            .map(|c| (c.phantom, c.pad, c.gain))
+            .collect();
+        assert_eq!(got, [(false, true, Some(30)), (true, false, Some(12))]);
+        assert!(!recalled_inputs(&saved, &[])[0].phantom);
+    }
 
     #[test]
     fn a_panned_mono_input_matches_what_totalmix_writes() {
