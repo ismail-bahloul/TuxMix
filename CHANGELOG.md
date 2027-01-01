@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.5.7 (2027-01-01)
 
 ### Fixed
-- Over USB, without the kernel driver, a Babyface Pro that TuxMix has no saved
-  mix for starts with the kernel driver's levels: the playback on every output,
-  no input routed, the analog outputs at -20 dB. TuxMix showed 0 dB everywhere,
-  which it had not read, saved it, and sent it at the next start, microphones
-  included. Levels saved that way and never touched are not sent any more.
+- Babyface Pro over USB, without the kernel driver: the first start now uses
+  safe levels. Your computer's sound plays on every output, mics and inputs are
+  off, analog outputs are at -20 dB (#253).
+- Before, TuxMix showed 0 dB everywhere, saved it, and sent it at the next
+  start, mics included.
+- If you still have that 0 dB mix and never touched it, it is replaced at
+  startup. If you changed a fader, your mix is kept, so check your mic levels.
 
 ## 0.5.6 (2027-01-01)
 

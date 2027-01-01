@@ -1,6 +1,6 @@
 [package]
 name = "tuxmix-usb"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 description = "Proprietary USB protocol backend for the RME Babyface Pro FS"
 license = "GPL-3.0-or-later"
