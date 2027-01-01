@@ -36,6 +36,9 @@ use crate::scene::Scene;
 /// unit's layout; the settings and the rest of the simulation stay the
 /// Babyface Pro's.
 pub struct MockBabyfacePro {
+    /// How many times it was started without a saved mix.
+    #[cfg(test)]
+    pub(crate) started: usize,
     model_name: String,
     profile: &'static DeviceProfile,
     inputs: Vec<InputChannel>,
@@ -156,6 +159,8 @@ impl MockBabyfacePro {
         }
 
         Ok(Self {
+            #[cfg(test)]
+            started: 0,
             model_name: format!("{} (mock)", profile.model_name),
             profile,
             hardware: Default::default(),
@@ -1067,6 +1072,12 @@ impl RmeDevice for MockBabyfacePro {
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
         self.apply_source_widths(&scene.widths);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn start_mix(&mut self) -> Result<(), Error> {
+        self.started += 1;
         Ok(())
     }
 

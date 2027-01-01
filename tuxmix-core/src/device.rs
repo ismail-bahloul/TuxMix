@@ -1405,6 +1405,14 @@ pub trait RmeDevice {
         self.apply_scene(scene)
     }
 
+    /// Called as the device opens when no saved scene is for it. A unit that
+    /// cannot tell its mix is sent the one the model shows, which has to be
+    /// safe to hear; the others have nothing to do. See
+    /// [`crate::scene::open_auto_scene`].
+    fn start_mix(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
     // ── Polling ─────────────────────────────────────────────────
 
     /// Process pending ALSA events (e.g. hardware state changes).

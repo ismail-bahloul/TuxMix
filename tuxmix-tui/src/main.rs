@@ -743,12 +743,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // readback. Skip in mock mode (no hardware to write to).
     let mut loaded_json = None;
     if real_device {
-        if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
-            if let Err(e) = device.restore_auto_scene(&scene) {
-                eprintln!("auto scene load failed: {e:?}");
-            }
-            loaded_json = Some(json);
+        let (json, mix) = tuxmix_core::scene::open_auto_scene(&mut *device);
+        if let Err(e) = mix {
+            eprintln!("auto scene load failed: {e:?}");
         }
+        loaded_json = json;
         if let Err(e) = device.sync_fx_send_links() {
             eprintln!("FX sends of linked pairs: {e:?}");
         }
