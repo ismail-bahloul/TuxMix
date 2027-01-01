@@ -36,6 +36,21 @@ pub fn load_auto_scene() -> Option<(Scene, String)> {
     Some((scene, raw))
 }
 
+/// What a UI does with the shared auto file as `device` opens: restores the
+/// mix, or starts the unit with one when none was saved for it. Returns the
+/// JSON of the file, for [`AutoSave::new`].
+pub fn open_auto_scene(device: &mut dyn RmeDevice) -> (Option<String>, Result<(), Error>) {
+    let Some((scene, json)) = load_auto_scene() else {
+        return (None, device.start_mix());
+    };
+    let done = match scene.check_compatible(device.canonical_model()) {
+        Ok(()) => device.restore_auto_scene(&scene),
+        // Another model's: it says nothing of this one.
+        Err(other) => device.start_mix().and(Err(other)),
+    };
+    (Some(json), done)
+}
+
 /// Save the mixer state to the shared auto file.
 pub fn save_auto_scene(scene: &Scene) -> Result<(), String> {
     std::fs::write(
@@ -310,6 +325,29 @@ mod tests {
     fn due(ui: &mut AutoSave) {
         ui.looked = None;
         ui.saved = Instant::now() - SAVE_EVERY;
+    }
+
+    /// A unit gets a mix as it opens, whatever the file holds.
+    #[test]
+    fn a_unit_without_a_saved_mix_is_started_with_one() {
+        let _home = TempHome::new();
+        let mut dev = device();
+        let (json, done) = open_auto_scene(&mut dev);
+        assert!(json.is_none() && done.is_ok());
+        assert_eq!(dev.started, 1);
+
+        let mut scene = dev.capture_scene();
+        scene.playbacks[0].volumes[0] = 0.25;
+        save_auto_scene(&scene).unwrap();
+        let (json, done) = open_auto_scene(&mut dev);
+        assert!(json.is_some() && done.is_ok());
+        assert_eq!((dev.started, dev.playbacks()[0].volumes[0]), (1, 0.25));
+
+        scene.model = "Another".into();
+        save_auto_scene(&scene).unwrap();
+        let (json, done) = open_auto_scene(&mut dev);
+        assert!(json.is_some() && done.is_err());
+        assert_eq!(dev.started, 2);
     }
 
     #[test]

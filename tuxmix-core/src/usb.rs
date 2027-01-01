@@ -388,6 +388,47 @@ fn recalled_inputs(saved: &[InputChannel], live: &[InputChannel]) -> Vec<InputCh
     inputs
 }
 
+/// The mix a unit starts with when none was saved, the kernel driver's
+/// (`babyface_write_default_mixer`): the playbacks play on every output, no
+/// input is heard, and the two analog outputs are at -20 dB. The unit cannot
+/// tell what it had, and opening it clears part of that.
+fn start_levels(
+    inputs: &mut [InputChannel],
+    playbacks: &mut [PlaybackChannel],
+    outputs: &mut [OutputChannel],
+) {
+    for ch in inputs {
+        ch.volumes.fill(0.0);
+    }
+    for ch in playbacks {
+        ch.volumes.fill(1.0);
+    }
+    for (o, ch) in outputs.iter_mut().enumerate() {
+        ch.volume = if o < 4 { 0.1 } else { 1.0 };
+    }
+}
+
+/// `scene`, unless every source is at 0 dB in every output, microphones
+/// included. Up to 0.5.6 that was shown on a first start, where nobody had
+/// set it, and saved: the unit then gets its levels from [`start_levels`].
+/// An output that was moved stays where it is.
+fn without_unset_levels(scene: &Scene) -> std::borrow::Cow<'_, Scene> {
+    let mut levels = (scene.inputs.iter().map(|c| &c.volumes))
+        .chain(scene.playbacks.iter().map(|c| &c.volumes))
+        .flatten();
+    if scene.inputs.is_empty() || !levels.all(|v| *v == 1.0) {
+        return std::borrow::Cow::Borrowed(scene);
+    }
+    let mut set = scene.clone();
+    start_levels(&mut set.inputs, &mut set.playbacks, &mut set.outputs);
+    for (new, saved) in set.outputs.iter_mut().zip(&scene.outputs) {
+        if saved.volume != 1.0 {
+            new.volume = saved.volume;
+        }
+    }
+    std::borrow::Cow::Owned(set)
+}
+
 impl BabyfaceProUsb {
     /// An error, not a panic, for a channel (and submix) this unit hasn't
     /// got: the setters below index their tables directly, and a remote
@@ -429,7 +470,7 @@ impl BabyfaceProUsb {
         for ch in &mut inputs {
             ch.sensitivity = None;
         }
-        let playbacks: Vec<PlaybackChannel> = (0..12)
+        let mut playbacks: Vec<PlaybackChannel> = (0..12)
             .map(|i| PlaybackChannel::new(i, &format!("PB{}", i + 1), 6))
             .collect();
         // One `OutputChannel` per physical channel (matching the ALSA/
@@ -441,7 +482,7 @@ impl BabyfaceProUsb {
         // 6-variant enum in `tuxmix_usb::map`) — only this model-level
         // list and the trait-level `ChannelId::Output` addressing are
         // per-channel now.
-        let outputs = vec![
+        let mut outputs = vec![
             OutputChannel::new(0, "AN1"),
             OutputChannel::new(1, "AN2"),
             OutputChannel::new(2, "PH3"),
@@ -455,6 +496,8 @@ impl BabyfaceProUsb {
             OutputChannel::new(10, "ADAT7"),
             OutputChannel::new(11, "ADAT8"),
         ];
+        // Shown from the start, and sent by `start_mix`.
+        start_levels(&mut inputs, &mut playbacks, &mut outputs);
         let settings = DeviceSettings {
             clock_source: "Internal".into(),
             // Fireface USB Settings dropdown: Internal / Optical In.
@@ -1657,6 +1700,14 @@ impl RmeDevice for BabyfaceProUsb {
         Ok(())
     }
 
+    fn restore_auto_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.apply_scene(&without_unset_levels(scene))
+    }
+
+    fn start_mix(&mut self) -> Result<(), Error> {
+        self.apply_scene(&self.capture_scene())
+    }
+
     fn poll_events(&mut self) -> Result<(), Error> {
         // No ALSA events in the USB backend; keep the interrupt URBs
         // moving so the stream and the meters stay live.
@@ -1930,6 +1981,52 @@ mod tests {
             .collect();
         assert_eq!(got, [(false, true, Some(30)), (true, false, Some(12))]);
         assert!(!recalled_inputs(&saved, &[])[0].phantom);
+    }
+
+    fn scene_at(level: f32, master: f32) -> Scene {
+        let profile = &crate::profiles::babyface_pro::PROFILE;
+        let mut scene = crate::MockBabyfacePro::open().unwrap().capture_scene();
+        scene.inputs = profile.build_inputs();
+        for volumes in (scene.inputs.iter_mut().map(|c| &mut c.volumes))
+            .chain(scene.playbacks.iter_mut().map(|c| &mut c.volumes))
+        {
+            volumes.fill(level);
+        }
+        for out in &mut scene.outputs {
+            out.volume = master;
+        }
+        scene
+    }
+
+    /// What the kernel driver starts a unit with: no input is heard, and the
+    /// analog outputs are at the -20 dB its registers 0xcb / 0x0333 stand for.
+    #[test]
+    fn a_first_start_lets_no_input_out() {
+        let mut s = scene_at(1.0, 1.0);
+        start_levels(&mut s.inputs, &mut s.playbacks, &mut s.outputs);
+        assert!(s.inputs.iter().all(|c| c.volumes.iter().all(|v| *v == 0.0)));
+        assert!(s.playbacks.iter().all(|c| c.volumes.iter().all(|v| *v == 1.0)));
+        let masters: Vec<_> = s.outputs.iter().map(|c| c.volume).collect();
+        assert_eq!(masters[..4], [0.1; 4]);
+        assert!(masters[4..].iter().all(|v| *v == 1.0));
+        assert_eq!(master_8bit(20.0 * 0.1f32.log10()), 0xcb);
+    }
+
+    #[test]
+    fn levels_nobody_set_are_not_sent() {
+        let mut unset = scene_at(1.0, 1.0);
+        unset.inputs[0].name = "Kick".into();
+        unset.outputs[2].volume = 0.5;
+        let got = without_unset_levels(&unset);
+        assert!(got.inputs.iter().all(|c| c.volumes.iter().all(|v| *v == 0.0)));
+        assert_eq!(got.inputs[0].name, "Kick");
+        assert_eq!((got.outputs[0].volume, got.outputs[2].volume), (0.1, 0.5));
+
+        // One fader was touched: it is a mix.
+        let mut mix = scene_at(1.0, 1.0);
+        mix.playbacks[3].volumes[1] = 0.5;
+        let got = without_unset_levels(&mix);
+        assert_eq!((got.inputs[0].volumes[0], got.outputs[0].volume), (1.0, 1.0));
     }
 
     #[test]

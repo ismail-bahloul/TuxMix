@@ -2304,12 +2304,11 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
     // with the TUI, so whichever UI ran last wins.
     let mut loaded_json = None;
     if real_device {
-        if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
-            if let Err(e) = device.restore_auto_scene(&scene) {
-                eprintln!("auto scene load failed: {e:?}");
-            }
-            loaded_json = Some(json);
+        let (json, mix) = tuxmix_core::scene::open_auto_scene(&mut *device);
+        if let Err(e) = mix {
+            eprintln!("auto scene load failed: {e:?}");
         }
+        loaded_json = json;
     }
     let stuck = device.stuck_controls();
     let notice = opening_notice(&device, &stuck);
@@ -2526,12 +2525,10 @@ fn adopt_device(state: &mut TuxMix, device: DeviceHandle) {
     if let Some(n) = opening_notice(&state.device, &[]) {
         state.notice = Some(n);
     }
-    state.auto_save = AutoSave::new(None);
-    if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
-        if let Err(e) = state.device.restore_auto_scene(&scene) {
-            fail(state, "apply_scene", &e);
-        }
-        state.auto_save = AutoSave::new(Some(json));
+    let (json, mix) = tuxmix_core::scene::open_auto_scene(&mut *state.device);
+    state.auto_save = AutoSave::new(json);
+    if let Err(e) = mix {
+        fail(state, "apply_scene", &e);
     }
     drop_missing_channels(state);
     state.input_meters = vec![MeterAnim::new(); state.device.inputs().len()];
@@ -2584,11 +2581,10 @@ fn reconnect(state: &mut TuxMix, mut device: DeviceHandle) {
     if let Some(n) = opening_notice(&state.device, &state.device.stuck_controls()) {
         state.notice = Some(n);
     }
-    if let Some((scene, json)) = tuxmix_core::scene::load_auto_scene() {
-        if let Err(e) = state.device.restore_auto_scene(&scene) {
-            fail(state, "apply_scene", &e);
-        }
-        state.auto_save = AutoSave::new(Some(json));
+    let (json, mix) = tuxmix_core::scene::open_auto_scene(&mut *state.device);
+    state.auto_save = AutoSave::new(json);
+    if let Err(e) = mix {
+        fail(state, "apply_scene", &e);
     }
 }
 
